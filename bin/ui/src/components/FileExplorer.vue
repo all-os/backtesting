@@ -1,0 +1,178 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import type { WorkspaceFileId } from "@/services/workspace";
+
+type ExplorerItem = {
+  label: string;
+  path: string;
+  fileId?: WorkspaceFileId;
+  icon?: string;
+  defaultExpanded?: boolean;
+  children?: ExplorerItem[];
+};
+
+const emit = defineEmits<{
+  select: [item: { id: WorkspaceFileId; label: string }];
+}>();
+
+const items: ExplorerItem[] = [
+  {
+    label: "Indicadores",
+    path: "indicators-folder",
+    children: [
+      {
+        label: "indicators.ts",
+        path: "indicators",
+        fileId: "indicators",
+        icon: "i-lucide-file-code-2",
+      },
+    ],
+  },
+  {
+    label: "Estrategia",
+    path: "strategy-folder",
+    children: [
+      {
+        label: "strategy.ts",
+        path: "strategy",
+        fileId: "strategy",
+        icon: "i-lucide-file-code-2",
+      },
+    ],
+  },
+];
+
+const search = ref("");
+const expanded = ref<string[]>(["indicators-folder", "strategy-folder"]);
+const selectedItem = ref<ExplorerItem>(items[0]!.children![0]!);
+
+function filterItems(source: ExplorerItem[], query: string): ExplorerItem[] {
+  if (!query) return source;
+  return source.flatMap((item) => {
+    const matches = item.label.toLowerCase().includes(query);
+    const children = item.children
+      ? filterItems(item.children, query)
+      : undefined;
+    if (!matches && !children?.length) return [];
+    return [{ ...item, defaultExpanded: true, children: matches ? item.children : children }];
+  });
+}
+
+const visibleItems = computed(() =>
+  filterItems(items, search.value.trim().toLowerCase()),
+);
+
+function expandablePaths(source: ExplorerItem[]): string[] {
+  return source.flatMap((item) =>
+    item.children?.length
+      ? [item.path, ...expandablePaths(item.children)]
+      : [],
+  );
+}
+
+watch(search, (value) => {
+  expanded.value = value.trim()
+    ? expandablePaths(visibleItems.value)
+    : ["indicators-folder", "strategy-folder"];
+});
+
+watch(
+  () => selectedItem.value?.fileId,
+  () => {
+    const item = selectedItem.value;
+    if (item?.fileId) emit("select", { id: item.fileId, label: item.label });
+  },
+  { immediate: true },
+);
+</script>
+
+<template>
+  <div class="file-explorer">
+    <header class="explorer-toolbar">
+      <div class="explorer-location" aria-label="Archivos editables">
+        <UIcon name="i-lucide-folder" aria-hidden="true" />
+        <span>Mis archivos de backtest</span>
+      </div>
+      <UInput
+        v-model="search"
+        class="explorer-search"
+        icon="i-lucide-search"
+        size="xs"
+        color="neutral"
+        placeholder="Buscar archivos"
+        aria-label="Buscar archivos"
+      />
+    </header>
+
+    <div class="explorer-tree">
+      <UTree
+        v-model="selectedItem"
+        v-model:expanded="expanded"
+        :items="visibleItems"
+        :get-key="(item: ExplorerItem) => item.path"
+        size="xs"
+        color="neutral"
+        class="tree"
+      />
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.file-explorer {
+  display: grid;
+  grid-template-rows: 32px minmax(0, 1fr);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.explorer-toolbar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(42, 46, 57, 0.65);
+}
+
+.explorer-location {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  color: #9aa0ad;
+  font-size: 0.72rem;
+}
+
+.explorer-location :deep(svg) {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  color: #e6b450;
+}
+
+.explorer-location span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.explorer-search {
+  width: min(230px, 42%);
+  flex: 0 0 auto;
+}
+
+.explorer-tree {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 0;
+}
+
+.tree {
+  width: 100%;
+}
+</style>

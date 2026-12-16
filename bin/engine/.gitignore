@@ -1,0 +1,4 @@
+node_modules
+/dist
+backtest-engine.sqlite3*
+/workspace/

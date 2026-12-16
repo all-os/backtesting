@@ -1,0 +1,72 @@
+# Backtest engine
+
+El motor no mantiene persistencia local. Master es la fuente de verdad y guarda el estado procesado del engine y snapshots en las posiciones confirmadas.
+
+## Flujo
+
+1. El engine consulta `GET /master/engine-state` al arrancar y restaura el estado confirmado.
+2. Consume `master.events` desde el stream `MASTER_EVENTS` con ACK explícito y un mensaje pendiente a la vez.
+3. Antes de procesar un evento comprueba en Master que `event_id` sigue pendiente. Los eventos antiguos ya completados se confirman sin reprocesarlos.
+4. Procesa o restaura el estado de cursor en memoria y publica `{ event_id, op_seq, engine_state, ... }` en `engine.events` dentro del stream `ENGINE_EVENTS`. Durante un replay reconstruye el estado por páginas y no acumula los outputs históricos en el mensaje.
+5. Solo después de que JetStream confirma la publicación, confirma el mensaje de entrada. Master consume el resultado, persiste el nuevo estado y confirma la operación pendiente.
+
+Los mensajes y resultados son idempotentes por `event_id`; `op_seq` permite comprobar que la respuesta corresponde a la transición pendiente. Si el engine se reinicia antes de publicar, JetStream vuelve a entregar el evento. Si se reinicia después, Master conserva el resultado o el evento de salida para completar la operación.
+
+Cada evento `advance` contiene hasta 1000 velas fuente contiguas (el tamaño predeterminado en Master es 1000). El engine procesa indicadores, estrategia y ejecución por cada vela en orden; el snapshot resultante queda en el índice final del batch.
+
+## Estado y retrocesos
+
+El resultado incluye snapshots de `Aggregator`, `Indicators`, `Strategy` y `Executor`. Los objetos se instancian una vez por proceso y se recuperan desde el estado enviado por Master antes de procesar. El engine integrado no genera señales de estrategia por sí solo: cada revisión personalizada define su propia estrategia desde el editor Monaco del workspace.
+
+Master guarda los snapshots por `(backtest_id, cursor_index)`; el índice `null` se almacena como `-1`. Si `prev()` apunta a un índice visitado, el engine restaura ese snapshot en vez de intentar revertir el agregador. Si una base antigua no tiene snapshots, Master crea una operación de replay y ofrece las velas por páginas en `GET /master/candles`.
+
+Las snapshots incluyen `config_hash`; un cambio incompatible de configuración se rechaza en vez de continuar con estado incorrecto.
+
+## Agregador
+
+`Aggregator` contiene un `Timeframe` independiente por duración; cada instancia agrega únicamente sus propias velas (`5m`, `15m` y `1h` por defecto). Cada indicador declara el timeframe al que pertenece, y solo procesa velas de ese timeframe. El editor del workspace permite elegir uno o más timeframes por revisión; la selección se guarda junto al código y se aplica al reiniciar el backtest. Los timeframes se expresan en minutos enteros y deben ser mayores que `1`. Para backtests sin revisión de usuario, `AGGREGATOR_TIMEFRAMES` acepta duraciones en milisegundos separadas por comas, por ejemplo `300000,900000,3600000,86400000`. Los timestamps son milisegundos UTC al inicio de cada vela fuente; los buckets se alinean con Unix epoch y no se sintetizan minutos faltantes. Un bucket se completa cuando empieza el siguiente; el último bucket parcial se vacía al final del dataset.
+
+`indicators.ts` define calculadores con `{ name, timeframe, update }`. El timeframe es un label como `"2m"` o `"1h"` y debe estar seleccionado en la configuración activa del agregador; Monaco sugiere y valida únicamente esos valores. Varios indicadores pueden compartir el mismo timeframe y el mismo nombre puede usarse en timeframes distintos. Por compatibilidad, las revisiones antiguas sin `timeframe` se asignan al timeframe agregado más pequeño. Una única `Strategy` consume las actualizaciones combinadas de todos los timeframes.
+
+Las EMA integradas permanecen en el catálogo y están desactivadas por defecto. El borrador inicial de `indicators.ts` no declara indicadores; el selector de cada gráfico permite añadir EMA 55 o EMA 200 al timeframe correspondiente y escribe la configuración en el mismo archivo. Si una revisión no declara indicadores, el resultado visible contiene solo las velas OHLC.
+
+## Ejecución
+
+`Executor` simula posiciones long-only con capital inicial de 10 000: compra con todo el efectivo disponible al cierre de la vela que produce la señal `buy` y cierra la posición al cierre de la vela de una señal `sell`. Ignora compras si ya hay una posición abierta y ventas si está flat; no abre cortos ni modela comisiones o slippage. El saldo, la posición abierta y el PnL realizado se incluyen en el snapshot del executor. Cada fill se publica en `execution_intents`.
+
+## Estructura
+
+- `src/consumer/`: conexión JetStream, ACKs y reintentos.
+- `src/aggregator/`: OHLCV y snapshots del agregador.
+- `src/indicators/`, `src/strategy/` y `src/executor/`: indicadores, señales por estrategia y ejecución.
+- `src/events/`: validación de los eventos publicados por Master.
+- `src/state/`: formato versionado de `engine_state`.
+- `src/pipeline/on-event.ts`: coordina agregador, indicadores, estrategia y executor.
+
+## Configuración
+
+- Bun `>=1.3.14` (versión fijada en `package.json`).
+- `NATS_URL`, por defecto `nats://127.0.0.1:4222`.
+- `MASTER_URL`, por defecto `http://127.0.0.1:3000`.
+- `NATS_DURABLE`, opcional; por defecto `backtest-engine-v1`.
+- `AGGREGATOR_TIMEFRAMES`, en milisegundos y por defecto `300000,900000,3600000`.
+- `WORKSPACE_HOST` y `WORKSPACE_PORT`, por defecto `127.0.0.1:3101`, para la API de edición interna. En despliegues con proxy en otro contenedor, enlázalo a la interfaz de la red privada.
+- `BACKTEST_WORKSPACE_DIR`, opcional; por defecto `engine/workspace`. Debe estar en almacenamiento persistente del sandbox.
+
+El Engine no usa SQLite ni Redis: solo mantiene estado en memoria; los reinicios recuperan desde Master.
+
+La API del workspace guarda borradores fuera de `src/`, valida los módulos de indicadores y estrategia, y persiste la configuración del agregador. Código y timeframes forman parte de la revisión SHA-256 inmutable. El consumer carga tanto la revisión como sus timeframes al procesar el evento de reset; los cambios nunca modifican módulos del engine en ejecución ni los archivos de la UI. Mantén el puerto `WORKSPACE_PORT` accesible solo desde el proxy privado del sandbox.
+
+## Desarrollo y ejecución
+
+Desde `bin/backtest/engine`:
+
+```sh
+bun install --frozen-lockfile
+bun run dev
+```
+
+`bun run start` ejecuta directamente `src/index.ts`; no requiere compilar antes.
+Para verificar cambios, usa `bun run typecheck` y `bun run test`. Las pruebas
+se limitan a `src/` para no ejecutar artefactos antiguos que pudieran quedar en
+`dist/`.
