@@ -1,0 +1,7 @@
+bin/backtest/dataset/__pycache__
+*.parquet
+*.csv
+*.zip
+target
+open-charts
+__pycache__

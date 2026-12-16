@@ -1,0 +1,1093 @@
+import type { OhlcvBar } from "@/types/market";
+import type { AggregatedOhlcvBar } from "@/services/aggregateOhlcv";
+
+export interface MasterCandle {
+  timestamp: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface MasterView {
+  status: "idle" | "ready";
+  backtest_id: string | null;
+  revision_id: string;
+  symbol: string | null;
+  dataset_sha256: string | null;
+  index: number | null;
+  size: number;
+  can_prev: boolean;
+  can_next: boolean;
+  candle: MasterCandle | null;
+}
+
+export interface PlaybackSettings {
+  playing: boolean;
+  speed: number;
+  batch_size: number;
+  limit_view_updates: boolean;
+}
+
+export interface IndicatorValue {
+  name: string;
+  timeframe: string;
+  value: number | null;
+  completedAtIndex: number;
+}
+
+export interface IndicatorValuePoint extends IndicatorValue {}
+
+export interface StrategySignal {
+  id: string;
+  strategy: string;
+  action: "buy" | "sell";
+  timeframe: string;
+  completedAtIndex: number;
+  fastValue: number;
+  slowValue: number;
+}
+
+export interface IndicatorState {
+  latestByIndicatorAndTimeframe: Record<
+    string,
+    Record<string, IndicatorValue>
+  >;
+}
+
+export interface AggregatorTimeframe {
+  label: string;
+  minutes: number;
+}
+
+export interface EngineState {
+  backtest_id: string | null;
+  revision_id: string;
+  cursor_index: number | null;
+  executor: ExecutorState;
+  aggregator: {
+    timeframes: AggregatorTimeframe[];
+  };
+  indicator: IndicatorState;
+}
+
+export interface ExecutorPosition {
+  quantity: number;
+  entryPrice: number;
+  stopLossPrice: number | null;
+  entryIndex: number;
+  entryTimestamp: number;
+  signalId: string;
+  strategy: string;
+  timeframe: string;
+}
+
+export interface ExecutorState {
+  version: 1;
+  initialCash: number;
+  cash: number;
+  position: ExecutorPosition | null;
+  realizedPnl: number;
+  closedTrades: number;
+}
+
+export interface ExecutionIntent {
+  eventId: string;
+  type: "fill";
+  payload: {
+    signalId: string;
+    strategy: string;
+    action: "buy" | "sell";
+    timeframe: string;
+    symbol: string;
+    index: number;
+    timestamp: number;
+    price: number;
+    quantity: number;
+    cash: number;
+    equity: number;
+    realizedPnl: number;
+    tradePnl: number | null;
+    unrealizedPnl: number;
+    positionQuantity: number | null;
+    entryPrice: number | null;
+  };
+}
+
+export interface EngineSnapshotResponse {
+  status: MasterView;
+  engine_state: EngineState | null;
+  pending_event_id: string | null;
+  pending_op_seq: number | null;
+  finish_progress: FinishProgress | null;
+}
+
+export interface MasterUpdate {
+  type: "update";
+  sequence: number;
+  playing: boolean;
+  connectionId: number;
+  status: MasterView;
+  engine_state: EngineState | null;
+  indicator_values: IndicatorValuePoint[];
+  strategy_signals: StrategySignal[];
+  finish_progress: FinishProgress | null;
+}
+
+export interface FinishProgress {
+  finish_id: string;
+  status: "queued" | "running" | "cancelling" | "cancelled" | "completed" | "failed";
+  start_index: number;
+  processed_index: number | null;
+  total: number;
+  error: string | null;
+}
+
+export interface CursorReplayProgress {
+  replay_id: string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  target_index: number;
+  processed_index: number | null;
+  error: string | null;
+}
+
+interface IndexedCandle {
+  index: number;
+  candle: MasterCandle;
+}
+
+export const CANDLE_PAGE_SIZE = 5_000;
+const EXECUTION_PAGE_SIZE = 5_000;
+export const MIN_ADVANCE_BATCH_SIZE = 1;
+export const MAX_ADVANCE_BATCH_SIZE = 1_000;
+export const MAX_FINISH_BATCH_SIZE = MAX_ADVANCE_BATCH_SIZE * 100;
+const MAX_CONCURRENT_CANDLE_PAGES = 4;
+
+export function subscribeMasterUpdates(
+  onUpdate: (update: MasterUpdate) => void,
+): () => void {
+  let stopped = false;
+  let connectionId = 0;
+  let socket: WebSocket | null = null;
+  let reconnectTimer: number | null = null;
+  let reconnectDelay = 500;
+
+  const connect = () => {
+    if (stopped) return;
+    const currentConnectionId = ++connectionId;
+    const url = new URL("/master/ws", window.location.href);
+    url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    socket = new WebSocket(url);
+
+    socket.onopen = () => {
+      reconnectDelay = 500;
+    };
+    socket.onmessage = (event) => {
+      try {
+        onUpdate({
+          ...parseMasterUpdate(JSON.parse(event.data)),
+          connectionId: currentConnectionId,
+        });
+      } catch {
+        // Ignore malformed messages; Master will send a fresh snapshot after reconnecting.
+      }
+    };
+    socket.onerror = () => socket?.close();
+    socket.onclose = () => {
+      if (stopped) return;
+      reconnectTimer = window.setTimeout(connect, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 10_000);
+    };
+  };
+
+  connect();
+  return () => {
+    stopped = true;
+    if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+    socket?.close();
+  };
+}
+
+export async function getStatus(): Promise<MasterView> {
+  return parseMasterView(await requestJson("/master/status"));
+}
+
+export async function getAvailableDatasets(): Promise<string[]> {
+  const value = await requestJson("/master/datasets");
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.symbols) ||
+    !value.symbols.every(
+      (symbol) =>
+        typeof symbol === "string" &&
+        /^[A-Z0-9]{1,32}$/.test(symbol),
+    )
+  ) {
+    throw new Error("Respuesta inválida de datasets");
+  }
+  return value.symbols as string[];
+}
+
+export async function getPlaybackSettings(): Promise<PlaybackSettings> {
+  return parsePlaybackSettings(await requestJson("/master/playback"));
+}
+
+export async function setPlaybackEnabled(
+  playing: boolean,
+): Promise<PlaybackSettings> {
+  return parsePlaybackSettings(
+    await requestJson("/master/playback", {
+      method: "POST",
+      body: JSON.stringify({ playing }),
+    }),
+  );
+}
+
+export async function setPlaybackSpeed(
+  speed: number,
+): Promise<PlaybackSettings> {
+  return parsePlaybackSettings(
+    await requestJson("/master/playback/speed", {
+      method: "POST",
+      body: JSON.stringify({ speed }),
+    }),
+  );
+}
+
+export async function setPlaybackBatchSize(
+  batchSize: number,
+): Promise<PlaybackSettings> {
+  return parsePlaybackSettings(
+    await requestJson("/master/playback/batch-size", {
+      method: "POST",
+      body: JSON.stringify({ batch_size: batchSize }),
+    }),
+  );
+}
+
+export async function setViewUpdateLimit(
+  enabled: boolean,
+): Promise<PlaybackSettings> {
+  return parsePlaybackSettings(
+    await requestJson("/master/playback/view-update-limit", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  );
+}
+
+export async function createBacktest(
+  symbol: string,
+  idempotencyKey: string,
+  revisionId = "builtin",
+): Promise<MasterView> {
+  return parseMasterView(
+    await requestJson("/master/create-backtest", {
+      method: "POST",
+      body: JSON.stringify({
+        symbol,
+        revision_id: revisionId,
+        idempotency_key: idempotencyKey,
+      }),
+    }),
+  );
+}
+
+export async function navigate(
+  direction: "next" | "prev",
+  idempotencyKey: string,
+): Promise<MasterView> {
+  return parseMasterView(
+    await requestJson(`/master/${direction}`, {
+      method: "POST",
+      body: JSON.stringify({ idempotency_key: idempotencyKey }),
+    }),
+  );
+}
+
+export async function startFinish(
+  idempotencyKey: string,
+): Promise<FinishProgress> {
+  return parseFinishProgress(
+    await requestJson("/master/finish", {
+      method: "POST",
+      body: JSON.stringify({ idempotency_key: idempotencyKey }),
+    }),
+  );
+}
+
+export async function startCursorReplay(
+  targetIndex: number,
+  idempotencyKey: string,
+): Promise<CursorReplayProgress> {
+  const init: RequestInit = {
+    method: "POST",
+    body: JSON.stringify({
+      target_index: targetIndex,
+      idempotency_key: idempotencyKey,
+    }),
+  };
+  try {
+    return parseCursorReplayProgress(
+      await requestJson("/master/replay-to", init),
+    );
+  } catch (error) {
+    // Master persists the idempotency key with the job. A retry resolves a
+    // timed-out response without accidentally starting another replay.
+    try {
+      return parseCursorReplayProgress(
+        await requestJson("/master/replay-to", init),
+      );
+    } catch {
+      throw error;
+    }
+  }
+}
+
+export async function getCursorReplayProgress(
+  replayId: string,
+): Promise<CursorReplayProgress> {
+  return parseCursorReplayProgress(
+    await requestJson(`/master/replay-to/${encodeURIComponent(replayId)}`),
+  );
+}
+
+export async function cancelCursorReplay(
+  replayId: string,
+): Promise<CursorReplayProgress> {
+  return parseCursorReplayProgress(
+    await requestJson(
+      `/master/replay-to/${encodeURIComponent(replayId)}/cancel`,
+      { method: "POST" },
+    ),
+  );
+}
+
+export async function cancelFinish(
+  finishId: string,
+): Promise<FinishProgress> {
+  return parseFinishProgress(
+    await requestJson("/master/finish/cancel", {
+      method: "POST",
+      body: JSON.stringify({ finish_id: finishId }),
+    }),
+  );
+}
+
+export async function getEngineSnapshot(): Promise<EngineSnapshotResponse> {
+  const value = await requestJson("/master/engine-state");
+  if (!isRecord(value)) throw new Error("Respuesta inválida de engine-state");
+
+  const status = parseMasterView(value.status);
+  const engineState =
+    value.engine_state === null ? null : parseEngineState(value.engine_state);
+  const pendingEventId = value.pending_event_id;
+  const pendingOpSeq = value.pending_op_seq;
+  const finishProgress =
+    value.finish_progress === null || value.finish_progress === undefined
+      ? null
+      : parseFinishProgress(value.finish_progress);
+  if (
+    (pendingEventId !== null && typeof pendingEventId !== "string") ||
+    (pendingOpSeq !== null &&
+      (!Number.isSafeInteger(pendingOpSeq) || typeof pendingOpSeq !== "number"))
+  ) {
+    throw new Error("Respuesta inválida de engine-state");
+  }
+
+  return {
+    status,
+    engine_state: engineState,
+    pending_event_id: pendingEventId as string | null,
+    pending_op_seq: pendingOpSeq as number | null,
+    finish_progress: finishProgress,
+  };
+}
+
+export async function loadCandles(
+  backtestId: string,
+  from: number,
+  count: number,
+): Promise<OhlcvBar[]> {
+  if (
+    !Number.isSafeInteger(from) ||
+    from < 0 ||
+    !Number.isSafeInteger(count) ||
+    count < 0
+  ) {
+    throw new RangeError("Rango de velas inválido");
+  }
+  if (count === 0) return [];
+
+  const bars: OhlcvBar[] = [];
+  const end = from + count;
+  const pageStarts: number[] = [];
+  for (let pageFrom = from; pageFrom < end; pageFrom += CANDLE_PAGE_SIZE) {
+    pageStarts.push(pageFrom);
+  }
+
+  for (
+    let batchFrom = 0;
+    batchFrom < pageStarts.length;
+    batchFrom += MAX_CONCURRENT_CANDLE_PAGES
+  ) {
+    const batch = pageStarts.slice(
+      batchFrom,
+      batchFrom + MAX_CONCURRENT_CANDLE_PAGES,
+    );
+    const pages = await Promise.all(
+      batch.map(async (pageFrom) => {
+        const limit = Math.min(CANDLE_PAGE_SIZE, end - pageFrom);
+        const query = new URLSearchParams({
+          backtest_id: backtestId,
+          from: String(pageFrom),
+          limit: String(limit),
+        });
+        const page = await requestJson(`/master/candles?${query.toString()}`);
+        if (!Array.isArray(page)) throw new Error("Página de velas inválida");
+        if (page.length !== limit) {
+          throw new Error(`Página incompleta de velas desde ${pageFrom}`);
+        }
+        return { pageFrom, page };
+      }),
+    );
+
+    for (const { pageFrom, page } of pages) {
+      for (let offset = 0; offset < page.length; offset++) {
+        const entry = parseIndexedCandle(page[offset]);
+        if (entry.index !== pageFrom + offset) {
+          throw new Error("Master devolvió velas fuera de orden");
+        }
+        bars.push({
+          time: entry.candle.timestamp / 1_000,
+          open: entry.candle.open,
+          high: entry.candle.high,
+          low: entry.candle.low,
+          close: entry.candle.close,
+          volume: entry.candle.volume,
+        });
+      }
+    }
+  }
+
+  if (bars.length !== count) {
+    throw new Error(`Se esperaban ${count} velas y se recibieron ${bars.length}`);
+  }
+  return bars;
+}
+
+export async function loadChartBars(
+  backtestId: string,
+  from: number,
+  count: number,
+): Promise<Record<string, AggregatedOhlcvBar[]>> {
+  if (
+    !Number.isSafeInteger(from) ||
+    from < 0 ||
+    !Number.isSafeInteger(count) ||
+    count < 0 ||
+    !Number.isSafeInteger(from + count)
+  ) {
+    throw new RangeError("Rango de agregación de velas inválido");
+  }
+  if (count === 0) return {};
+
+  const end = from + count;
+  const pageStarts: number[] = [];
+  for (let pageFrom = from; pageFrom < end; pageFrom += CANDLE_PAGE_SIZE) {
+    pageStarts.push(pageFrom);
+  }
+  const result: Record<string, AggregatedOhlcvBar[]> = {};
+  for (
+    let batchFrom = 0;
+    batchFrom < pageStarts.length;
+    batchFrom += MAX_CONCURRENT_CANDLE_PAGES
+  ) {
+    const batch = pageStarts.slice(
+      batchFrom,
+      batchFrom + MAX_CONCURRENT_CANDLE_PAGES,
+    );
+    const pages = await Promise.all(
+      batch.map((pageFrom) =>
+        fetchChartBarsPage(
+          backtestId,
+          pageFrom,
+          Math.min(CANDLE_PAGE_SIZE, end - pageFrom),
+        ),
+      ),
+    );
+    for (const page of pages) {
+      for (const [timeframe, bars] of Object.entries(page)) {
+        (result[timeframe] ??= []).push(...bars);
+      }
+    }
+  }
+  return result;
+}
+
+async function fetchChartBarsPage(
+  backtestId: string,
+  from: number,
+  count: number,
+): Promise<Record<string, AggregatedOhlcvBar[]>> {
+  const query = new URLSearchParams({
+    backtest_id: backtestId,
+    from: String(from),
+    limit: String(count),
+  });
+  const value = await requestJson(`/master/chart-bars?${query.toString()}`);
+  const throughExclusive = from + count;
+  if (
+    !isRecord(value) ||
+    value.backtest_id !== backtestId ||
+    value.from !== from ||
+    !Number.isSafeInteger(value.through_exclusive) ||
+    typeof value.through_exclusive !== "number" ||
+    value.through_exclusive !== throughExclusive ||
+    !isRecord(value.timeframes)
+  ) {
+    throw new Error("Respuesta inválida de chart-bars");
+  }
+  const returnedThrough = value.through_exclusive as number;
+
+  const result: Record<string, AggregatedOhlcvBar[]> = {};
+  for (const [timeframe, entries] of Object.entries(value.timeframes)) {
+    if (!Array.isArray(entries)) {
+      throw new Error("Serie timeframe inválida en chart-bars");
+    }
+    let previousIndex = -1;
+    result[timeframe] = entries.map((entry) => {
+      if (
+        !isRecord(entry) ||
+        !Number.isSafeInteger(entry.completedAtIndex) ||
+        typeof entry.completedAtIndex !== "number" ||
+        entry.completedAtIndex < from ||
+        entry.completedAtIndex >= returnedThrough ||
+        entry.completedAtIndex < previousIndex ||
+        !isRecord(entry.bar) ||
+        !isFiniteNumber(entry.bar.time) ||
+        !isFiniteNumber(entry.bar.open) ||
+        !isFiniteNumber(entry.bar.high) ||
+        !isFiniteNumber(entry.bar.low) ||
+        !isFiniteNumber(entry.bar.close) ||
+        !isFiniteNumber(entry.bar.volume)
+      ) {
+        throw new Error("Barra agregada inválida en chart-bars");
+      }
+      previousIndex = entry.completedAtIndex;
+      return {
+        completedAtIndex: entry.completedAtIndex,
+        bar: {
+          time: entry.bar.time,
+          open: entry.bar.open,
+          high: entry.bar.high,
+          low: entry.bar.low,
+          close: entry.bar.close,
+          volume: entry.bar.volume,
+        },
+      };
+    });
+  }
+  return result;
+}
+
+export async function loadIndicatorValues(
+  backtestId: string,
+  from: number,
+  count: number,
+): Promise<IndicatorValuePoint[]> {
+  if (
+    !Number.isSafeInteger(from) ||
+    from < 0 ||
+    !Number.isSafeInteger(count) ||
+    count < 0
+  ) {
+    throw new RangeError("Rango de indicadores inválido");
+  }
+  const points: IndicatorValuePoint[] = [];
+  for (let pageFrom = from; pageFrom < from + count; pageFrom += 5_000) {
+    const limit = Math.min(5_000, from + count - pageFrom);
+    const query = new URLSearchParams({
+      backtest_id: backtestId,
+      from: String(pageFrom),
+      limit: String(limit),
+    });
+    const value = await requestJson(`/master/indicator-values?${query}`);
+    if (!Array.isArray(value)) {
+      throw new Error("Respuesta inválida de indicator-values");
+    }
+    for (const entry of value) {
+      if (
+        !isRecord(entry) ||
+        typeof entry.name !== "string" ||
+        typeof entry.timeframe !== "string" ||
+        (entry.value !== null && !isFiniteNumber(entry.value)) ||
+        !Number.isSafeInteger(entry.completedAtIndex) ||
+        (entry.completedAtIndex as number) < pageFrom ||
+        (entry.completedAtIndex as number) >= pageFrom + limit
+      ) {
+        throw new Error("Punto de indicador inválido");
+      }
+      points.push({
+        name: entry.name,
+        timeframe: entry.timeframe,
+        value: entry.value as number | null,
+        completedAtIndex: entry.completedAtIndex as number,
+      });
+    }
+  }
+  return points;
+}
+
+export async function loadStrategySignals(
+  backtestId: string,
+  from: number,
+  count: number,
+): Promise<StrategySignal[]> {
+  if (
+    !Number.isSafeInteger(from) ||
+    from < 0 ||
+    !Number.isSafeInteger(count) ||
+    count < 0
+  ) {
+    throw new RangeError("Rango de señales inválido");
+  }
+  const signals: StrategySignal[] = [];
+  for (let pageFrom = from; pageFrom < from + count; pageFrom += 5_000) {
+    const limit = Math.min(5_000, from + count - pageFrom);
+    const query = new URLSearchParams({
+      backtest_id: backtestId,
+      from: String(pageFrom),
+      limit: String(limit),
+    });
+    const value = await requestJson(`/master/strategy-signals?${query}`);
+    if (!Array.isArray(value)) {
+      throw new Error("Respuesta inválida de strategy-signals");
+    }
+    for (const entry of value) {
+      if (
+        !isRecord(entry) ||
+        typeof entry.id !== "string" ||
+        typeof entry.strategy !== "string" ||
+        (entry.action !== "buy" && entry.action !== "sell") ||
+        typeof entry.timeframe !== "string" ||
+        !Number.isSafeInteger(entry.completedAtIndex) ||
+        (entry.completedAtIndex as number) < pageFrom ||
+        (entry.completedAtIndex as number) >= pageFrom + limit ||
+        !isFiniteNumber(entry.fastValue) ||
+        !isFiniteNumber(entry.slowValue)
+      ) {
+        throw new Error("Señal de estrategia inválida");
+      }
+      signals.push(entry as unknown as StrategySignal);
+    }
+  }
+  return signals;
+}
+
+export async function loadExecutionIntents(
+  backtestId: string,
+  from: number,
+  count: number,
+): Promise<ExecutionIntent[]> {
+  if (
+    !Number.isSafeInteger(from) ||
+    from < 0 ||
+    !Number.isSafeInteger(count) ||
+    count < 0
+  ) {
+    throw new RangeError("Rango de ejecuciones inválido");
+  }
+  if (count === 0) return [];
+
+  const intents: ExecutionIntent[] = [];
+  const end = from + count;
+  for (
+    let pageFrom = from;
+    pageFrom < end;
+    pageFrom += EXECUTION_PAGE_SIZE
+  ) {
+    const limit = Math.min(EXECUTION_PAGE_SIZE, end - pageFrom);
+    const query = new URLSearchParams({
+      backtest_id: backtestId,
+      from: String(pageFrom),
+      limit: String(limit),
+    });
+    const page = await requestJson(
+      `/master/execution-intents?${query.toString()}`,
+    );
+    if (!Array.isArray(page)) {
+      throw new Error("Página de ejecuciones inválida");
+    }
+    intents.push(...page.map(parseExecutionIntent));
+  }
+  return intents;
+}
+
+async function requestJson(
+  path: string,
+  init: RequestInit = {},
+): Promise<unknown> {
+  const response = await fetch(path, {
+    ...init,
+    signal: init.signal ?? AbortSignal.timeout(35_000),
+    headers: {
+      ...(init.body ? { "content-type": "application/json" } : {}),
+      ...init.headers,
+    },
+  });
+  const value: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const message =
+      isRecord(value) && typeof value.error === "string"
+        ? value.error
+        : `Master respondió HTTP ${response.status}`;
+    throw new Error(message);
+  }
+  return value;
+}
+
+function parseMasterView(value: unknown): MasterView {
+  if (
+    !isRecord(value) ||
+    (value.status !== "idle" && value.status !== "ready") ||
+    (value.backtest_id !== null && typeof value.backtest_id !== "string") ||
+    (value.revision_id !== undefined &&
+      typeof value.revision_id !== "string") ||
+    (value.symbol !== null && typeof value.symbol !== "string") ||
+    (value.dataset_sha256 !== null &&
+      typeof value.dataset_sha256 !== "string") ||
+    (value.index !== null &&
+      (!Number.isSafeInteger(value.index) || typeof value.index !== "number")) ||
+    !Number.isSafeInteger(value.size) ||
+    typeof value.size !== "number" ||
+    typeof value.can_prev !== "boolean" ||
+    typeof value.can_next !== "boolean"
+  ) {
+    throw new Error("Respuesta inválida de Master");
+  }
+
+  return {
+    status: value.status,
+    backtest_id: value.backtest_id as string | null,
+    revision_id:
+      typeof value.revision_id === "string" ? value.revision_id : "builtin",
+    symbol: value.symbol as string | null,
+    dataset_sha256: value.dataset_sha256 as string | null,
+    index: value.index as number | null,
+    size: value.size,
+    can_prev: value.can_prev,
+    can_next: value.can_next,
+    candle: value.candle === null ? null : parseCandle(value.candle),
+  };
+}
+
+function parsePlaybackSettings(value: unknown): PlaybackSettings {
+  if (
+    !isRecord(value) ||
+    typeof value.playing !== "boolean" ||
+    !Number.isInteger(value.speed) ||
+    typeof value.speed !== "number" ||
+    value.speed < 1 ||
+    value.speed > 100 ||
+    !Number.isInteger(value.batch_size) ||
+    typeof value.batch_size !== "number" ||
+    value.batch_size < MIN_ADVANCE_BATCH_SIZE ||
+    value.batch_size > MAX_FINISH_BATCH_SIZE ||
+    typeof value.limit_view_updates !== "boolean"
+  ) {
+    throw new Error("Respuesta inválida de configuración de reproducción");
+  }
+  return {
+    playing: value.playing,
+    speed: value.speed,
+    batch_size: value.batch_size,
+    limit_view_updates: value.limit_view_updates,
+  };
+}
+
+function parseEngineState(value: unknown): EngineState {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.aggregator) ||
+    !Array.isArray(value.aggregator.timeframes) ||
+    !isRecord(value.indicator) ||
+    !isRecord(value.indicator.latestByIndicatorAndTimeframe) ||
+    !isRecord(value.executor)
+  ) {
+    throw new Error("Estado del engine inválido");
+  }
+
+  const timeframes = value.aggregator.timeframes.map((timeframe) => {
+    if (
+      !isRecord(timeframe) ||
+      typeof timeframe.label !== "string" ||
+      typeof timeframe.minutes !== "number"
+    ) {
+      throw new Error("Timeframe inválido en engine-state");
+    }
+    return { label: timeframe.label, minutes: timeframe.minutes };
+  });
+
+  return {
+    backtest_id:
+      typeof value.backtest_id === "string" ? value.backtest_id : null,
+    revision_id:
+      typeof value.revision_id === "string" ? value.revision_id : "builtin",
+    cursor_index:
+      typeof value.cursor_index === "number" ? value.cursor_index : null,
+    executor: parseExecutorState(value.executor),
+    aggregator: { timeframes },
+    indicator: {
+      latestByIndicatorAndTimeframe:
+        value.indicator.latestByIndicatorAndTimeframe as IndicatorState["latestByIndicatorAndTimeframe"],
+    },
+  };
+}
+
+function parseExecutorState(value: Record<string, unknown>): ExecutorState {
+  if (
+    value.version !== 1 ||
+    !isFiniteNumber(value.initialCash) ||
+    !isFiniteNumber(value.cash) ||
+    !isFiniteNumber(value.realizedPnl) ||
+    !Number.isSafeInteger(value.closedTrades) ||
+    (value.closedTrades as number) < 0
+  ) {
+    throw new Error("Estado del executor inválido");
+  }
+
+  let position: ExecutorPosition | null = null;
+  if (value.position !== null) {
+    const rawPosition = value.position;
+    if (
+      !isRecord(rawPosition) ||
+      !isFiniteNumber(rawPosition.quantity) ||
+      !isFiniteNumber(rawPosition.entryPrice) ||
+      (rawPosition.stopLossPrice !== null &&
+        !isFiniteNumber(rawPosition.stopLossPrice)) ||
+      !Number.isSafeInteger(rawPosition.entryIndex) ||
+      !Number.isSafeInteger(rawPosition.entryTimestamp) ||
+      typeof rawPosition.signalId !== "string" ||
+      typeof rawPosition.strategy !== "string" ||
+      typeof rawPosition.timeframe !== "string"
+    ) {
+      throw new Error("Posición del executor inválida");
+    }
+    position = {
+      quantity: rawPosition.quantity,
+      entryPrice: rawPosition.entryPrice,
+      stopLossPrice: rawPosition.stopLossPrice as number | null,
+      entryIndex: rawPosition.entryIndex as number,
+      entryTimestamp: rawPosition.entryTimestamp as number,
+      signalId: rawPosition.signalId,
+      strategy: rawPosition.strategy,
+      timeframe: rawPosition.timeframe,
+    };
+  }
+
+  return {
+    version: 1,
+    initialCash: value.initialCash,
+    cash: value.cash,
+    position,
+    realizedPnl: value.realizedPnl,
+    closedTrades: value.closedTrades as number,
+  };
+}
+
+function parseExecutionIntent(value: unknown): ExecutionIntent {
+  if (
+    !isRecord(value) ||
+    typeof value.eventId !== "string" ||
+    value.type !== "fill" ||
+    !isRecord(value.payload)
+  ) {
+    throw new Error("Ejecución inválida");
+  }
+  const payload = value.payload;
+  if (
+    typeof payload.signalId !== "string" ||
+    typeof payload.strategy !== "string" ||
+    (payload.action !== "buy" && payload.action !== "sell") ||
+    typeof payload.timeframe !== "string" ||
+    typeof payload.symbol !== "string" ||
+    !Number.isSafeInteger(payload.index) ||
+    !isFiniteNumber(payload.timestamp) ||
+    !isFiniteNumber(payload.price) ||
+    !isFiniteNumber(payload.quantity) ||
+    !isFiniteNumber(payload.cash) ||
+    !isFiniteNumber(payload.equity) ||
+    !isFiniteNumber(payload.realizedPnl) ||
+    (payload.tradePnl !== null && !isFiniteNumber(payload.tradePnl)) ||
+    !isFiniteNumber(payload.unrealizedPnl) ||
+    (payload.positionQuantity !== null &&
+      !isFiniteNumber(payload.positionQuantity)) ||
+    (payload.entryPrice !== null && !isFiniteNumber(payload.entryPrice))
+  ) {
+    throw new Error("Ejecución inválida");
+  }
+  return value as unknown as ExecutionIntent;
+}
+
+function parseMasterUpdate(value: unknown): MasterUpdate {
+  if (
+    !isRecord(value) ||
+    value.type !== "update" ||
+    !Number.isSafeInteger(value.sequence) ||
+    typeof value.playing !== "boolean" ||
+    !Array.isArray(value.indicator_values) ||
+    !Array.isArray(value.strategy_signals)
+  ) {
+    throw new Error("Actualización WebSocket inválida");
+  }
+
+  const engineState =
+    value.engine_state === null ? null : parseEngineState(value.engine_state);
+  const indicatorValues = value.indicator_values.map((entry) => {
+    if (
+      !isRecord(entry) ||
+      typeof entry.name !== "string" ||
+      typeof entry.timeframe !== "string" ||
+      (entry.value !== null && !isFiniteNumber(entry.value)) ||
+      !Number.isSafeInteger(entry.completedAtIndex)
+    ) {
+      throw new Error("Punto de indicador inválido en actualización WebSocket");
+    }
+    return {
+      name: entry.name,
+      timeframe: entry.timeframe,
+      value: entry.value as number | null,
+      completedAtIndex: entry.completedAtIndex as number,
+    };
+  });
+  const strategySignals = value.strategy_signals.map((entry) => {
+    if (
+      !isRecord(entry) ||
+      typeof entry.id !== "string" ||
+      typeof entry.strategy !== "string" ||
+      (entry.action !== "buy" && entry.action !== "sell") ||
+      typeof entry.timeframe !== "string" ||
+      !Number.isSafeInteger(entry.completedAtIndex) ||
+      !isFiniteNumber(entry.fastValue) ||
+      !isFiniteNumber(entry.slowValue)
+    ) {
+      throw new Error("Señal inválida en actualización WebSocket");
+    }
+    return entry as unknown as StrategySignal;
+  });
+
+  return {
+    type: "update",
+    sequence: value.sequence as number,
+    playing: value.playing,
+    connectionId: 0,
+    status: parseMasterView(value.status),
+    engine_state: engineState,
+    indicator_values: indicatorValues,
+    strategy_signals: strategySignals,
+    finish_progress:
+      value.finish_progress === null || value.finish_progress === undefined
+        ? null
+        : parseFinishProgress(value.finish_progress),
+  };
+}
+
+function parseFinishProgress(value: unknown): FinishProgress {
+  const statuses = new Set([
+    "queued",
+    "running",
+    "cancelling",
+    "cancelled",
+    "completed",
+    "failed",
+  ]);
+  if (
+    !isRecord(value) ||
+    typeof value.finish_id !== "string" ||
+    typeof value.status !== "string" ||
+    !statuses.has(value.status) ||
+    !Number.isSafeInteger(value.start_index) ||
+    !Number.isSafeInteger(value.total) ||
+    (value.processed_index !== null &&
+      !Number.isSafeInteger(value.processed_index)) ||
+    (value.error !== null && typeof value.error !== "string")
+  ) {
+    throw new Error("Respuesta inválida de progreso Finish");
+  }
+  return {
+    finish_id: value.finish_id,
+    status: value.status as FinishProgress["status"],
+    start_index: value.start_index as number,
+    processed_index: value.processed_index as number | null,
+    total: value.total as number,
+    error: value.error as string | null,
+  };
+}
+
+function parseCursorReplayProgress(value: unknown): CursorReplayProgress {
+  if (
+    !isRecord(value) ||
+    typeof value.replay_id !== "string" ||
+    !["queued", "running", "completed", "failed", "cancelled"].includes(
+      String(value.status),
+    ) ||
+    !Number.isSafeInteger(value.target_index) ||
+    typeof value.target_index !== "number" ||
+    (value.processed_index !== null &&
+      (!Number.isSafeInteger(value.processed_index) ||
+        typeof value.processed_index !== "number")) ||
+    (value.error !== null && typeof value.error !== "string")
+  ) {
+    throw new Error("Respuesta inválida del recálculo acelerado");
+  }
+  return {
+    replay_id: value.replay_id,
+    status: value.status as CursorReplayProgress["status"],
+    target_index: value.target_index,
+    processed_index: value.processed_index as number | null,
+    error: value.error as string | null,
+  };
+}
+
+function parseIndexedCandle(value: unknown): IndexedCandle {
+  if (!isRecord(value) || !Number.isSafeInteger(value.index)) {
+    throw new Error("Vela indexada inválida");
+  }
+  return {
+    index: value.index as number,
+    candle: parseCandle(value.candle),
+  };
+}
+
+function parseCandle(value: unknown): MasterCandle {
+  if (
+    !isRecord(value) ||
+    !Number.isSafeInteger(value.timestamp) ||
+    !isFiniteNumber(value.open) ||
+    !isFiniteNumber(value.high) ||
+    !isFiniteNumber(value.low) ||
+    !isFiniteNumber(value.close) ||
+    !isFiniteNumber(value.volume)
+  ) {
+    throw new Error("Vela OHLCV inválida");
+  }
+
+  return {
+    timestamp: value.timestamp as number,
+    open: value.open,
+    high: value.high,
+    low: value.low,
+    close: value.close,
+    volume: value.volume,
+  };
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

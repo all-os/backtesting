@@ -1,0 +1,51 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: backtest-redis
+    restart: unless-stopped
+
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--appendfsync"
+      - "always"
+      - "--maxmemory-policy"
+      - "noeviction"
+
+    ports:
+      - "127.0.0.1:6379:6379"
+
+    volumes:
+      - redis_data:/data
+
+    networks:
+      - nats_network
+
+  nats:
+    image: nats:2.11
+    container_name: nats
+    restart: unless-stopped
+
+    command:
+      - "-c"
+      - "/etc/nats/nats-server.conf"
+
+    ports:
+      - "4222:4222"  # Clients NATS
+      - "8222:8222"  # Monitor HTTP
+
+    volumes:
+      - nats_data:/data
+      - ./nats-server.conf:/etc/nats/nats-server.conf:ro
+
+    networks:
+      - nats_network
+
+volumes:
+  redis_data:
+  nats_data:
+
+networks:
+  nats_network:
+    driver: bridge
