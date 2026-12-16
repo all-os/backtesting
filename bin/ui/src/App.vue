@@ -1613,22 +1613,33 @@ watch(timeframeRemovalOpen, (open) => {
         </div>
 
         <div class="app-toolbar">
-          <UBadge
-            v-if="store.loading || store.error || animationIsPaused"
-            :color="
-              store.error ? 'error' : animationIsPaused ? 'neutral' : 'warning'
-            "
-            variant="soft"
-            size="sm"
-          >
-            {{
-              store.error
-                ? "Error"
-                : animationIsPaused
-                  ? "Pausado"
-                  : "Procesando"
-            }}
-          </UBadge>
+          <div class="header-status-slot">
+            <UBadge
+              v-if="isPlaying || store.loading || store.error || animationIsPaused"
+              class="header-status-badge"
+              :color="
+                store.error
+                  ? 'error'
+                  : isPlaying
+                    ? 'success'
+                    : animationIsPaused
+                      ? 'neutral'
+                      : 'warning'
+              "
+              variant="soft"
+              size="sm"
+            >
+              {{
+                store.error
+                  ? "Error"
+                  : isPlaying
+                    ? "playing"
+                    : animationIsPaused
+                      ? "Pausado"
+                      : "Procesando"
+              }}
+            </UBadge>
+          </div>
           <UButton
             type="button"
             size="xs"
@@ -2425,6 +2436,17 @@ watch(timeframeRemovalOpen, (open) => {
   display: flex;
   align-items: center;
   gap: 16px;
+}
+
+.header-status-slot {
+  display: flex;
+  flex: 0 0 76px;
+  justify-content: center;
+}
+
+.header-status-badge {
+  width: 76px;
+  justify-content: center;
 }
 
 .aggregator-settings {
