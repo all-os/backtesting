@@ -9,7 +9,14 @@ import {
   watch,
 } from "vue";
 import { CalendarDate, DateFormatter } from "@internationalized/date";
-import { CodeXml, Pause, Play, StepBack, StepForward } from "@lucide/vue";
+import {
+  CodeXml,
+  FileText,
+  Pause,
+  Play,
+  StepBack,
+  StepForward,
+} from "@lucide/vue";
 import BacktestChart from "@/components/BacktestChart.vue";
 import BacktestReport from "@/components/BacktestReport.vue";
 import { useBacktestStore } from "@/stores/backtest";
@@ -1330,6 +1337,7 @@ watch(timeframeRemovalOpen, (open) => {
                       :step="1"
                       :disabled="!playbackReady || setupBusy || editorOpen"
                       color="neutral"
+                      :ui="{ root: 'cursor-grab active:cursor-grabbing' }"
                     />
                     <output>{{ replaySpeed }}%</output>
                   </div>
@@ -1344,6 +1352,7 @@ watch(timeframeRemovalOpen, (open) => {
                       :step="MAX_ADVANCE_BATCH_SIZE / 10"
                       :disabled="!playbackReady || setupBusy || editorOpen"
                       color="neutral"
+                      :ui="{ root: 'cursor-grab active:cursor-grabbing' }"
                     />
                     <output>{{ batchSize.toLocaleString() }}</output>
                   </div>
@@ -1500,7 +1509,7 @@ watch(timeframeRemovalOpen, (open) => {
             </strong>
           </div>
 
-          <div class="header-stat">
+          <div class="header-stat header-stat-bars">
             <span>Barras</span>
             <strong title="Barras recorridas / total de barras del dataset">
               {{ barsProgressLabel }}
@@ -1734,6 +1743,7 @@ watch(timeframeRemovalOpen, (open) => {
             :loading="reportLoading"
             @click="openReport"
           >
+            <FileText class="replay-icon" aria-hidden="true" />
             Report
           </UButton>
           <div class="replay-main-controls">
@@ -1859,6 +1869,7 @@ watch(timeframeRemovalOpen, (open) => {
                 "
                 size="xs"
                 color="neutral"
+                :ui="{ root: 'cursor-grab active:cursor-grabbing' }"
               />
               <output class="replay-speed-value">
                 {{ replaySpeed }}%
@@ -1880,6 +1891,7 @@ watch(timeframeRemovalOpen, (open) => {
                 "
                 size="xs"
                 color="neutral"
+                :ui="{ root: 'cursor-grab active:cursor-grabbing' }"
               />
               <output class="replay-speed-value">
                 {{ batchSize.toLocaleString() }}
@@ -2424,7 +2436,12 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .last-price {
+  flex: 0 0 104px;
   white-space: nowrap;
+}
+
+.header-stat-bars {
+  flex: 0 0 116px;
 }
 
 .last-price strong {
