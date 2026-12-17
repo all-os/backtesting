@@ -651,7 +651,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
   color: var(--color-text);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 
 .code-tab :deep(svg) {
@@ -693,7 +693,8 @@ onUnmounted(() => {
   padding-left: 20px;
   color: var(--color-down);
   font-family: "JetBrains Mono", Consolas, monospace;
-  font-size: 0.72rem;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 
 .explorer-pane {

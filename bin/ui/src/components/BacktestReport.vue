@@ -313,7 +313,7 @@ function formatDate(timestamp: number): string {
   justify-content: space-between;
   gap: 0.75rem;
   color: var(--color-muted);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 
 .report-context {
@@ -329,11 +329,12 @@ function formatDate(timestamp: number): string {
 .report-metrics p {
   margin: 0 0 0.45rem;
   color: var(--color-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-small);
 }
 
 .report-metrics strong {
-  font-size: 1rem;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
   font-variant-numeric: tabular-nums;
 }
 
@@ -365,13 +366,21 @@ function formatDate(timestamp: number): string {
 .report-section-heading h3 {
   margin: 0;
   color: var(--color-text);
-  font-size: 0.9rem;
-  font-weight: 600;
+  font-size: var(--text-title);
+  font-weight: var(--text-title--font-weight);
+  letter-spacing: var(--text-title--letter-spacing);
+  line-height: var(--text-title--line-height);
 }
 
 .report-disclaimer {
   margin: 0;
   color: var(--color-muted);
-  font-size: 0.7rem;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
+}
+
+.report-trades :deep(table) {
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 </style>

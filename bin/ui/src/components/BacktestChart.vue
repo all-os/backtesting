@@ -670,7 +670,7 @@ onBeforeUnmount(() => {
   width: 100%;
   gap: 8px;
   color: var(--color-text);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 
 .chart-visibility-switch {

@@ -2013,7 +2013,7 @@ watch(timeframeRemovalOpen, (open) => {
 
 .welcome-eyebrow {
   color: var(--color-muted);
-  font-size: 0.7rem;
+  font-size: var(--text-small);
   font-weight: 700;
   letter-spacing: 0.14em;
 }
@@ -2021,18 +2021,18 @@ watch(timeframeRemovalOpen, (open) => {
 .welcome-content > h1 {
   margin: 0;
   color: var(--color-text);
-  font-size: clamp(2.4rem, 6.5vw, 4rem);
-  font-weight: 650;
-  letter-spacing: -0.045em;
-  line-height: 1.04;
+  font-size: var(--text-hero);
+  font-weight: var(--text-hero--font-weight);
+  letter-spacing: var(--text-hero--letter-spacing);
+  line-height: var(--text-hero--line-height);
 }
 
 .welcome-intro {
   max-width: 46ch;
   margin: 0;
   color: var(--color-muted);
-  font-size: 1.05rem;
-  line-height: 1.6;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
 }
 
 .welcome-error {
@@ -2089,7 +2089,7 @@ watch(timeframeRemovalOpen, (open) => {
 
 .setup-aggregator-settings label {
   color: var(--color-muted);
-  font-size: 0.78rem;
+  font-size: var(--text-small);
   font-weight: 600;
 }
 
@@ -2100,7 +2100,7 @@ watch(timeframeRemovalOpen, (open) => {
 .setup-timeframe-error {
   margin: 0;
   color: var(--color-down);
-  font-size: 0.77rem;
+  font-size: var(--text-small);
 }
 
 .setup-fixed-setting {
@@ -2108,18 +2108,18 @@ watch(timeframeRemovalOpen, (open) => {
   align-items: center;
   gap: 10px;
   color: var(--color-text);
-  font-size: 0.8rem;
+  font-size: var(--text-small);
 }
 
 .setup-fixed-note {
   color: var(--color-muted);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 
 .setup-hint {
   margin: 0 !important;
   color: var(--color-muted) !important;
-  font-size: 0.77rem !important;
+  font-size: var(--text-small) !important;
 }
 
 .setup-slider {
@@ -2132,13 +2132,13 @@ watch(timeframeRemovalOpen, (open) => {
 .setup-slider label {
   grid-column: 1 / -1;
   color: var(--color-muted);
-  font-size: 0.78rem;
+  font-size: var(--text-small);
 }
 
 .setup-slider output {
   min-width: 42px;
   color: var(--color-text);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -2159,22 +2159,24 @@ watch(timeframeRemovalOpen, (open) => {
 .setup-card h2 {
   margin: 0;
   color: var(--color-text);
-  font-size: 1.05rem;
-  font-weight: 600;
+  font-size: var(--text-subtitle);
+  font-weight: var(--text-subtitle--font-weight);
+  letter-spacing: var(--text-subtitle--letter-spacing);
+  line-height: var(--text-subtitle--line-height);
 }
 
 .setup-card p {
   margin: 6px 0 0;
   color: var(--color-muted);
-  font-size: 0.84rem;
-  line-height: 1.55;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 
 .welcome-cursor-note {
   margin: 0;
   color: var(--color-muted);
-  font-size: 0.78rem;
-  line-height: 1.5;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 
 .welcome-cursor-note strong {
@@ -2227,7 +2229,7 @@ watch(timeframeRemovalOpen, (open) => {
 .header-stat strong {
   overflow: hidden;
   color: var(--color-text);
-  font-size: 0.76rem;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   line-height: 1.2;
@@ -2238,7 +2240,7 @@ watch(timeframeRemovalOpen, (open) => {
 .app-header h1 {
   overflow: hidden;
   margin: 0;
-  font-size: 0.76rem;
+  font-size: var(--text-small);
   font-weight: 600;
   letter-spacing: -0.02em;
   text-overflow: ellipsis;
@@ -2292,27 +2294,27 @@ watch(timeframeRemovalOpen, (open) => {
 .timeframe-removal-warning {
   margin: 0;
   color: var(--color-slow);
-  font-size: 0.8rem;
+  font-size: var(--text-small);
   line-height: 1.45;
 }
 
 .aggregator-settings h2 {
   margin: 0;
   color: var(--color-text);
-  font-size: 0.78rem;
+  font-size: var(--text-small);
   font-weight: 600;
 }
 
 .aggregator-settings label {
   margin-bottom: -6px;
   color: var(--color-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-small);
 }
 
 .aggregator-settings p {
   margin: 0;
   color: var(--color-muted);
-  font-size: 0.7rem;
+  font-size: var(--text-small);
   line-height: 1.45;
 }
 
@@ -2382,7 +2384,7 @@ watch(timeframeRemovalOpen, (open) => {
 
 .finish-progress-eyebrow {
   color: var(--color-muted);
-  font-size: 0.68rem;
+  font-size: var(--text-small);
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -2390,20 +2392,22 @@ watch(timeframeRemovalOpen, (open) => {
 .finish-progress-card h2 {
   margin: 0;
   color: var(--color-text);
-  font-size: 1.15rem;
-  font-weight: 600;
+  font-size: var(--text-title);
+  font-weight: var(--text-title--font-weight);
+  letter-spacing: var(--text-title--letter-spacing);
+  line-height: var(--text-title--line-height);
 }
 
 .finish-progress-card p {
   margin: 0;
   color: var(--color-muted);
-  font-size: 0.85rem;
-  line-height: 1.5;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
 }
 
 .finish-progress-value {
   color: var(--color-text);
-  font-size: 0.8rem;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }

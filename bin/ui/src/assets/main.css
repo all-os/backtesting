@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
+@import "./typography.css";
 
 @theme {
   --color-background: #07080e;
@@ -45,6 +46,8 @@ body {
   background: var(--color-background);
   color: var(--color-text);
   font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }

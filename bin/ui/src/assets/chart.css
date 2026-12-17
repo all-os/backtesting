@@ -98,7 +98,8 @@
 
 .backtest-chart .chart-legend-symbol {
   color: var(--color-text);
-  font-size: 14px;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
   white-space: nowrap;
 }
 
@@ -119,13 +120,13 @@
   align-items: center;
   gap: 4px;
   color: var(--color-text);
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 
 .backtest-chart .chart-indicators-item-label,
 .backtest-chart .chart-indicators-item-value,
 .backtest-chart .chart-indicators-item-name {
-  font-size: 12px;
+  font-size: var(--text-small);
 }
 
 .backtest-chart .chart-indicators-item-name {
