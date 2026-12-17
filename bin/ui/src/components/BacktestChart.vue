@@ -94,6 +94,7 @@ const indicatorPanes = computed<IndicatorPane[]>(() => {
 });
 const registeredSeries = new Map<string, AnyChartSeries>();
 const seriesPaneByKey = new Map<string, string>();
+const seriesVisualByKey = new Map<string, IndicatorVisual | undefined>();
 const indicatorValuesBySeries = new Map<
   string,
   Map<number, number | null>
@@ -464,13 +465,14 @@ function indicatorDescriptorsForTimeframe(): Map<
   }
   // Fallback for points that have no visual config yet.
   for (const key of store.indicatorPointKeys) {
-    if (descriptors.has(key)) continue;
     const separator = key.indexOf("\0");
     if (separator < 0) continue;
     const name = key.slice(0, separator);
     const timeframe = key.slice(separator + 1);
     if (timeframe !== props.timeframe) continue;
-    descriptors.set(key, { name, timeframe, visual: undefined });
+    const seriesId = seriesKey(name, timeframe);
+    if (descriptors.has(seriesId)) continue;
+    descriptors.set(seriesId, { name, timeframe, visual: undefined });
   }
   return descriptors;
 }
@@ -478,28 +480,27 @@ function indicatorDescriptorsForTimeframe(): Map<
 function syncIndicatorSeries(): void {
   if (!chart.value) return;
   const descriptors = indicatorDescriptorsForTimeframe();
-  const desired = new Set(descriptors.keys());
 
-  for (const [key, seriesPaneId] of [...seriesPaneByKey]) {
-    if (desired.has(key)) continue;
-    const targetChart =
-      seriesPaneId.toLowerCase() === "price"
-        ? chart.value
-        : indicatorPaneCharts.get(seriesPaneId);
-    const series = registeredSeries.get(key);
-    if (targetChart && series) {
-      const api = targetChart.api as unknown as {
-        removeSeries?: (id: string) => unknown;
-      };
-      api.removeSeries?.(key);
-    }
+  for (const [key, previousPaneId] of [...seriesPaneByKey]) {
+    const descriptor = descriptors.get(key);
+    const nextPaneId = descriptor?.visual?.paneId ?? "price";
+    const paneChanged = descriptor !== undefined && previousPaneId !== nextPaneId;
+    const visualChanged =
+      descriptor !== undefined &&
+      (!seriesVisualByKey.has(key) ||
+        seriesVisualByKey.get(key) !== descriptor.visual);
+    if (descriptor && !paneChanged && !visualChanged) continue;
+
+    registeredSeries.get(key)?.destroy();
     registeredSeries.delete(key);
     seriesPaneByKey.delete(key);
-    indicatorValuesBySeries.delete(key);
+    seriesVisualByKey.delete(key);
+    if (!descriptor) indicatorValuesBySeries.delete(key);
   }
 
   for (const [key, descriptor] of descriptors) {
     seriesPaneByKey.set(key, descriptor.visual?.paneId ?? "price");
+    seriesVisualByKey.set(key, descriptor.visual);
   }
 
   withChartSynchronizationPaused(() => {
@@ -848,6 +849,7 @@ onBeforeUnmount(() => {
   chart.value = null;
   registeredSeries.clear();
   seriesPaneByKey.clear();
+  seriesVisualByKey.clear();
   indicatorValuesBySeries.clear();
   timeByCompletedIndex.clear();
   indexedIndicatorPoints = [];
