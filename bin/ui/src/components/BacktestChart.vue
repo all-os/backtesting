@@ -72,7 +72,20 @@ const props = defineProps<{
 const emit = defineEmits<{
   indicators: [];
   remove: [timeframe: string];
+  reorder: [direction: -1 | 1];
 }>();
+function handleDragHandleKeydown(event: KeyboardEvent): void {
+  const direction =
+    event.key === "ArrowUp" || event.key === "ArrowLeft"
+      ? -1
+      : event.key === "ArrowDown" || event.key === "ArrowRight"
+        ? 1
+        : null;
+  if (direction === null) return;
+  event.preventDefault();
+  emit("reorder", direction);
+}
+
 const indicatorPanes = computed<IndicatorPane[]>(() => {
   const panes = new Map<string, IndicatorPane>();
   for (const entry of store.indicatorVisuals) {
@@ -883,6 +896,19 @@ onBeforeUnmount(() => {
         >
           {{ timeframe }}
         </UBadge>
+        <UButton
+          type="button"
+          size="xs"
+          color="neutral"
+          variant="ghost"
+          icon="i-lucide-grip-vertical"
+          square
+          class="chart-grid-drag-handle"
+          :aria-label="`Drag or use arrow keys to reorder ${timeframe} chart`"
+          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
+          :title="`Drag to reorder ${timeframe} chart`"
+          @keydown="handleDragHandleKeydown"
+        />
         <USeparator
           orientation="vertical"
           decorative
@@ -1024,6 +1050,16 @@ onBeforeUnmount(() => {
   gap: 8px;
   color: var(--color-text);
   font-size: var(--text-small);
+}
+
+.chart-grid-drag-handle {
+  flex: 0 0 auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.chart-grid-drag-handle:active {
+  cursor: grabbing;
 }
 
 .chart-visibility-switch {

@@ -2,11 +2,13 @@
 import {
   computed,
   defineAsyncComponent,
+  nextTick,
   onMounted,
   onUnmounted,
   ref,
   shallowRef,
   watch,
+  type CSSProperties,
 } from "vue";
 import { CalendarDate, DateFormatter } from "@internationalized/date";
 import {
@@ -17,6 +19,7 @@ import {
   StepBack,
   StepForward,
 } from "@lucide/vue";
+import Muuri from "muuri";
 import BacktestChart from "@/components/BacktestChart.vue";
 import BacktestReport from "@/components/BacktestReport.vue";
 import { useBacktestStore } from "@/stores/backtest";
@@ -52,8 +55,14 @@ const store = useBacktestStore();
 const DEFAULT_REPLAY_SPEED = 1;
 const DEFAULT_BATCH_SIZE = MIN_ADVANCE_BATCH_SIZE;
 const PLAY_GUIDE_DISMISSED_STORAGE_KEY = "backtest.ui.play-guide.dismissed";
+const CHART_LAYOUT_STORAGE_KEY = "backtest.ui.chart-layout.v1";
 const CURSOR_REPLAY_POLL_INTERVAL_MS = 300;
 const CURSOR_REPLAY_STALL_TIMEOUT_MS = 5 * 60_000;
+interface ChartSize {
+  width: number;
+  height: number;
+}
+
 const editorOpen = ref(false);
 const editorMounted = ref(false);
 const settingsOpen = ref(false);
@@ -92,10 +101,19 @@ const isResetting = ref(false);
 const finishActionError = ref<string | null>(null);
 const finishCursorIndex = ref<number | null>(null);
 const playbackRequestPending = ref(false);
+const chartGridElement = ref<HTMLDivElement | null>(null);
+const chartOrder = ref<string[]>([]);
+const chartOrderCustomized = ref(false);
+const chartSizes = ref<Record<string, ChartSize>>({});
 const limitViewUpdates = ref(true);
 const playbackReady = ref(false);
 const playGuideVisible = ref(false);
 const playGuideOpen = ref(false);
+let chartGrid: Muuri | null = null;
+let chartDragContainer: HTMLDivElement | null = null;
+let chartGridResizeObserver: ResizeObserver | null = null;
+let stopActiveChartResize: (() => void) | null = null;
+let chartGridWidth = 0;
 const lastFinishProgress = ref<FinishProgress | null>(null);
 const replayIterationDelayMs = computed(
   () => ((100 - replaySpeed.value) * 1_000) / 99,
@@ -111,6 +129,21 @@ const timeframeOptions = computed(() => {
   return [...new Set(minutes)]
     .sort((left, right) => left - right)
     .map((value) => ({ label: formatTimeframe(value), value }));
+});
+const orderedChartTimeframes = computed(() => {
+  const available = [...new Set(store.chartTimeframes)].sort(
+    (left, right) => timeframeMinutes(left) - timeframeMinutes(right),
+  );
+  if (!chartOrderCustomized.value) return available;
+  const availableSet = new Set(available);
+  const ordered = chartOrder.value.filter((timeframe) =>
+    availableSet.has(timeframe),
+  );
+  const orderedSet = new Set(ordered);
+  return [
+    ...ordered,
+    ...available.filter((timeframe) => !orderedSet.has(timeframe)),
+  ];
 });
 const aggregatorTimeframesLabel = computed(
   () =>
@@ -497,6 +530,317 @@ function formatTimeframe(minutes: number): string {
   if (minutes % 60 === 0) return `${minutes / 60}h`;
   return `${minutes}m`;
 }
+
+function timeframeMinutes(timeframe: string): number {
+  const match = /^(\d+)(m|h|d)$/.exec(timeframe);
+  if (!match) return Number.MAX_SAFE_INTEGER;
+  const value = Number(match[1]);
+  return value * (match[2] === "d" ? 1_440 : match[2] === "h" ? 60 : 1);
+}
+
+function chartItemStyle(timeframe: string): CSSProperties {
+  const size = chartSizes.value[timeframe];
+  return {
+    width: size ? `${size.width}px` : "calc(50% - 8px)",
+    height: `${size?.height ?? 400}px`,
+  };
+}
+
+function restoreChartLayout(): void {
+  try {
+    const stored = window.localStorage.getItem(CHART_LAYOUT_STORAGE_KEY);
+    if (!stored) return;
+    const parsed: unknown = JSON.parse(stored);
+    if (typeof parsed !== "object" || parsed === null) return;
+
+    const data = parsed as {
+      order?: unknown;
+      sizes?: unknown;
+    };
+    if (Array.isArray(data.order)) {
+      chartOrder.value = [
+        ...new Set(
+          data.order.filter(
+            (timeframe): timeframe is string =>
+              typeof timeframe === "string" && /^\d+(m|h|d)$/.test(timeframe),
+          ),
+        ),
+      ];
+      chartOrderCustomized.value = chartOrder.value.length > 0;
+    }
+
+    const sizes: Record<string, ChartSize> = {};
+    if (
+      typeof data.sizes === "object" &&
+      data.sizes !== null &&
+      !Array.isArray(data.sizes)
+    ) {
+      for (const [timeframe, value] of Object.entries(data.sizes)) {
+        if (
+          !/^\d+(m|h|d)$/.test(timeframe) ||
+          typeof value !== "object" ||
+          value === null
+        ) {
+          continue;
+        }
+        const { width, height } = value as Partial<ChartSize>;
+        if (
+          typeof width === "number" &&
+          Number.isFinite(width) &&
+          width >= 220 &&
+          width <= 10_000 &&
+          typeof height === "number" &&
+          Number.isFinite(height) &&
+          height >= 260 &&
+          height <= 10_000
+        ) {
+          sizes[timeframe] = { width, height };
+        }
+      }
+    }
+    chartSizes.value = sizes;
+  } catch {
+    // Keep the default timeframe order and chart sizes when storage is unavailable.
+  }
+}
+
+function saveChartLayout(): void {
+  try {
+    window.localStorage.setItem(
+      CHART_LAYOUT_STORAGE_KEY,
+      JSON.stringify({
+        order: chartOrderCustomized.value
+          ? orderedChartTimeframes.value
+          : [],
+        sizes: chartSizes.value,
+      }),
+    );
+  } catch {
+    // Layout customizations remain available for the current session.
+  }
+}
+
+function captureChartGridOrder(grid: Muuri): void {
+  const order = grid
+    .getItems()
+    .map((item) => item.getElement()?.dataset.timeframe)
+    .filter((timeframe): timeframe is string => Boolean(timeframe));
+  const defaultOrder = [...store.chartTimeframes].sort(
+    (left, right) => timeframeMinutes(left) - timeframeMinutes(right),
+  );
+  chartOrderCustomized.value =
+    order.length > 0 &&
+    order.some((timeframe, index) => timeframe !== defaultOrder[index]);
+  chartOrder.value = chartOrderCustomized.value ? order : [];
+  saveChartLayout();
+  void nextTick(() => {
+    if (chartGrid !== grid) return;
+    grid.synchronize().refreshItems().layout(true);
+  });
+}
+
+function moveChartByKeyboard(timeframe: string, direction: -1 | 1): void {
+  const order = [...orderedChartTimeframes.value];
+  const index = order.indexOf(timeframe);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= order.length) return;
+
+  [order[index], order[target]] = [order[target]!, order[index]!];
+  chartOrder.value = order;
+  chartOrderCustomized.value = true;
+  saveChartLayout();
+  void nextTick(synchronizeChartGrid);
+}
+
+function synchronizeChartGrid(): void {
+  const element = chartGridElement.value;
+  if (!element) {
+    destroyChartGrid();
+    return;
+  }
+
+  if (!chartGrid) {
+    const scrollContainer = element.closest<HTMLElement>(".chart-card");
+    if (!scrollContainer) return;
+
+    chartDragContainer = document.createElement("div");
+    chartDragContainer.className = "chart-grid-drag-container";
+    Object.assign(chartDragContainer.style, {
+      position: "fixed",
+      left: "0",
+      top: "0",
+      zIndex: "1000",
+      pointerEvents: "none",
+    });
+    document.body.appendChild(chartDragContainer);
+
+    chartGrid = new Muuri(element, {
+      dragEnabled: true,
+      dragHandle: ".chart-grid-drag-handle",
+      dragStartPredicate: { distance: 4 },
+      dragContainer: chartDragContainer,
+      dragAutoScroll: {
+        targets: [
+          {
+            element: scrollContainer,
+            axis: Muuri.AutoScroller.AXIS_Y,
+          },
+        ],
+        threshold: 40,
+      },
+      layout: { fillGaps: false, rounding: true },
+      layoutDuration: 180,
+      layoutOnResize: false,
+    });
+    chartGrid.on("dragReleaseEnd", () => {
+      if (chartGrid) captureChartGridOrder(chartGrid);
+    });
+    chartGrid.refreshItems().layout(true);
+    chartGridWidth = element.clientWidth;
+
+    chartGridResizeObserver = new ResizeObserver(() => {
+      if (!chartGrid || !chartGridElement.value) return;
+      const nextWidth = chartGridElement.value.clientWidth;
+      if (nextWidth === chartGridWidth) return;
+      chartGridWidth = nextWidth;
+      chartGrid.refreshItems().layout(true);
+    });
+    chartGridResizeObserver.observe(scrollContainer);
+    return;
+  }
+
+  chartGrid.synchronize().refreshItems().layout(true);
+}
+
+function destroyChartGrid(): void {
+  stopActiveChartResize?.();
+  stopActiveChartResize = null;
+  chartGridResizeObserver?.disconnect();
+  chartGridResizeObserver = null;
+  chartGrid?.destroy();
+  chartGrid = null;
+  chartDragContainer?.remove();
+  chartDragContainer = null;
+  chartGridWidth = 0;
+}
+
+function commitChartSize(timeframe: string, width: number, height: number): void {
+  chartSizes.value = {
+    ...chartSizes.value,
+    [timeframe]: {
+      width: Math.round(width),
+      height: Math.round(height),
+    },
+  };
+  saveChartLayout();
+}
+
+function beginChartResize(event: PointerEvent, timeframe: string): void {
+  if (event.button !== 0 || !chartGrid) return;
+  event.preventDefault();
+  stopActiveChartResize?.();
+
+  const handle = event.currentTarget;
+  if (!(handle instanceof HTMLElement)) return;
+  const itemElement = handle.closest<HTMLElement>(".chart-grid-item");
+  if (!itemElement) return;
+
+  const bounds = itemElement.getBoundingClientRect();
+  const pointerId = event.pointerId;
+  const startX = event.clientX;
+  const startY = event.clientY;
+  let width = bounds.width;
+  let height = bounds.height;
+
+  handle.setPointerCapture(pointerId);
+
+  const onPointerMove = (moveEvent: PointerEvent) => {
+    if (moveEvent.pointerId !== pointerId) return;
+    moveEvent.preventDefault();
+    const maximumWidth = Math.max(
+      280,
+      (chartGridElement.value?.clientWidth ?? window.innerWidth) - 24,
+    );
+    width = Math.min(maximumWidth, Math.max(220, bounds.width + moveEvent.clientX - startX));
+    height = Math.max(260, bounds.height + moveEvent.clientY - startY);
+    itemElement.style.width = `${width}px`;
+    itemElement.style.height = `${height}px`;
+    chartGrid?.refreshItems().layout(true);
+  };
+
+  const finishResize = (finishEvent: PointerEvent) => {
+    if (finishEvent.pointerId !== pointerId) return;
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", finishResize);
+    window.removeEventListener("pointercancel", finishResize);
+    if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+    stopActiveChartResize = null;
+    commitChartSize(timeframe, width, height);
+    chartGrid?.refreshItems().layout();
+  };
+
+  window.addEventListener("pointermove", onPointerMove, { passive: false });
+  window.addEventListener("pointerup", finishResize);
+  window.addEventListener("pointercancel", finishResize);
+  stopActiveChartResize = () => {
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", finishResize);
+    window.removeEventListener("pointercancel", finishResize);
+    if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+  };
+}
+
+function resizeChartWithKeyboard(
+  event: KeyboardEvent,
+  timeframe: string,
+): void {
+  if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+    return;
+  }
+  const handle = event.currentTarget;
+  if (!(handle instanceof HTMLElement)) return;
+  const itemElement = handle.closest<HTMLElement>(".chart-grid-item");
+  if (!itemElement) return;
+
+  event.preventDefault();
+  const bounds = itemElement.getBoundingClientRect();
+  const step = event.shiftKey ? 80 : 24;
+  const maximumWidth = Math.max(
+    280,
+    (chartGridElement.value?.clientWidth ?? window.innerWidth) - 24,
+  );
+  let width = bounds.width;
+  let height = bounds.height;
+  if (event.key === "ArrowLeft") width = Math.max(220, width - step);
+  if (event.key === "ArrowRight") width = Math.min(maximumWidth, width + step);
+  if (event.key === "ArrowUp") height = Math.max(260, height - step);
+  if (event.key === "ArrowDown") height += step;
+
+  itemElement.style.width = `${width}px`;
+  itemElement.style.height = `${height}px`;
+  commitChartSize(timeframe, width, height);
+  chartGrid?.refreshItems().layout();
+}
+
+watch(
+  chartGridElement,
+  (element) => {
+    if (!element) {
+      destroyChartGrid();
+      return;
+    }
+    void nextTick(synchronizeChartGrid);
+  },
+  { flush: "post" },
+);
+
+watch(
+  orderedChartTimeframes,
+  () => {
+    if (chartGridElement.value) void nextTick(synchronizeChartGrid);
+  },
+  { flush: "post" },
+);
 
 function addCustomTimeframe() {
   if (
@@ -1019,6 +1363,7 @@ const showInitialLoading = computed(
 );
 
 onMounted(() => {
+  restoreChartLayout();
   try {
     playGuideVisible.value =
       window.localStorage.getItem(PLAY_GUIDE_DISMISSED_STORAGE_KEY) !== "true";
@@ -1072,6 +1417,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false;
+  destroyChartGrid();
   if (speedUpdateTimeout !== null) {
     window.clearTimeout(speedUpdateTimeout);
     speedUpdateTimeout = null;
@@ -1597,25 +1943,49 @@ watch(timeframeRemovalOpen, (open) => {
         </header>
 
         <section class="chart-card" aria-label="Charts by timeframe">
-          <div class="chart-grid">
-            <BacktestChart
-              v-for="timeframe in store.chartTimeframes"
-              :key="`${store.view?.backtest_id ?? 'idle'}:${store.view?.revision_id ?? 'builtin'}:${timeframe}`"
-              :timeframe="timeframe"
-              :follow-latest="isPlaying || store.loading"
-              :remove-disabled="
-                aggregatorSettingsLoading ||
-                aggregatorApplyBusy ||
-                store.loading ||
-                isResetting ||
-                isFinishing ||
-                playbackRequestPending ||
-                timeframeRemovalBusy ||
-                workspaceReplayBusy
-              "
-              @indicators="openEditor"
-              @remove="requestTimeframeRemoval"
-            />
+          <div ref="chartGridElement" class="chart-grid">
+            <div
+              v-for="timeframe in orderedChartTimeframes"
+              :key="timeframe"
+              class="chart-grid-item"
+              :data-timeframe="timeframe"
+              :style="chartItemStyle(timeframe)"
+            >
+              <div class="chart-grid-item-content">
+                <BacktestChart
+                  :key="`${store.view?.backtest_id ?? 'idle'}:${store.view?.revision_id ?? 'builtin'}:${timeframe}`"
+                  :timeframe="timeframe"
+                  :follow-latest="isPlaying || store.loading"
+                  :remove-disabled="
+                    aggregatorSettingsLoading ||
+                    aggregatorApplyBusy ||
+                    store.loading ||
+                    isResetting ||
+                    isFinishing ||
+                    playbackRequestPending ||
+                    timeframeRemovalBusy ||
+                    workspaceReplayBusy
+                  "
+                  @indicators="openEditor"
+                  @remove="requestTimeframeRemoval"
+                  @reorder="moveChartByKeyboard(timeframe, $event)"
+                />
+                <UButton
+                  type="button"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  icon="i-lucide-move-diagonal-2"
+                  square
+                  class="chart-resize-handle"
+                  :aria-label="`Resize ${timeframe} chart; use arrow keys to adjust`"
+                  :title="`Resize ${timeframe} chart`"
+                  @pointerdown.stop="beginChartResize($event, timeframe)"
+                  @keydown="resizeChartWithKeyboard($event, timeframe)"
+                  @click.stop.prevent
+                />
+              </div>
+            </div>
           </div>
         </section>
 
@@ -2742,43 +3112,80 @@ watch(timeframeRemovalOpen, (open) => {
   position: relative;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow: auto;
   background: var(--app-background);
-}
-
-.chart-grid {
-  box-sizing: border-box;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: minmax(400px, 1fr);
-  gap: 8px;
-  width: 100%;
-  height: 100%;
-  overflow-y: scroll;
-  overflow-x: auto;
   scrollbar-gutter: stable;
-  padding: 8px;
-  padding-right: 4px;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--color-muted) 40%, transparent) transparent;
 }
 
-.chart-grid::-webkit-scrollbar {
+.chart-grid {
+  box-sizing: border-box;
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+  padding: 8px 4px 8px 8px;
+}
+
+.chart-grid-item {
+  position: absolute;
+  z-index: 1;
+  display: block;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 4px;
+}
+
+.chart-grid-item-content {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chart-grid-item.muuri-item-dragging {
+  z-index: 3;
+}
+
+.chart-grid-item.muuri-item-releasing {
+  z-index: 2;
+}
+
+.chart-resize-handle {
+  position: absolute;
+  z-index: 2;
+  right: 5px;
+  bottom: 5px;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid rgb(255 255 255 / 0.18);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--app-background) 86%, transparent);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.chart-card::-webkit-scrollbar {
   width: 10px;
 }
 
-.chart-grid::-webkit-scrollbar-track {
+.chart-card::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.chart-grid::-webkit-scrollbar-thumb {
+.chart-card::-webkit-scrollbar-thumb {
   background-color: color-mix(in srgb, var(--color-muted) 40%, transparent);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 
-.chart-grid::-webkit-scrollbar-thumb:hover {
+.chart-card::-webkit-scrollbar-thumb:hover {
   background-color: color-mix(in srgb, var(--color-muted) 60%, transparent);
 }
 
