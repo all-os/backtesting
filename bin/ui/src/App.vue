@@ -145,6 +145,10 @@ const orderedChartTimeframes = computed(() => {
     ...available.filter((timeframe) => !orderedSet.has(timeframe)),
   ];
 });
+const hasCustomChartLayout = computed(
+  () =>
+    chartOrderCustomized.value || Object.keys(chartSizes.value).length > 0,
+);
 const aggregatorTimeframesLabel = computed(
   () =>
     aggregatorTimeframes.value.map(formatTimeframe).join(", ") ||
@@ -648,6 +652,14 @@ function moveChartByKeyboard(timeframe: string, direction: -1 | 1): void {
   [order[index], order[target]] = [order[target]!, order[index]!];
   chartOrder.value = order;
   chartOrderCustomized.value = true;
+  saveChartLayout();
+  void nextTick(synchronizeChartGrid);
+}
+
+function resetChartLayout(): void {
+  chartOrder.value = [];
+  chartOrderCustomized.value = false;
+  chartSizes.value = {};
   saveChartLayout();
   void nextTick(synchronizeChartGrid);
 }
@@ -2369,9 +2381,9 @@ watch(timeframeRemovalOpen, (open) => {
         <UModal
         v-model:open="settingsOpen"
         title="Settings"
-        description="Backtest playback options."
+        description="Playback and interface options."
         :ui="{
-          content: 'border border-border bg-background',
+          content: 'w-[calc(100vw-2rem)] max-w-[calc(100vw-2rem)] sm:max-w-2xl border border-border bg-background',
           header: 'border-b border-border',
           body: 'space-y-4',
         }"
@@ -2384,6 +2396,25 @@ watch(timeframeRemovalOpen, (open) => {
             description="During playback, limits updates to 10 per second when batches arrive faster. Disable it to debug each step."
             @update:model-value="updateViewUpdateLimit"
           />
+          <section class="settings-section" aria-labelledby="settings-ui-title">
+            <h3 id="settings-ui-title">UI</h3>
+            <div class="settings-ui-row">
+              <div>
+                <h4>Chart layout</h4>
+                <p>Restore the original chart order and sizes.</p>
+              </div>
+              <UButton
+                type="button"
+                size="sm"
+                color="neutral"
+                variant="outline"
+                :disabled="!hasCustomChartLayout"
+                @click="resetChartLayout"
+              >
+                Reset to default
+              </UButton>
+            </div>
+          </section>
         </template>
         </UModal>
         <UModal
@@ -2473,6 +2504,47 @@ watch(timeframeRemovalOpen, (open) => {
   border: 1px solid color-mix(in srgb, var(--color-down) 35%, transparent);
   border-radius: 0.5rem;
   color: var(--color-down);
+}
+
+.settings-section {
+  display: grid;
+  gap: 10px;
+}
+
+.settings-section > h3 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+.settings-ui-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 10px;
+  background: var(--color-surface);
+}
+
+.settings-ui-row h4,
+.settings-ui-row p {
+  margin: 0;
+}
+
+.settings-ui-row h4 {
+  color: var(--color-text);
+  font-size: var(--text-small);
+  font-weight: 500;
+}
+
+.settings-ui-row p {
+  margin-top: 3px;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
 }
 
 @keyframes report-spin {
