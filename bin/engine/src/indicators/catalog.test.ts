@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  backtestCatalog,
   createChartSeries,
   createIndicatorCalculators,
   type OhlcvBar,
@@ -23,12 +22,6 @@ test("default engine and UI enable only OHLC while retaining optional indicators
     { id: "ohlc-1m", timeframe: "1m" },
   ]);
   assert.equal(createIndicatorCalculators(["1m"], true).length, 2);
-  assert.deepEqual(
-    createChartSeries(true).map(({ id }) => id).sort(),
-    backtestCatalog
-      .flatMap(({ charts }) => charts.map(({ id }) => id))
-      .sort(),
-  );
 });
 
 test("built-in calculators are registered independently for each timeframe", () => {
@@ -44,31 +37,6 @@ test("built-in calculators are registered independently for each timeframe", () 
       "ema-200:5m",
     ].sort(),
   );
-});
-
-test("chart and engine calculations agree for shared catalog entries", () => {
-  for (const entry of backtestCatalog) {
-    if (!entry.createCalculator) continue;
-    const calculator = entry.createCalculator("1m");
-    assert.equal(calculator.name, entry.id);
-
-    for (const chart of entry.charts) {
-      const definition = chart.create();
-      const chartValues = definition.compute(bars, definition.params);
-      let state: unknown = null;
-      const engineValues: Array<number | null> = bars.map((bar) => {
-        const result = calculator.update(bar, state);
-        state = result.state;
-        return result.value;
-      });
-
-      assert.deepEqual(
-        chartValues.map(({ value }) => value),
-        engineValues,
-        `chart '${chart.id}' differs from engine calculation '${entry.id}'`,
-      );
-    }
-  }
 });
 
 test("OHLC chart values can append and replace the latest bar incrementally", () => {

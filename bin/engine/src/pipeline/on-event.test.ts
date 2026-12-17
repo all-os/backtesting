@@ -7,7 +7,7 @@ import type { CompletedBar } from "../aggregator/candle-aggregator.js";
 import type { CursorEvent } from "../events/cursor-event.js";
 import { Executor } from "../executor/executor.js";
 import { Indicators, type IndicatorUpdater } from "../indicators/indicators.js";
-import { createEmaCalculator, EmaSeries } from "../indicators/series/emaSeries.js";
+import { createEmaCalculator } from "../indicators/series/emaCalculator.js";
 import type { OhlcvBar } from "../indicators/series/types.js";
 import { parseEngineState, type EngineState } from "../state/engine-state.js";
 import type { UserRuntime } from "../workspace/runtime.js";
@@ -589,10 +589,6 @@ test("drops unregistered indicator values from version 2 snapshots", () => {
   const indicators = new Indicators([
     createEmaCalculator({
       id: "ema-55",
-      label: "EMA 55",
-      color: "orange",
-      layer: "foreground",
-      priceTagColor: "orange",
     }),
   ]);
   indicators.applyOldState({
@@ -667,27 +663,14 @@ test("Indicators.update runs only the updaters owned by a completed bar timefram
   );
 });
 
-test("EMA batch, incremental, and restored engine calculations match", () => {
+test("EMA calculator applies its configured period", () => {
   const bars: OhlcvBar[] = [
     { time: 0, open: 100, high: 102, low: 99, close: 101, volume: 10 },
     { time: 60, open: 101, high: 104, low: 100, close: 103, volume: 12 },
     { time: 120, open: 103, high: 105, low: 102, close: 104, volume: 11 },
   ];
-  const definition = EmaSeries({
-    id: "ema-55",
-    label: "EMA 55",
-    color: "orange",
-    layer: "foreground",
-    priceTagColor: "orange",
-    params: { period: 3 },
-  });
-  const chartValues = definition.compute(bars, definition.params);
   const calculator = createEmaCalculator({
     id: "ema-55",
-    label: "EMA 55",
-    color: "orange",
-    layer: "foreground",
-    priceTagColor: "orange",
     params: { period: 3 },
   }, "1h");
 
@@ -698,32 +681,7 @@ test("EMA batch, incremental, and restored engine calculations match", () => {
     return result.value;
   });
 
-  let restoredState: unknown = null;
-  const restoredValues = bars.map((bar, index) => {
-    if (index === 2) {
-      restoredState = engineValues[index - 1] ?? null;
-    }
-    const result = calculator.update(bar, restoredState);
-    restoredState = result.state;
-    return result.value;
-  });
-
-  const incrementalValues: Array<{ time: number; value: number }> = [];
-  bars.forEach((bar, index) => {
-    definition.updateIncremental?.(
-      bars.slice(0, index + 1),
-      incrementalValues,
-      true,
-      definition.params,
-    );
-  });
-
-  assert.deepEqual(
-    engineValues,
-    chartValues.map(({ value }) => value),
-  );
-  assert.deepEqual(restoredValues, engineValues);
-  assert.deepEqual(incrementalValues, chartValues);
+  assert.deepEqual(engineValues, [101, 102, 103]);
 });
 
 test("persisted EMA state resumes identically after an engine restore", () => {
@@ -744,19 +702,11 @@ test("persisted EMA state resumes identically after an engine restore", () => {
   );
   const uninterrupted = new Indicators([createEmaCalculator({
     id: "ema-55",
-    label: "EMA 55",
-    color: "orange",
-    layer: "foreground",
-    priceTagColor: "orange",
   }, "1h")]);
   uninterrupted.update(completedBars);
 
   const timeframeEma = createEmaCalculator({
     id: "ema-55",
-    label: "EMA 55",
-    color: "orange",
-    layer: "foreground",
-    priceTagColor: "orange",
   }, "1h");
   const firstPass = new Indicators([timeframeEma]);
   firstPass.update(completedBars.slice(0, 1));

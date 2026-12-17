@@ -3,8 +3,7 @@ import type { AnySeriesDefinition } from "open-charts";
 import {
   createEmaCalculator,
   EMA_CONFIGS,
-  EmaSeries,
-} from "./series/emaSeries.js";
+} from "./series/emaCalculator.js";
 import { OhlcSeries } from "./series/ohlcSeries.js";
 import type { OhlcvIndicatorCalculator } from "./series/types.js";
 
@@ -14,7 +13,7 @@ export interface BacktestChartEntry {
   create: () => AnySeriesDefinition;
 }
 
-/** One calculation and the chart series, if any, that visualize it. */
+/** One calculation and any static chart series associated with it. */
 export interface BacktestCatalogEntry {
   /** Stable catalog identity; calculator IDs must match when present. */
   id: string;
@@ -56,27 +55,13 @@ export const backtestCatalog: readonly BacktestCatalogEntry[] = [
       },
     ],
   },
-  ...EMA_CONFIGS.map((config) => {
-    const chartId = `${config.id}-${DEFAULT_CHART_TIMEFRAME}`;
-    return {
-      id: config.id,
-      enabledByDefault: false,
-      createCalculator: (timeframe: string) =>
-        createEmaCalculator(config, timeframe),
-      charts: [
-        {
-          id: chartId,
-          timeframe: DEFAULT_CHART_TIMEFRAME,
-          create: () =>
-            EmaSeries({
-              ...config,
-              id: chartId,
-              label: `${config.label} · ${DEFAULT_CHART_TIMEFRAME}`,
-            }) as AnySeriesDefinition,
-        },
-      ],
-    };
-  }),
+  ...EMA_CONFIGS.map((config) => ({
+    id: config.id,
+    enabledByDefault: false,
+    createCalculator: (timeframe: string) =>
+      createEmaCalculator(config, timeframe),
+    charts: [],
+  })),
 ];
 
 if (
@@ -124,17 +109,13 @@ export function createIndicatorCalculators(
   return calculators;
 }
 
-/** Creates enabled chart definitions; pass includeDisabled to include catalogued EMAs. */
-export function createChartSeries(
-  includeDisabled = false,
-): Array<{
+/** Creates the static chart definitions in the catalog. */
+export function createChartSeries(): Array<{
   id: string;
   timeframe: string;
   definition: AnySeriesDefinition;
 }> {
-  const charts = backtestCatalog
-    .filter((entry) => includeDisabled || entry.enabledByDefault !== false)
-    .flatMap(({ charts }) => charts);
+  const charts = backtestCatalog.flatMap(({ charts }) => charts);
   const ids = new Set<string>();
   return charts.map(({ id, timeframe, create }) => {
     if (ids.has(id)) {

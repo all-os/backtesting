@@ -1,8 +1,4 @@
-import type {
-  Candle,
-  CompletedBar,
-} from "../aggregator/candle-aggregator.js";
-import type { CursorState } from "../events/cursor-event.js";
+import type { CompletedBar } from "../aggregator/candle-aggregator.js";
 import { toOhlcvBar } from "../utils/to-ohlcv-bar.js";
 import {
   createIndicatorCalculators,
@@ -132,25 +128,6 @@ export class Indicators {
 
   updateSourceBar(bar: OhlcvBar, completedAtIndex: number): IndicatorValue[] {
     return this.updateBar(bar, "1m", completedAtIndex);
-  }
-
-  updateCursor(
-    state: Pick<CursorState, "index" | "candle">,
-    completedBars: readonly CompletedBar[],
-  ): IndicatorValue[] {
-    const sourceValues =
-      state.index !== null && state.candle !== null
-        ? this.updateSourceBar(toOhlcvBar(state.candle), state.index)
-        : [];
-    return [...sourceValues, ...this.update(completedBars)];
-  }
-
-  updateSourceCandles(
-    candles: ReadonlyArray<{ index: number; candle: Candle }>,
-  ): void {
-    for (const { index, candle } of candles) {
-      this.updateSourceBar(toOhlcvBar(candle), index);
-    }
   }
 
   update(completedBars: readonly CompletedBar[]): IndicatorValue[] {
