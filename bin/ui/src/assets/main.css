@@ -18,7 +18,7 @@
 
 :root {
   color-scheme: dark;
-  --ui-primary: var(--color-fast);
+  --ui-primary: var(--color-text);
   --ui-success: var(--color-up);
   --ui-info: var(--color-fast);
   --ui-warning: var(--color-slow);
@@ -38,6 +38,88 @@
   --ui-border-muted: var(--color-border);
   --ui-border-accented: var(--color-border);
   --ui-border-inverted: var(--color-text);
+}
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(
+      ellipse 70% 620px at 50% 0,
+      var(--color-background-glow),
+      transparent
+    ),
+    var(--color-background);
+  color: var(--color-text);
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button[data-slot="base"],
+a[data-slot="base"] {
+  border-radius: 9999px;
+  transition:
+    transform 200ms ease,
+    box-shadow 200ms ease,
+    background-color 200ms ease,
+    border-color 200ms ease,
+    color 200ms ease;
+}
+
+button[data-slot="base"].bg-primary,
+button[data-slot="base"].bg-inverted,
+a[data-slot="base"].bg-primary,
+a[data-slot="base"].bg-inverted {
+  box-shadow:
+    0 0 22px rgb(255 255 255 / 0.24),
+    0 0 50px rgb(255 255 255 / 0.12);
+}
+
+button[data-slot="base"].bg-primary:not(:disabled):hover,
+button[data-slot="base"].bg-inverted:not(:disabled):hover,
+a[data-slot="base"].bg-primary:hover,
+a[data-slot="base"].bg-inverted:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    0 0 30px rgb(255 255 255 / 0.38),
+    0 0 70px rgb(255 255 255 / 0.2);
+}
+
+button[data-slot="base"].bg-default,
+a[data-slot="base"].bg-default {
+  background-color: rgb(255 255 255 / 0.07);
+  backdrop-filter: blur(16px);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.2),
+    inset 0 0 18px rgb(255 255 255 / 0.08);
+}
+
+button[data-slot="base"].bg-default:not(:disabled):hover,
+a[data-slot="base"].bg-default:hover {
+  transform: translateY(-2px);
+  background-color: rgb(255 255 255 / 0.12);
+  box-shadow:
+    inset 0 0 0 1px rgb(255 255 255 / 0.35),
+    inset 0 0 22px rgb(255 255 255 / 0.16),
+    0 0 30px rgb(255 255 255 / 0.14);
+}
+
+button[data-slot="base"]:focus-visible,
+a[data-slot="base"]:focus-visible {
+  outline: 2px solid var(--color-text);
+  outline-offset: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button[data-slot="base"],
+  a[data-slot="base"] {
+    transition: none;
+  }
+
+  button[data-slot="base"]:hover,
+  a[data-slot="base"]:hover {
+    transform: none;
+  }
 }
 
 @font-face {

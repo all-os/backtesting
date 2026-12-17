@@ -226,7 +226,9 @@ function formatDate(timestamp: number): string {
       </UCard>
       <UCard variant="subtle">
         <p>P&L total</p>
-        <strong :class="totalPnl >= 0 ? 'text-green-400' : 'text-red-400'">
+        <strong
+          :class="totalPnl >= 0 ? 'report-positive' : 'report-negative'"
+        >
           {{ totalPnl >= 0 ? "+" : "" }}{{ formatNumber(totalPnl) }} USDT
         </strong>
       </UCard>
@@ -234,7 +236,7 @@ function formatDate(timestamp: number): string {
         <p>P&L realizado</p>
         <strong
           :class="
-            executor.realizedPnl >= 0 ? 'text-green-400' : 'text-red-400'
+            executor.realizedPnl >= 0 ? 'report-positive' : 'report-negative'
           "
         >
           {{ executor.realizedPnl >= 0 ? "+" : ""
@@ -251,7 +253,11 @@ function formatDate(timestamp: number): string {
       </UCard>
       <UCard variant="subtle">
         <p>P&L no realizado</p>
-        <strong :class="unrealizedPnl >= 0 ? 'text-green-400' : 'text-red-400'">
+        <strong
+          :class="
+            unrealizedPnl >= 0 ? 'report-positive' : 'report-negative'
+          "
+        >
           {{ unrealizedPnl >= 0 ? "+" : ""
           }}{{ formatNumber(unrealizedPnl) }} USDT
         </strong>
@@ -329,6 +335,14 @@ function formatDate(timestamp: number): string {
 .report-metrics strong {
   font-size: 1rem;
   font-variant-numeric: tabular-nums;
+}
+
+.report-positive {
+  color: var(--color-up);
+}
+
+.report-negative {
+  color: var(--color-down);
 }
 
 .report-position {

@@ -2125,18 +2125,6 @@ watch(timeframeRemovalOpen, (open) => {
   overflow: hidden;
 }
 
-:global(body) {
-  margin: 0;
-  background: var(--color-background);
-  color: var(--color-text);
-  font-family:
-    Inter,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    sans-serif;
-}
-
 .report-loading {
   display: flex;
   min-height: 180px;
@@ -2179,7 +2167,13 @@ watch(timeframeRemovalOpen, (open) => {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
-  background: var(--color-background);
+  background:
+    radial-gradient(
+      ellipse 70% 620px at 50% 0,
+      var(--color-background-glow),
+      transparent
+    ),
+    var(--color-background);
 }
 
 .app--welcome {
@@ -2194,13 +2188,17 @@ watch(timeframeRemovalOpen, (open) => {
   place-items: center;
   padding: clamp(24px, 6vw, 72px);
   background:
-    radial-gradient(ellipse at 50% 0%, var(--color-background-glow), transparent 55%),
+    radial-gradient(
+      ellipse 70% 620px at 50% 0,
+      var(--color-background-glow),
+      transparent
+    ),
     var(--color-background);
 }
 
 .welcome-content {
   display: grid;
-  width: min(100%, 1000px);
+  width: min(100%, 1080px);
   gap: 18px;
 }
 
@@ -2214,17 +2212,17 @@ watch(timeframeRemovalOpen, (open) => {
 .welcome-content > h1 {
   margin: 0;
   color: var(--color-text);
-  font-size: clamp(1.8rem, 5vw, 2.8rem);
+  font-size: clamp(2.4rem, 6.5vw, 4rem);
   font-weight: 650;
   letter-spacing: -0.045em;
-  line-height: 1.1;
+  line-height: 1.04;
 }
 
 .welcome-intro {
-  max-width: 620px;
+  max-width: 46ch;
   margin: 0;
   color: var(--color-muted);
-  font-size: 1rem;
+  font-size: 1.05rem;
   line-height: 1.6;
 }
 
@@ -2240,9 +2238,11 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .setup-card {
-  border-color: var(--color-border);
+  border-color: rgb(255 255 255 / 0.12);
+  border-radius: 24px;
   background: var(--color-surface);
   color: var(--color-text);
+  box-shadow: 0 40px 90px -50px rgb(0 0 0 / 0.9);
 }
 
 .setup-card-content {
@@ -2380,7 +2380,8 @@ watch(timeframeRemovalOpen, (open) => {
   min-width: 0;
   padding: 0 16px;
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-background);
+  background: rgb(7 8 14 / 0.72);
+  backdrop-filter: blur(20px);
 }
 
 .app-heading {
@@ -2565,9 +2566,9 @@ watch(timeframeRemovalOpen, (open) => {
   gap: 16px;
   padding: 28px;
   border: 1px solid var(--color-border);
-  border-radius: 12px;
+  border-radius: 24px;
   background: var(--color-featured-surface);
-  box-shadow: 0 20px 70px rgb(0 0 0 / 0.4);
+  box-shadow: 0 40px 120px -40px rgb(0 0 0 / 0.9);
 }
 
 .finish-progress-eyebrow {
@@ -2661,18 +2662,10 @@ watch(timeframeRemovalOpen, (open) => {
   min-width: 48px;
   min-height: 28px;
   padding: 3px 8px;
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  background: var(--color-surface);
-  color: var(--color-text);
   font: inherit;
   font-size: 0.72rem;
   font-weight: 600;
   cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    border-color 120ms ease,
-    color 120ms ease;
 }
 
 .replay-button-icon {
@@ -2683,12 +2676,6 @@ watch(timeframeRemovalOpen, (open) => {
   min-height: 28px;
   justify-content: center;
   padding: 0;
-}
-
-.replay-button:hover:not(:disabled) {
-  border-color: var(--color-fast);
-  background: var(--color-featured-surface);
-  color: var(--color-text);
 }
 
 .replay-button:disabled {
