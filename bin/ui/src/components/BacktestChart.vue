@@ -57,7 +57,7 @@ const COLORS = [
   "#ADFF2F",
   "#F08080",
 ];
-const MAX_RETAINED_CHART_BARS = 2_000;
+const MAX_RETAINED_CHART_BARS = 1_000;
 const MAX_SERIES_UPDATES_PER_FRAME = 5_000;
 
 const chartEl = ref<HTMLElement | null>(null);
