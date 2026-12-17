@@ -8,10 +8,10 @@
     "border": "rgb(230 232 235 / 0.08)",
     "text": "#e7e8ea",
     "muted": "#9b9ea3",
-    "fast": "#9aabbc",
-    "slow": "#c5a36d",
-    "up": "#68a88c",
-    "down": "#c87575",
+    "fast": "#2962ff",
+    "slow": "#ff9800",
+    "up": "#089981",
+    "down": "#f23645",
     "borderStrong": "rgb(230 232 235 / 0.13)",
     "borderResize": "rgb(230 232 235 / 0.18)",
     "chartPaneBorder": "rgb(230 232 235 / 0.09)",
@@ -34,9 +34,9 @@
     "foreground": "#e7e8ea",
     "lineNumber": "#85898f",
     "activeLineNumber": "#e7e8ea",
-    "cursor": "#c5a36d",
-    "selection": "#9aabbc70",
-    "inactiveSelection": "#9aabbc38",
+    "cursor": "#2962ff",
+    "selection": "#2962ff70",
+    "inactiveSelection": "#2962ff38",
     "lineHighlight": "#191a1c",
     "indentGuide": "#e6e8eb12",
     "activeIndentGuide": "#e6e8eb24"
@@ -55,13 +55,13 @@
     "primaryGlowHoverWide": "rgb(220 224 230 / 0.1)"
   },
   "indicatorSeries": [
-    "#9aabbc",
-    "#c5a36d",
-    "#78a98e",
-    "#bd8295",
-    "#858fb9",
-    "#73a3a5",
-    "#aaa96d",
-    "#bf8068"
+    "#2962ff",
+    "#e91e63",
+    "#ff6d00",
+    "#4caf50",
+    "#9c27b0",
+    "#00bcd4",
+    "#ffeb3b",
+    "#089981"
   ]
 }
