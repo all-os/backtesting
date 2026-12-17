@@ -162,7 +162,7 @@ const EXECUTION_PAGE_SIZE = 5_000;
 export const MIN_ADVANCE_BATCH_SIZE = 1;
 export const MAX_ADVANCE_BATCH_SIZE = 1_000;
 export const MAX_FINISH_BATCH_SIZE = MAX_ADVANCE_BATCH_SIZE * 100;
-const MAX_CONCURRENT_CANDLE_PAGES = 4;
+const MAX_CONCURRENT_DATA_PAGES = 4;
 
 export function subscribeMasterUpdates(
   onUpdate: (update: MasterUpdate) => void,
@@ -430,11 +430,11 @@ export async function loadCandles(
   for (
     let batchFrom = 0;
     batchFrom < pageStarts.length;
-    batchFrom += MAX_CONCURRENT_CANDLE_PAGES
+    batchFrom += MAX_CONCURRENT_DATA_PAGES
   ) {
     const batch = pageStarts.slice(
       batchFrom,
-      batchFrom + MAX_CONCURRENT_CANDLE_PAGES,
+      batchFrom + MAX_CONCURRENT_DATA_PAGES,
     );
     const pages = await Promise.all(
       batch.map(async (pageFrom) => {
@@ -502,11 +502,11 @@ export async function loadChartBars(
   for (
     let batchFrom = 0;
     batchFrom < pageStarts.length;
-    batchFrom += MAX_CONCURRENT_CANDLE_PAGES
+    batchFrom += MAX_CONCURRENT_DATA_PAGES
   ) {
     const batch = pageStarts.slice(
       batchFrom,
-      batchFrom + MAX_CONCURRENT_CANDLE_PAGES,
+      batchFrom + MAX_CONCURRENT_DATA_PAGES,
     );
     const pages = await Promise.all(
       batch.map((pageFrom) =>
@@ -606,36 +606,56 @@ export async function loadIndicatorValues(
     throw new RangeError("Invalid indicator range");
   }
   const points: IndicatorValuePoint[] = [];
-  for (let pageFrom = from; pageFrom < from + count; pageFrom += 5_000) {
-    const limit = Math.min(5_000, from + count - pageFrom);
-    const query = new URLSearchParams({
-      backtest_id: backtestId,
-      from: String(pageFrom),
-      limit: String(limit),
-    });
-    const value = await requestJson(`/master/indicator-values?${query}`);
-    if (!Array.isArray(value)) {
-      throw new Error("Invalid indicator-values response");
-    }
-    for (const entry of value) {
-      if (
-        !isRecord(entry) ||
-        typeof entry.name !== "string" ||
-        typeof entry.timeframe !== "string" ||
-        (entry.value !== null && !isFiniteNumber(entry.value)) ||
-        !Number.isSafeInteger(entry.completedAtIndex) ||
-        (entry.completedAtIndex as number) < pageFrom ||
-        (entry.completedAtIndex as number) >= pageFrom + limit
-      ) {
-        throw new Error("Invalid indicator point");
-      }
-      points.push({
-        name: entry.name,
-        timeframe: entry.timeframe,
-        value: entry.value as number | null,
-        completedAtIndex: entry.completedAtIndex as number,
-      });
-    }
+  const end = from + count;
+  const pageStarts: number[] = [];
+  for (let pageFrom = from; pageFrom < end; pageFrom += CANDLE_PAGE_SIZE) {
+    pageStarts.push(pageFrom);
+  }
+
+  for (
+    let batchFrom = 0;
+    batchFrom < pageStarts.length;
+    batchFrom += MAX_CONCURRENT_DATA_PAGES
+  ) {
+    const batch = pageStarts.slice(
+      batchFrom,
+      batchFrom + MAX_CONCURRENT_DATA_PAGES,
+    );
+    const pages = await Promise.all(
+      batch.map(async (pageFrom) => {
+        const limit = Math.min(CANDLE_PAGE_SIZE, end - pageFrom);
+        const query = new URLSearchParams({
+          backtest_id: backtestId,
+          from: String(pageFrom),
+          limit: String(limit),
+        });
+        const value = await requestJson(`/master/indicator-values?${query}`);
+        if (!Array.isArray(value)) {
+          throw new Error("Invalid indicator-values response");
+        }
+
+        return value.map((entry): IndicatorValuePoint => {
+          if (
+            !isRecord(entry) ||
+            typeof entry.name !== "string" ||
+            typeof entry.timeframe !== "string" ||
+            (entry.value !== null && !isFiniteNumber(entry.value)) ||
+            !Number.isSafeInteger(entry.completedAtIndex) ||
+            (entry.completedAtIndex as number) < pageFrom ||
+            (entry.completedAtIndex as number) >= pageFrom + limit
+          ) {
+            throw new Error("Invalid indicator point");
+          }
+          return {
+            name: entry.name,
+            timeframe: entry.timeframe,
+            value: entry.value as number | null,
+            completedAtIndex: entry.completedAtIndex as number,
+          };
+        });
+      }),
+    );
+    for (const page of pages) points.push(...page);
   }
   return points;
 }
@@ -654,34 +674,54 @@ export async function loadStrategySignals(
     throw new RangeError("Invalid signal range");
   }
   const signals: StrategySignal[] = [];
-  for (let pageFrom = from; pageFrom < from + count; pageFrom += 5_000) {
-    const limit = Math.min(5_000, from + count - pageFrom);
-    const query = new URLSearchParams({
-      backtest_id: backtestId,
-      from: String(pageFrom),
-      limit: String(limit),
-    });
-    const value = await requestJson(`/master/strategy-signals?${query}`);
-    if (!Array.isArray(value)) {
-      throw new Error("Invalid strategy-signals response");
-    }
-    for (const entry of value) {
-      if (
-        !isRecord(entry) ||
-        typeof entry.id !== "string" ||
-        typeof entry.strategy !== "string" ||
-        (entry.action !== "buy" && entry.action !== "sell") ||
-        typeof entry.timeframe !== "string" ||
-        !Number.isSafeInteger(entry.completedAtIndex) ||
-        (entry.completedAtIndex as number) < pageFrom ||
-        (entry.completedAtIndex as number) >= pageFrom + limit ||
-        !isFiniteNumber(entry.fastValue) ||
-        !isFiniteNumber(entry.slowValue)
-      ) {
-        throw new Error("Invalid strategy signal");
-      }
-      signals.push(entry as unknown as StrategySignal);
-    }
+  const end = from + count;
+  const pageStarts: number[] = [];
+  for (let pageFrom = from; pageFrom < end; pageFrom += CANDLE_PAGE_SIZE) {
+    pageStarts.push(pageFrom);
+  }
+
+  for (
+    let batchFrom = 0;
+    batchFrom < pageStarts.length;
+    batchFrom += MAX_CONCURRENT_DATA_PAGES
+  ) {
+    const batch = pageStarts.slice(
+      batchFrom,
+      batchFrom + MAX_CONCURRENT_DATA_PAGES,
+    );
+    const pages = await Promise.all(
+      batch.map(async (pageFrom) => {
+        const limit = Math.min(CANDLE_PAGE_SIZE, end - pageFrom);
+        const query = new URLSearchParams({
+          backtest_id: backtestId,
+          from: String(pageFrom),
+          limit: String(limit),
+        });
+        const value = await requestJson(`/master/strategy-signals?${query}`);
+        if (!Array.isArray(value)) {
+          throw new Error("Invalid strategy-signals response");
+        }
+
+        return value.map((entry): StrategySignal => {
+          if (
+            !isRecord(entry) ||
+            typeof entry.id !== "string" ||
+            typeof entry.strategy !== "string" ||
+            (entry.action !== "buy" && entry.action !== "sell") ||
+            typeof entry.timeframe !== "string" ||
+            !Number.isSafeInteger(entry.completedAtIndex) ||
+            (entry.completedAtIndex as number) < pageFrom ||
+            (entry.completedAtIndex as number) >= pageFrom + limit ||
+            !isFiniteNumber(entry.fastValue) ||
+            !isFiniteNumber(entry.slowValue)
+          ) {
+            throw new Error("Invalid strategy signal");
+          }
+          return entry as unknown as StrategySignal;
+        });
+      }),
+    );
+    for (const page of pages) signals.push(...page);
   }
   return signals;
 }
