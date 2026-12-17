@@ -1351,6 +1351,10 @@ const animationIsPaused = computed(
   () => store.isAnimating && store.animationPaused,
 );
 const integerFormatter = new Intl.NumberFormat("en-US");
+const compactIntegerFormatter = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
 const teleportDateFormatter = new DateFormatter("en-US", {
   dateStyle: "medium",
 });
@@ -1365,6 +1369,10 @@ const backtestIdLabel = computed(
 const barsProgressLabel = computed(
   () =>
     `${integerFormatter.format(Math.max(store.cursor + 1, 0))} / ${integerFormatter.format(store.barCount)}`,
+);
+const headerBarsProgressLabel = computed(
+  () =>
+    `${compactIntegerFormatter.format(Math.max(store.cursor + 1, 0))} / ${compactIntegerFormatter.format(store.barCount)}`,
 );
 const cursorProgressRatio = computed(() =>
   store.barCount > 0
@@ -1964,7 +1972,7 @@ watch(timeframeRemovalOpen, (open) => {
               <div class="header-stat header-stat-bars">
                 <span>Bars</span>
                 <strong title="Bars traversed / total dataset bars">
-                  {{ barsProgressLabel }}
+                  {{ headerBarsProgressLabel }}
                 </strong>
               </div>
             </div>
@@ -3001,8 +3009,8 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .header-stat-bars {
-  flex: 0 0 auto;
-  min-width: max-content;
+  flex: 0 0 92px;
+  min-width: 0;
 }
 
 .header-stat-bars span {
@@ -3061,6 +3069,10 @@ watch(timeframeRemovalOpen, (open) => {
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   line-height: 1;
+}
+
+.header-cursor-progress span {
+  transform: translateY(1px);
 }
 
 .header-cursor-progress svg {
