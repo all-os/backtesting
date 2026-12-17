@@ -299,7 +299,21 @@ function seriesKey(name: string, timeframe: string): string {
   return chartIndicatorSeriesId(name, timeframe);
 }
 
+function themeColor(token: string, fallback: string): string {
+  return (
+    getComputedStyle(document.documentElement)
+      .getPropertyValue(`--color-${token}`)
+      .trim() || fallback
+  );
+}
+
 function colorFor(value: string): string {
+  if (value === "ema-55" || value === "starter-ema-55") {
+    return themeColor("fast", "#3987e5");
+  }
+  if (value === "ema-200" || value === "starter-ema-200") {
+    return themeColor("slow", "#c98500");
+  }
   let hash = 0;
   for (const char of value) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
   return COLORS[hash % COLORS.length]!;
@@ -451,9 +465,45 @@ function createIndicatorSeries(
 onMounted(() => {
   if (!chartEl.value) return;
   const instance = createChart(chartEl.value);
+  const colors = {
+    background: themeColor("surface", "#0e101a"),
+    floating: themeColor("floating", "rgb(24 27 39 / 0.92)"),
+    border: themeColor("border", "rgb(255 255 255 / 0.09)"),
+    text: themeColor("text", "#f4f6fc"),
+    muted: themeColor("muted", "#9fa4b3"),
+    fast: themeColor("fast", "#3987e5"),
+    slow: themeColor("slow", "#c98500"),
+    up: themeColor("up", "#26a69a"),
+    down: themeColor("down", "#ef5350"),
+  };
   instance.api.applyOptions({
     legend: chartTitle.value,
     barWidth: 8,
+    colors: {
+      bg: colors.background,
+      bg2: colors.background,
+      bg3: colors.floating,
+      grid: colors.border,
+      gridAlt: colors.border,
+      text: colors.text,
+      textDim: colors.muted,
+      bull: colors.up,
+      bear: colors.down,
+      bullDim: `color-mix(in srgb, ${colors.up} 15%, transparent)`,
+      bearDim: `color-mix(in srgb, ${colors.down} 15%, transparent)`,
+      line: colors.fast,
+      area1: `color-mix(in srgb, ${colors.fast} 28%, transparent)`,
+      area2: "transparent",
+      ma: colors.slow,
+      bb: colors.fast,
+      bbFill: `color-mix(in srgb, ${colors.fast} 5%, transparent)`,
+      cross: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
+      crossPt: colors.fast,
+      vol: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
+      volBull: `color-mix(in srgb, ${colors.up} 30%, transparent)`,
+      volBear: `color-mix(in srgb, ${colors.down} 30%, transparent)`,
+      accent: colors.fast,
+    },
   });
   const ohlc = createChartSeries().find(({ id }) =>
     id.startsWith("ohlc-"),
@@ -463,6 +513,12 @@ onMounted(() => {
       ...ohlc,
       id: `ohlc-${props.timeframe}`,
       label: `OHLC · ${props.timeframe}`,
+      priceTagColor: colors.fast,
+      params: {
+        ...((ohlc.params ?? {}) as Record<string, unknown>),
+        bullColor: colors.up,
+        bearColor: colors.down,
+      },
     } as AnySeriesDefinition;
     registeredSeries.set(
       definition.id,
@@ -619,8 +675,8 @@ onBeforeUnmount(() => {
       description="Elige qué indicadores se calculan y dibujan en este timeframe."
       :dismissible="!indicatorBusy"
       :ui="{
-        content: 'border border-[#2a2e39] bg-[#0b0f14]',
-        header: 'border-b border-[#2a2e39]',
+        content: 'border border-border bg-background',
+        header: 'border-b border-border',
         body: 'space-y-3',
       }"
     >
@@ -704,7 +760,7 @@ onBeforeUnmount(() => {
   align-items: center;
   width: 100%;
   gap: 8px;
-  color: #d1d4dc;
+  color: var(--color-text);
   font-size: 0.75rem;
 }
 
@@ -719,7 +775,7 @@ onBeforeUnmount(() => {
 
 .indicator-modal-hint {
   margin: 0;
-  color: #a1a1aa;
+  color: var(--color-muted);
   font-size: 0.75rem;
   line-height: 1.4;
 }
@@ -728,7 +784,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  color: #a1a1aa;
+  color: var(--color-muted);
   font-size: 0.75rem;
 }
 
@@ -747,6 +803,6 @@ onBeforeUnmount(() => {
 }
 
 .chart-heading span {
-  color: #787b86;
+  color: var(--color-muted);
 }
 </style>

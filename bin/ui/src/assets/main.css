@@ -1,6 +1,45 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
 
+@theme {
+  --color-background: #07080e;
+  --color-background-glow: rgb(70 90 145 / 0.15);
+  --color-surface: #0e101a;
+  --color-featured-surface: #151722;
+  --color-floating: rgb(24 27 39 / 0.92);
+  --color-border: rgb(255 255 255 / 0.09);
+  --color-text: #f4f6fc;
+  --color-muted: #9fa4b3;
+  --color-fast: #3987e5;
+  --color-slow: #c98500;
+  --color-up: #26a69a;
+  --color-down: #ef5350;
+}
+
+:root {
+  color-scheme: dark;
+  --ui-primary: var(--color-fast);
+  --ui-success: var(--color-up);
+  --ui-info: var(--color-fast);
+  --ui-warning: var(--color-slow);
+  --ui-error: var(--color-down);
+  --ui-bg: var(--color-background);
+  --ui-bg-muted: var(--color-surface);
+  --ui-bg-elevated: var(--color-surface);
+  --ui-bg-accented: var(--color-featured-surface);
+  --ui-bg-inverted: var(--color-text);
+  --ui-text: var(--color-text);
+  --ui-text-highlighted: var(--color-text);
+  --ui-text-muted: var(--color-muted);
+  --ui-text-toned: var(--color-muted);
+  --ui-text-dimmed: var(--color-muted);
+  --ui-text-inverted: var(--color-background);
+  --ui-border: var(--color-border);
+  --ui-border-muted: var(--color-border);
+  --ui-border-accented: var(--color-border);
+  --ui-border-inverted: var(--color-text);
+}
+
 @font-face {
   font-family: Inter;
   font-style: normal;

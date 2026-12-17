@@ -135,7 +135,7 @@ watch(
   justify-content: space-between;
   gap: 12px;
   padding-bottom: 6px;
-  border-bottom: 1px solid rgba(42, 46, 57, 0.65);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .explorer-location {
@@ -143,7 +143,7 @@ watch(
   min-width: 0;
   align-items: center;
   gap: 7px;
-  color: #9aa0ad;
+  color: var(--color-muted);
   font-size: 0.72rem;
 }
 
@@ -151,7 +151,7 @@ watch(
   width: 14px;
   height: 14px;
   flex: 0 0 auto;
-  color: #e6b450;
+  color: var(--color-slow);
 }
 
 .explorer-location span {

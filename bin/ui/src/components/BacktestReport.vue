@@ -306,7 +306,7 @@ function formatDate(timestamp: number): string {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  color: #a1a1aa;
+  color: var(--color-muted);
   font-size: 0.75rem;
 }
 
@@ -322,7 +322,7 @@ function formatDate(timestamp: number): string {
 
 .report-metrics p {
   margin: 0 0 0.45rem;
-  color: #a1a1aa;
+  color: var(--color-muted);
   font-size: 0.72rem;
 }
 
@@ -335,9 +335,9 @@ function formatDate(timestamp: number): string {
   flex-wrap: wrap;
   justify-content: flex-start;
   padding: 0.75rem;
-  border: 1px solid #2a2e39;
+  border: 1px solid var(--color-border);
   border-radius: 0.5rem;
-  color: #e4e4e7;
+  color: var(--color-text);
 }
 
 .report-trades {
@@ -350,14 +350,14 @@ function formatDate(timestamp: number): string {
 
 .report-section-heading h3 {
   margin: 0;
-  color: #f4f4f5;
+  color: var(--color-text);
   font-size: 0.9rem;
   font-weight: 600;
 }
 
 .report-disclaimer {
   margin: 0;
-  color: #71717a;
+  color: var(--color-muted);
   font-size: 0.7rem;
 }
 </style>

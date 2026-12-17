@@ -1526,7 +1526,7 @@ watch(timeframeRemovalOpen, (open) => {
           <UPopover
             :content="{ align: 'end' }"
             :ui="{
-              content: 'border border-[#2a2e39] bg-[#0b0f14]',
+              content: 'border border-border bg-floating',
             }"
           >
             <UButton
@@ -1755,7 +1755,7 @@ watch(timeframeRemovalOpen, (open) => {
               <UPopover
                 v-model:open="teleportDatePickerOpen"
                 :content="{ align: 'center' }"
-                :ui="{ content: 'border border-[#2a2e39] bg-[#0b0f14]' }"
+                :ui="{ content: 'border border-border bg-floating' }"
               >
                 <UButton
                   type="button"
@@ -1948,8 +1948,8 @@ watch(timeframeRemovalOpen, (open) => {
           description="Resumen de rendimiento y operaciones del último estado confirmado."
           scrollable
           :ui="{
-            content: 'border border-[#2a2e39] bg-[#0b0f14] max-w-6xl',
-            header: 'border-b border-[#2a2e39]',
+            content: 'border border-border bg-background max-w-6xl',
+            header: 'border-b border-border',
             body: 'space-y-4',
           }"
         >
@@ -1984,8 +1984,8 @@ watch(timeframeRemovalOpen, (open) => {
           "
           :dismissible="!timeframeRemovalBusy"
           :ui="{
-            content: 'border border-[#2a2e39] bg-[#0b0f14]',
-            header: 'border-b border-[#2a2e39]',
+            content: 'border border-border bg-background',
+            header: 'border-b border-border',
             body: 'space-y-4',
           }"
         >
@@ -2041,8 +2041,8 @@ watch(timeframeRemovalOpen, (open) => {
         title="Configuración"
         description="Opciones de reproducción del backtest."
         :ui="{
-          content: 'border border-[#2a2e39] bg-[#0b0f14]',
-          header: 'border-b border-[#2a2e39]',
+          content: 'border border-border bg-background',
+          header: 'border-b border-border',
           body: 'space-y-4',
         }"
       >
@@ -2062,8 +2062,8 @@ watch(timeframeRemovalOpen, (open) => {
         :close="false"
         fullscreen
         :ui="{
-          content: 'border-0 bg-[#0b0f14]',
-          overlay: 'bg-[#0b0f14]',
+          content: 'border-0 bg-background',
+          overlay: 'bg-background',
         }"
       >
         <template #content>
@@ -2127,8 +2127,8 @@ watch(timeframeRemovalOpen, (open) => {
 
 :global(body) {
   margin: 0;
-  background: #0b0f14;
-  color: #d1d4dc;
+  background: var(--color-background);
+  color: var(--color-text);
   font-family:
     Inter,
     system-ui,
@@ -2143,7 +2143,7 @@ watch(timeframeRemovalOpen, (open) => {
   align-items: center;
   justify-content: center;
   gap: 0.6rem;
-  color: #a1a1aa;
+  color: var(--color-muted);
 }
 
 .report-loading-icon {
@@ -2153,9 +2153,9 @@ watch(timeframeRemovalOpen, (open) => {
 .report-error {
   margin: 0;
   padding: 1rem;
-  border: 1px solid rgba(248, 113, 113, 0.35);
+  border: 1px solid color-mix(in srgb, var(--color-down) 35%, transparent);
   border-radius: 0.5rem;
-  color: #fca5a5;
+  color: var(--color-down);
 }
 
 @keyframes report-spin {
@@ -2179,7 +2179,7 @@ watch(timeframeRemovalOpen, (open) => {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
-  background: #0b0f14;
+  background: var(--color-background);
 }
 
 .app--welcome {
@@ -2194,8 +2194,8 @@ watch(timeframeRemovalOpen, (open) => {
   place-items: center;
   padding: clamp(24px, 6vw, 72px);
   background:
-    radial-gradient(ellipse at 50% 0%, rgba(41, 98, 255, 0.1), transparent 55%),
-    #0b0f14;
+    radial-gradient(ellipse at 50% 0%, var(--color-background-glow), transparent 55%),
+    var(--color-background);
 }
 
 .welcome-content {
@@ -2205,7 +2205,7 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .welcome-eyebrow {
-  color: #8b95a7;
+  color: var(--color-muted);
   font-size: 0.7rem;
   font-weight: 700;
   letter-spacing: 0.14em;
@@ -2213,7 +2213,7 @@ watch(timeframeRemovalOpen, (open) => {
 
 .welcome-content > h1 {
   margin: 0;
-  color: #f0f2f7;
+  color: var(--color-text);
   font-size: clamp(1.8rem, 5vw, 2.8rem);
   font-weight: 650;
   letter-spacing: -0.045em;
@@ -2223,7 +2223,7 @@ watch(timeframeRemovalOpen, (open) => {
 .welcome-intro {
   max-width: 620px;
   margin: 0;
-  color: #9aa0ad;
+  color: var(--color-muted);
   font-size: 1rem;
   line-height: 1.6;
 }
@@ -2240,9 +2240,9 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .setup-card {
-  border-color: #2a2e39;
-  background: #131722;
-  color: #d1d4dc;
+  border-color: var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
 }
 
 .setup-card-content {
@@ -2279,7 +2279,7 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .setup-aggregator-settings label {
-  color: #aeb4c0;
+  color: var(--color-muted);
   font-size: 0.78rem;
   font-weight: 600;
 }
@@ -2290,7 +2290,7 @@ watch(timeframeRemovalOpen, (open) => {
 
 .setup-timeframe-error {
   margin: 0;
-  color: #fca5a5;
+  color: var(--color-down);
   font-size: 0.77rem;
 }
 
@@ -2298,18 +2298,18 @@ watch(timeframeRemovalOpen, (open) => {
   display: flex;
   align-items: center;
   gap: 10px;
-  color: #d1d4dc;
+  color: var(--color-text);
   font-size: 0.8rem;
 }
 
 .setup-fixed-note {
-  color: #8b95a7;
+  color: var(--color-muted);
   font-size: 0.75rem;
 }
 
 .setup-hint {
   margin: 0 !important;
-  color: #8b95a7 !important;
+  color: var(--color-muted) !important;
   font-size: 0.77rem !important;
 }
 
@@ -2322,13 +2322,13 @@ watch(timeframeRemovalOpen, (open) => {
 
 .setup-slider label {
   grid-column: 1 / -1;
-  color: #aeb4c0;
+  color: var(--color-muted);
   font-size: 0.78rem;
 }
 
 .setup-slider output {
   min-width: 42px;
-  color: #d1d4dc;
+  color: var(--color-text);
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -2344,32 +2344,32 @@ watch(timeframeRemovalOpen, (open) => {
 .welcome-card-icon {
   width: 24px;
   height: 24px;
-  color: #7295ff;
+  color: var(--color-fast);
 }
 
 .setup-card h2 {
   margin: 0;
-  color: #edf0f7;
+  color: var(--color-text);
   font-size: 1.05rem;
   font-weight: 600;
 }
 
 .setup-card p {
   margin: 6px 0 0;
-  color: #9aa0ad;
+  color: var(--color-muted);
   font-size: 0.84rem;
   line-height: 1.55;
 }
 
 .welcome-cursor-note {
   margin: 0;
-  color: #8b95a7;
+  color: var(--color-muted);
   font-size: 0.78rem;
   line-height: 1.5;
 }
 
 .welcome-cursor-note strong {
-  color: #d1d4dc;
+  color: var(--color-text);
 }
 
 .app-header {
@@ -2379,8 +2379,8 @@ watch(timeframeRemovalOpen, (open) => {
   justify-content: space-between;
   min-width: 0;
   padding: 0 16px;
-  border-bottom: 1px solid rgba(42, 46, 57, 0.8);
-  background: #0b0f14;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-background);
 }
 
 .app-heading {
@@ -2405,7 +2405,7 @@ watch(timeframeRemovalOpen, (open) => {
 
 .header-stat span {
   overflow: hidden;
-  color: #787b86;
+  color: var(--color-muted);
   font-size: 0.58rem;
   letter-spacing: 0.04em;
   line-height: 1;
@@ -2416,7 +2416,7 @@ watch(timeframeRemovalOpen, (open) => {
 
 .header-stat strong {
   overflow: hidden;
-  color: #d1d4dc;
+  color: var(--color-text);
   font-size: 0.76rem;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
@@ -2445,7 +2445,7 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .last-price strong {
-  color: #089981;
+  color: var(--color-up);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2481,27 +2481,27 @@ watch(timeframeRemovalOpen, (open) => {
 
 .timeframe-removal-warning {
   margin: 0;
-  color: #fbbf24;
+  color: var(--color-slow);
   font-size: 0.8rem;
   line-height: 1.45;
 }
 
 .aggregator-settings h2 {
   margin: 0;
-  color: #b8bdc8;
+  color: var(--color-text);
   font-size: 0.78rem;
   font-weight: 600;
 }
 
 .aggregator-settings label {
   margin-bottom: -6px;
-  color: #9aa0ad;
+  color: var(--color-muted);
   font-size: 0.72rem;
 }
 
 .aggregator-settings p {
   margin: 0;
-  color: #8b95a7;
+  color: var(--color-muted);
   font-size: 0.7rem;
   line-height: 1.45;
 }
@@ -2555,7 +2555,7 @@ watch(timeframeRemovalOpen, (open) => {
   min-height: 100dvh;
   place-items: center;
   padding: 24px;
-  background: #0b0f14;
+  background: var(--color-background);
 }
 
 .finish-progress-card {
@@ -2564,14 +2564,14 @@ watch(timeframeRemovalOpen, (open) => {
   width: min(100%, 440px);
   gap: 16px;
   padding: 28px;
-  border: 1px solid #2a2e39;
+  border: 1px solid var(--color-border);
   border-radius: 12px;
-  background: #131722;
-  box-shadow: 0 20px 70px rgba(0, 0, 0, 0.4);
+  background: var(--color-featured-surface);
+  box-shadow: 0 20px 70px rgb(0 0 0 / 0.4);
 }
 
 .finish-progress-eyebrow {
-  color: #9aa0ad;
+  color: var(--color-muted);
   font-size: 0.68rem;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -2579,27 +2579,27 @@ watch(timeframeRemovalOpen, (open) => {
 
 .finish-progress-card h2 {
   margin: 0;
-  color: #d1d4dc;
+  color: var(--color-text);
   font-size: 1.15rem;
   font-weight: 600;
 }
 
 .finish-progress-card p {
   margin: 0;
-  color: #9aa0ad;
+  color: var(--color-muted);
   font-size: 0.85rem;
   line-height: 1.5;
 }
 
 .finish-progress-value {
-  color: #d1d4dc;
+  color: var(--color-text);
   font-size: 0.8rem;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
 .finish-action-error {
-  color: #f87171 !important;
+  color: var(--color-down) !important;
 }
 
 .replay-navigation {
@@ -2632,14 +2632,14 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .replay-speed-label {
-  color: #9aa0ad;
+  color: var(--color-muted);
   font-size: 0.65rem;
   line-height: 1;
   white-space: nowrap;
 }
 
 .replay-speed-value {
-  color: #d1d4dc;
+  color: var(--color-text);
   font-variant-numeric: tabular-nums;
   font-size: 0.65rem;
   text-align: right;
@@ -2652,19 +2652,19 @@ watch(timeframeRemovalOpen, (open) => {
   align-items: center;
   justify-content: center;
   min-width: 0;
-  border-top: 1px solid rgba(42, 46, 57, 0.8);
-  border-bottom: 1px solid rgba(42, 46, 57, 0.8);
-  background: #0b0f14;
+  border-top: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-background);
 }
 
 .replay-button {
   min-width: 48px;
   min-height: 28px;
   padding: 3px 8px;
-  border: 1px solid rgba(42, 46, 57, 0.9);
+  border: 1px solid var(--color-border);
   border-radius: 6px;
-  background: #131722;
-  color: #d1d4dc;
+  background: var(--color-surface);
+  color: var(--color-text);
   font: inherit;
   font-size: 0.72rem;
   font-weight: 600;
@@ -2686,9 +2686,9 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .replay-button:hover:not(:disabled) {
-  border-color: #2962ff;
-  background: #1a2030;
-  color: #ffffff;
+  border-color: var(--color-fast);
+  background: var(--color-featured-surface);
+  color: var(--color-text);
 }
 
 .replay-button:disabled {
@@ -2706,7 +2706,7 @@ watch(timeframeRemovalOpen, (open) => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: #0b0f14;
+  background: var(--color-background);
 }
 
 .chart-grid {
