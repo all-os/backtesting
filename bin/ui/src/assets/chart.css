@@ -123,6 +123,10 @@
   pointer-events: none;
 }
 
+.backtest-chart.open-charts--legend-hidden #chart-indicators {
+  top: 8px;
+}
+
 .backtest-chart .chart-indicators-item {
   display: flex;
   align-items: center;

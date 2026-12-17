@@ -204,6 +204,7 @@ function withChartSynchronizationPaused<T>(operation: () => T): T {
 function applyChartOptions(instance: ChartEngine, title: string): void {
   instance.api.applyOptions({
     legend: title,
+    showLegend: false,
     barWidth: 8,
     colors: OPEN_CHARTS_COLORS,
   });
