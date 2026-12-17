@@ -1012,6 +1012,11 @@ const lastPriceLabel = computed(() =>
   lastPrice.value == null ? "—" : priceFormatter.format(lastPrice.value),
 );
 const showWelcome = computed(() => store.view?.status === "idle");
+const showInitialLoading = computed(
+  () =>
+    store.view === null &&
+    (store.loading || store.error !== null),
+);
 
 onMounted(() => {
   try {
@@ -1087,8 +1092,58 @@ watch(timeframeRemovalOpen, (open) => {
 
 <template>
   <UApp>
-    <main class="app" :class="{ 'app--welcome': showWelcome }">
-      <template v-if="showWelcome">
+    <main
+      class="app"
+      :class="{ 'app--welcome': showWelcome || showInitialLoading }"
+    >
+      <template v-if="showInitialLoading">
+        <section
+          class="initial-loading-screen"
+          aria-labelledby="initial-loading-title"
+        >
+          <UCard class="initial-loading-card" variant="outline">
+            <div class="initial-loading-content">
+              <span class="welcome-eyebrow">BACKTEST LAB</span>
+              <template v-if="store.loading">
+                <h1 id="initial-loading-title">Restoring your backtest</h1>
+                <p class="initial-loading-phase" aria-live="polite">
+                  {{ store.loadingPhase }}
+                </p>
+                <UProgress
+                  :model-value="store.loadingProgress"
+                  :max="100"
+                  color="primary"
+                  size="md"
+                  aria-label="Loading backtest data"
+                />
+                <div class="initial-loading-progress">
+                  <span>Loading data</span>
+                  <strong>{{ Math.round(store.loadingProgress) }}%</strong>
+                </div>
+              </template>
+              <template v-else>
+                <h1 id="initial-loading-title">Could not restore your backtest</h1>
+                <UAlert
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-circle-alert"
+                  :description="store.error ?? undefined"
+                />
+                <UButton
+                  type="button"
+                  color="primary"
+                  :loading="store.loading"
+                  @click="store.initialize()"
+                >
+                  Try again
+                </UButton>
+              </template>
+            </div>
+          </UCard>
+        </section>
+      </template>
+
+      <template v-else-if="showWelcome">
         <section class="welcome-screen" aria-labelledby="welcome-title">
           <div class="welcome-content">
             <span class="welcome-eyebrow">BACKTEST LAB</span>
@@ -2094,6 +2149,53 @@ watch(timeframeRemovalOpen, (open) => {
 .app--welcome {
   display: block;
   overflow: auto;
+}
+
+.initial-loading-screen {
+  box-sizing: border-box;
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: clamp(24px, 6vw, 72px);
+}
+
+.initial-loading-card {
+  width: min(100%, 520px);
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 24px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: 0 40px 90px -50px rgb(0 0 0 / 0.9);
+}
+
+.initial-loading-content {
+  display: grid;
+  gap: 16px;
+}
+
+.initial-loading-content > h1 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-title);
+  font-weight: var(--text-title--font-weight);
+}
+
+.initial-loading-phase {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--text-body);
+}
+
+.initial-loading-progress {
+  display: flex;
+  justify-content: space-between;
+  color: var(--color-muted);
+  font-size: var(--text-small);
+}
+
+.initial-loading-progress strong {
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
 }
 
 .welcome-screen {

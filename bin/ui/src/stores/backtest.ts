@@ -92,6 +92,8 @@ interface BacktestState {
   engineState: EngineState | null;
   finishCompleted: boolean;
   loading: boolean;
+  loadingProgress: number;
+  loadingPhase: string;
   error: string | null;
   pendingNavigation: PendingNavigation | null;
   updateConnectionId: number | null;
@@ -117,6 +119,8 @@ export const useBacktestStore = defineStore("backtest", {
     engineState: null,
     finishCompleted: false,
     loading: false,
+    loadingProgress: 0,
+    loadingPhase: "Connecting to Master…",
     error: null,
     pendingNavigation: null,
     updateConnectionId: null,
@@ -297,11 +301,14 @@ export const useBacktestStore = defineStore("backtest", {
       }
       beginStoreLoad(this);
       this.error = null;
+      this.loadingProgress = 2;
+      this.loadingPhase = "Checking the active backtest…";
       const updateConnectionId = this.updateConnectionId;
       const updateSequence = this.updateSequence;
       let retryAfterUpdate = false;
       try {
         let view = await getStatus();
+        this.loadingProgress = 6;
         if (view.status === "idle" && options.startIfIdle) {
           view = await createBacktest(
             options.symbol ?? DEFAULT_SYMBOL,
@@ -332,15 +339,29 @@ export const useBacktestStore = defineStore("backtest", {
           this.engineState = null;
           this.finishCompleted = false;
           this.pendingNavigation = null;
+          this.loadingProgress = 100;
+          this.loadingPhase = "Ready";
           return;
         }
         if (view.backtest_id === null) {
           throw new Error("Master did not return an active backtest");
         }
 
+        this.loadingProgress = 9;
+        this.loadingPhase = "Waiting for a consistent engine snapshot…";
         const snapshot = await waitForStableEngineState(view.backtest_id);
         this.assertSameBacktest(snapshot, view.backtest_id);
-        const data = await loadBacktestData(snapshot.status);
+        this.loadingProgress = 10;
+        this.loadingPhase = "Loading candles, indicators and chart data…";
+        const data = await loadBacktestData(
+          snapshot.status,
+          (completed, total) => {
+            this.loadingProgress = Math.min(
+              99,
+              10 + Math.floor((completed / total) * 89),
+            );
+          },
+        );
         if (
           this.updateConnectionId !== updateConnectionId ||
           this.updateSequence !== updateSequence
@@ -355,8 +376,11 @@ export const useBacktestStore = defineStore("backtest", {
           isCompletedFinish(snapshot.finish_progress, snapshot.status),
         );
         this.pendingNavigation = null;
+        this.loadingProgress = 100;
+        this.loadingPhase = "Ready";
       } catch (error) {
         this.error = errorMessage(error);
+        this.loadingPhase = "Could not restore the backtest.";
       } finally {
         endStoreLoad(this);
         if (retryAfterUpdate) await this.initialize(options);
@@ -746,12 +770,34 @@ interface BacktestData {
 
 async function loadBacktestData(
   view: MasterView,
+  onProgress?: (completed: number, total: number) => void,
 ): Promise<BacktestData> {
   const backtestId = view.backtest_id;
   if (backtestId === null) throw new Error("There is no active backtest");
 
   const barsToLoad = candlesToPrefetch(view);
   const resultCount = view.index === null ? 0 : view.index + 1;
+  const pageCount = (count: number) => Math.ceil(count / CANDLE_PAGE_SIZE);
+  const taskPageCounts = {
+    candles: pageCount(barsToLoad),
+    indicatorPoints: pageCount(resultCount),
+    strategySignals: pageCount(resultCount),
+    chartBars: pageCount(barsToLoad),
+    indicatorVisuals: 1,
+  };
+  const totalPages = Object.values(taskPageCounts).reduce(
+    (total, count) => total + count,
+    0,
+  );
+  const completedByTask = new Map<string, number>();
+  const reportTaskProgress = (task: string, completed: number) => {
+    completedByTask.set(task, completed);
+    const totalCompleted = [...completedByTask.values()].reduce(
+      (total, count) => total + count,
+      0,
+    );
+    onProgress?.(totalCompleted, totalPages);
+  };
   const [
     ohlcv,
     indicatorPoints,
@@ -761,17 +807,28 @@ async function loadBacktestData(
   ] = await Promise.all([
       barsToLoad === 0
         ? Promise.resolve([] as OhlcvBar[])
-        : loadCandles(backtestId, 0, barsToLoad),
+        : loadCandles(backtestId, 0, barsToLoad, (completed) =>
+            reportTaskProgress("candles", completed),
+          ),
       resultCount === 0
         ? Promise.resolve([] as IndicatorValuePoint[])
-        : loadIndicatorValues(backtestId, 0, resultCount),
+        : loadIndicatorValues(backtestId, 0, resultCount, (completed) =>
+            reportTaskProgress("indicatorPoints", completed),
+          ),
       resultCount === 0
         ? Promise.resolve([] as StrategySignal[])
-        : loadStrategySignals(backtestId, 0, resultCount),
-      loadIndicatorVisuals(view.revision_id),
+        : loadStrategySignals(backtestId, 0, resultCount, (completed) =>
+            reportTaskProgress("strategySignals", completed),
+          ),
+      loadIndicatorVisuals(view.revision_id).then((visuals) => {
+        reportTaskProgress("indicatorVisuals", 1);
+        return visuals;
+      }),
       barsToLoad === 0
         ? Promise.resolve({} as Record<string, AggregatedOhlcvBar[]>)
-        : loadChartBars(backtestId, 0, barsToLoad),
+        : loadChartBars(backtestId, 0, barsToLoad, (completed) =>
+            reportTaskProgress("chartBars", completed),
+          ),
     ]);
 
   return {

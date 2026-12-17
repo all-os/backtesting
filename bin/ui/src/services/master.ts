@@ -409,6 +409,7 @@ export async function loadCandles(
   backtestId: string,
   from: number,
   count: number,
+  onProgress?: (completedPages: number, totalPages: number) => void,
 ): Promise<OhlcvBar[]> {
   if (
     !Number.isSafeInteger(from) ||
@@ -453,7 +454,7 @@ export async function loadCandles(
       }),
     );
 
-    for (const { pageFrom, page } of pages) {
+    for (const [pageIndex, { pageFrom, page }] of pages.entries()) {
       for (let offset = 0; offset < page.length; offset++) {
         const entry = parseIndexedCandle(page[offset]);
         if (entry.index !== pageFrom + offset) {
@@ -468,6 +469,7 @@ export async function loadCandles(
           volume: entry.candle.volume,
         });
       }
+      onProgress?.(batchFrom + pageIndex + 1, pageStarts.length);
     }
   }
 
@@ -481,6 +483,7 @@ export async function loadChartBars(
   backtestId: string,
   from: number,
   count: number,
+  onProgress?: (completedPages: number, totalPages: number) => void,
 ): Promise<Record<string, AggregatedOhlcvBar[]>> {
   if (
     !Number.isSafeInteger(from) ||
@@ -517,10 +520,11 @@ export async function loadChartBars(
         ),
       ),
     );
-    for (const page of pages) {
+    for (const [pageIndex, page] of pages.entries()) {
       for (const [timeframe, bars] of Object.entries(page)) {
         (result[timeframe] ??= []).push(...bars);
       }
+      onProgress?.(batchFrom + pageIndex + 1, pageStarts.length);
     }
   }
   return result;
@@ -596,6 +600,7 @@ export async function loadIndicatorValues(
   backtestId: string,
   from: number,
   count: number,
+  onProgress?: (completedPages: number, totalPages: number) => void,
 ): Promise<IndicatorValuePoint[]> {
   if (
     !Number.isSafeInteger(from) ||
@@ -655,7 +660,10 @@ export async function loadIndicatorValues(
         });
       }),
     );
-    for (const page of pages) points.push(...page);
+    for (const [pageIndex, page] of pages.entries()) {
+      points.push(...page);
+      onProgress?.(batchFrom + pageIndex + 1, pageStarts.length);
+    }
   }
   return points;
 }
@@ -664,6 +672,7 @@ export async function loadStrategySignals(
   backtestId: string,
   from: number,
   count: number,
+  onProgress?: (completedPages: number, totalPages: number) => void,
 ): Promise<StrategySignal[]> {
   if (
     !Number.isSafeInteger(from) ||
@@ -721,7 +730,10 @@ export async function loadStrategySignals(
         });
       }),
     );
-    for (const page of pages) signals.push(...page);
+    for (const [pageIndex, page] of pages.entries()) {
+      signals.push(...page);
+      onProgress?.(batchFrom + pageIndex + 1, pageStarts.length);
+    }
   }
   return signals;
 }
