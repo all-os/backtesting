@@ -8,6 +8,7 @@
         "@nats-io/jetstream": "^3.5.0",
         "@nats-io/nats-core": "^3.5.0",
         "@nats-io/transport-node": "^3.5.0",
+        "@open-charts/visual": "file:../open-charts/visual",
         "esbuild": "^0.28.2",
         "hyparquet": "^1.35.1",
         "typescript": "^7.0.2",
@@ -81,6 +82,8 @@
     "@nats-io/nuid": ["@nats-io/nuid@3.1.0", "", {}, "sha512-NC+JksVZl0zwpwsO6aIvsivqcqzgI2db0gCris/bSdZx56CdyniphijTfcjieUpR4HwZEiiid67NEviQ16sveA=="],
 
     "@nats-io/transport-node": ["@nats-io/transport-node@3.5.0", "", { "dependencies": { "@nats-io/nats-core": "3.5.0", "@nats-io/nkeys": "2.1.0", "@nats-io/nuid": "3.1.0" } }, "sha512-5Ebt62tnQsrrb3p+aHJt0+zRHAkxbUhhD+8HnHNBTYRgXJ2X2LgvOD19EiiAISdW7yR4IQSmsdvpfX+I5oG5ew=="],
+
+    "@open-charts/visual": ["@open-charts/visual@file:../open-charts/visual", {}],
 
     "@types/node": ["@types/node@26.6.12", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg=="],
 

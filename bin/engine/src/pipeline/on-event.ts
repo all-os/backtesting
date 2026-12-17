@@ -11,7 +11,6 @@ import {
   Indicators,
   type IndicatorValue,
 } from "../indicators/indicators.js";
-import { createIndicatorCalculators } from "../indicators/catalog.js";
 import type { StrategySignal } from "../strategy/strategy.js";
 import { parseEngineState, type EngineState } from "../state/engine-state.js";
 import { toOhlcvBar } from "../utils/to-ohlcv-bar.js";
@@ -61,14 +60,7 @@ export function createOnEventHandler(userRuntime: UserRuntime | null = null): On
   const aggregator = new Aggregator(
     userRuntime?.aggregatorTimeframes?.map((minutes) => minutes * 60_000),
   );
-  const timeframeLabels = [
-    "1m",
-    ...aggregator.getOldState().timeframes.map(({ label }) => label),
-  ];
-  const indicators = new Indicators([
-    ...createIndicatorCalculators(timeframeLabels),
-    ...(userRuntime?.indicators ?? []),
-  ]);
+  const indicators = new Indicators(userRuntime?.indicators ?? []);
   const strategy = userRuntime?.strategy ?? createEmptyStrategy();
   const executor = new Executor();
   const processors = { aggregator, indicators, strategy, executor };

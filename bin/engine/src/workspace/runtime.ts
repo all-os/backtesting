@@ -3,28 +3,21 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolve } from "node:path";
 
-import { parseTimeframes } from "../aggregator/candle-aggregator.js";
 import {
-  createIndicatorCalculators,
-  DEFAULT_CHART_TIMEFRAME,
-} from "../indicators/catalog.js";
-import type {
-  BacktestIndicatorVisualEntry,
-  OhlcvIndicatorCalculator,
-} from "../indicators/series/types.js";
+  parseIndicatorVisual,
+  type IndicatorVisualEntry,
+} from "@open-charts/visual";
+import { parseTimeframes } from "../aggregator/candle-aggregator.js";
+import { DEFAULT_CHART_TIMEFRAME } from "../indicators/catalog.js";
+import type { OhlcvIndicatorCalculator } from "../indicators/series/types.js";
 import type { UserStrategy } from "./contracts.js";
 
 export interface UserRuntime {
   revisionId: string;
   indicators: OhlcvIndicatorCalculator[];
-  indicatorVisuals: BacktestIndicatorVisualEntry[];
+  indicatorVisuals: IndicatorVisualEntry[];
   strategy: UserStrategy;
   aggregatorTimeframes?: number[];
-}
-
-export interface LoadUserRuntimeOptions {
-  /** Reject reserved names when validating a revision for new activation. */
-  rejectBuiltInConflicts?: boolean;
 }
 
 const WORKSPACE_DIR =
@@ -33,15 +26,13 @@ const WORKSPACE_DIR =
 
 export async function loadUserRuntime(
   revisionId: string,
-  options: LoadUserRuntimeOptions = {},
 ): Promise<UserRuntime | null> {
-  return loadUserRuntimeAt(revisionId, WORKSPACE_DIR, options);
+  return loadUserRuntimeAt(revisionId, WORKSPACE_DIR);
 }
 
 export async function loadUserRuntimeAt(
   revisionId: string,
   workspaceDirectory: string,
-  options: LoadUserRuntimeOptions = {},
 ): Promise<UserRuntime | null> {
   if (revisionId === "builtin") return null;
   if (!/^[a-f0-9]{64}$/.test(revisionId)) {
@@ -93,20 +84,6 @@ export async function loadUserRuntimeAt(
       : DEFAULT_CHART_TIMEFRAME;
   validateIndicators(rawIndicators, availableTimeframes, legacyTimeframe);
   const indicators = normalizeIndicators(rawIndicators, legacyTimeframe);
-  if (options.rejectBuiltInConflicts) {
-    const builtInNames = new Set(
-      createIndicatorCalculators(availableTimeframes, true).map(
-        ({ name }) => name,
-      ),
-    );
-    for (const { name } of indicators) {
-      if (builtInNames.has(name)) {
-        throw new Error(
-          `User indicator '${name}' conflicts with a built-in indicator`,
-        );
-      }
-    }
-  }
   if (indicators.length > 24) {
     throw new Error("A revision may define at most 24 custom indicators");
   }
@@ -200,7 +177,17 @@ function validateIndicators(
         `Indicator '${calculator.name}' uses unconfigured timeframe '${timeframe}'`,
       );
     }
-    validateIndicatorVisual(calculator.visual, calculator.name);
+    if (calculator.visual !== undefined) {
+      try {
+        parseIndicatorVisual(calculator.visual);
+      } catch (error) {
+        throw new Error(
+          `Indicator '${calculator.name}': ${
+            error instanceof Error ? error.message : "invalid visual config"
+          }`,
+        );
+      }
+    }
     const key = `${calculator.name}:${timeframe}`;
     if (names.has(key)) {
       throw new Error(
@@ -218,80 +205,6 @@ interface IndicatorCandidate {
   update: OhlcvIndicatorCalculator["update"];
 }
 
-function validateIndicatorVisual(
-  value: unknown,
-  indicatorName: string,
-): asserts value is OhlcvIndicatorCalculator["visual"] {
-  if (value === undefined) return;
-  if (!isRecord(value)) {
-    throw new Error(`Indicator '${indicatorName}' has an invalid visual config`);
-  }
-
-  const allowedKeys = new Set([
-    "kind",
-    "color",
-    "lineWidth",
-    "layer",
-    "priceTagColor",
-  ]);
-  for (const key of Object.keys(value)) {
-    if (!allowedKeys.has(key)) {
-      throw new Error(
-        `Indicator '${indicatorName}' visual option '${key}' is not supported`,
-      );
-    }
-  }
-
-  if (
-    value.kind !== undefined &&
-    value.kind !== "line" &&
-    value.kind !== "step" &&
-    value.kind !== "dots"
-  ) {
-    throw new Error(
-      `Indicator '${indicatorName}' visual kind must be line, step or dots`,
-    );
-  }
-
-  for (const key of ["color", "priceTagColor"] as const) {
-    const color = value[key];
-    if (
-      color !== undefined &&
-      (typeof color !== "string" ||
-        color.length > 32 ||
-        !/^(#[0-9a-f]{3,4}|#[0-9a-f]{6}|#[0-9a-f]{8}|[a-z]{1,24})$/i.test(
-          color,
-        ))
-    ) {
-      throw new Error(
-        `Indicator '${indicatorName}' visual ${key} must be a CSS color keyword or hex color`,
-      );
-    }
-  }
-
-  if (
-    value.lineWidth !== undefined &&
-    (typeof value.lineWidth !== "number" ||
-      !Number.isFinite(value.lineWidth) ||
-      value.lineWidth < 0.5 ||
-      value.lineWidth > 8)
-  ) {
-    throw new Error(
-      `Indicator '${indicatorName}' visual lineWidth must be between 0.5 and 8`,
-    );
-  }
-
-  if (
-    value.layer !== undefined &&
-    value.layer !== "background" &&
-    value.layer !== "foreground"
-  ) {
-    throw new Error(
-      `Indicator '${indicatorName}' visual layer must be background or foreground`,
-    );
-  }
-}
-
 function normalizeIndicators(
   value: IndicatorCandidate[],
   legacyTimeframe: string,
@@ -299,6 +212,9 @@ function normalizeIndicators(
   return value.map((calculator) => ({
     ...calculator,
     timeframe: calculator.timeframe ?? legacyTimeframe,
+    ...(calculator.visual === undefined
+      ? {}
+      : { visual: parseIndicatorVisual(calculator.visual) }),
   }));
 }
 

@@ -18,6 +18,7 @@ import "monaco-editor/language/html/monaco.contribution";
 import "monaco-editor/language/json/monaco.contribution";
 import "../../node_modules/monaco-editor/min/vs/editor/editor.main.css";
 import FileExplorer from "@/components/FileExplorer.vue";
+import { INDICATOR_VISUAL_TYPE_DECLARATIONS } from "@open-charts/visual";
 import {
   applyWorkspace,
   getWorkspaceDraft,
@@ -28,11 +29,6 @@ import {
   type WorkspaceAggregator,
   type WorkspaceFileId,
 } from "@/services/workspace";
-import {
-  readChartIndicatorSelections,
-  updateChartIndicatorSelections,
-} from "@/services/chartIndicators";
-
 type ActiveFile = { id: WorkspaceFileId; label: string };
 
 const props = defineProps<{
@@ -40,13 +36,11 @@ const props = defineProps<{
   backtestBusy?: boolean;
   deferApply?: boolean;
   aggregatorTimeframes: number[];
-  indicatorSourceUpdate?: string | null;
 }>();
 const emit = defineEmits<{
   "update:open": [open: boolean];
   "update:aggregatorTimeframes": [timeframes: number[]];
   "dirty-change": [dirty: boolean];
-  saved: [];
   applied: [];
   prepared: [];
 }>();
@@ -188,7 +182,6 @@ async function saveDraft() {
   diagnostics.value = [];
   try {
     await persistDraft();
-    emit("saved");
     statusKind.value = "success";
     statusMessage.value = "Draft saved to your workspace.";
   } catch (error) {
@@ -203,7 +196,6 @@ async function validateDraft() {
   diagnostics.value = [];
   try {
     await persistDraft();
-    emit("saved");
     const result = await validateWorkspace();
     diagnostics.value = result.errors;
     statusKind.value = result.valid ? "success" : "error";
@@ -240,7 +232,6 @@ async function prepareDraft() {
   diagnostics.value = [];
   try {
     await persistDraft();
-    emit("saved");
     const result = await validateWorkspace();
     diagnostics.value = result.errors;
     statusKind.value = result.valid ? "success" : "error";
@@ -339,14 +330,7 @@ function refreshSdkTypes() {
         visual?: BacktestIndicatorVisual;
         update(bar: BacktestBar, previousState: unknown): { value: number | null; state: unknown };
       }
-      type BacktestIndicatorVisualKind = "line" | "step" | "dots";
-      interface BacktestIndicatorVisual {
-        kind?: BacktestIndicatorVisualKind;
-        color?: string;
-        lineWidth?: number;
-        layer?: "background" | "foreground";
-        priceTagColor?: string;
-      }
+      ${INDICATOR_VISUAL_TYPE_DECLARATIONS}
       interface BacktestSignal {
         id: string; strategy: string; action: "buy" | "sell"; timeframe: BacktestTimeframe;
         completedAtIndex: number; fastValue: number; slowValue: number;
@@ -434,25 +418,6 @@ watch(
   dirty,
   (value) => emit("dirty-change", value),
   { immediate: true },
-);
-watch(
-  () => props.indicatorSourceUpdate,
-  (source) => {
-    if (source === undefined || source === null) return;
-    let updatedSource = source;
-    try {
-      updatedSource = updateChartIndicatorSelections(
-        sources.indicators,
-        readChartIndicatorSelections(source),
-      );
-    } catch {
-      // The persisted template is authoritative if the local draft has no managed section.
-    }
-
-    savedSources.indicators = source;
-    sources.indicators = updatedSource;
-    models.get("indicators")?.setValue(updatedSource);
-  },
 );
 watch(isOpen, async (open) => {
   if (!open) return;

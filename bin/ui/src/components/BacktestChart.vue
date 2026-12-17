@@ -18,15 +18,9 @@ import {
 } from "open-charts";
 import {
   createChartSeries,
-  type BacktestIndicatorVisual,
   type OhlcvBar,
-} from "@backtest-indicators";
-import {
-  CHART_EMA_PERIODS,
-  chartIndicatorSeriesId,
-  isChartEmaSelected,
-  type ChartEmaPeriod,
-} from "@/services/chartIndicators";
+} from "@backtest-chart";
+import type { IndicatorVisual } from "@open-charts/visual";
 import type { AggregatedOhlcvBar } from "@/services/aggregateOhlcv";
 import type { IndicatorValuePoint } from "@/services/master";
 import { useBacktestStore } from "@/stores/backtest";
@@ -62,7 +56,6 @@ const MAX_SERIES_UPDATES_PER_FRAME = 5_000;
 const chartEl = ref<HTMLElement | null>(null);
 const chart = ref<ChartEngine | null>(null);
 const chartEnabled = ref(true);
-const indicatorsOpen = ref(false);
 const store = useBacktestStore();
 const registeredSeries = new Map<string, AnyChartSeries>();
 const indicatorValuesBySeries = new Map<
@@ -84,27 +77,13 @@ const props = defineProps<{
   timeframe: string;
   followLatest?: boolean;
   removeDisabled?: boolean;
-  selectedIndicators?: ChartEmaPeriod[];
-  indicatorDisabled?: boolean;
-  indicatorBusy?: boolean;
-  indicatorError?: string | null;
 }>();
 const emit = defineEmits<{
   remove: [timeframe: string];
-  "toggle-indicator": [
-    timeframe: string,
-    period: ChartEmaPeriod,
-    enabled: boolean,
-  ];
 }>();
-const selectedIndicators = computed(() => props.selectedIndicators ?? []);
 const chartTitle = computed(
   () => `OHLC · ${props.timeframe}`,
 );
-
-function toggleIndicator(period: ChartEmaPeriod, value: unknown): void {
-  emit("toggle-indicator", props.timeframe, period, value === true);
-}
 
 function scheduleChartDataUpdate(): void {
   if (!chart.value || !chartEnabled.value || chartUpdateFrame !== null) return;
@@ -234,7 +213,6 @@ function refreshIndicatorValues(): readonly IndicatorValuePoint[] {
   for (let index = firstNewPoint; index < points.length; index++) {
     const point = points[index]!;
     if (point.timeframe !== props.timeframe) continue;
-    if (!isChartEmaSelected(point.name, selectedIndicators.value)) continue;
     const time = timeByCompletedIndex.get(point.completedAtIndex);
     if (time === undefined) continue;
 
@@ -258,7 +236,6 @@ function addIndicatorSeries(points: readonly IndicatorValuePoint[]): void {
   const descriptors = new Map<string, { name: string; timeframe: string }>();
   for (const point of points) {
     if (point.timeframe !== props.timeframe) continue;
-    if (!isChartEmaSelected(point.name, selectedIndicators.value)) continue;
     const key = seriesKey(point.name, point.timeframe);
     descriptors.set(key, { name: point.name, timeframe: point.timeframe });
   }
@@ -296,7 +273,12 @@ function getIndicatorValues(
 }
 
 function seriesKey(name: string, timeframe: string): string {
-  return chartIndicatorSeriesId(name, timeframe);
+  const encode = (value: string) =>
+    Array.from(value, (character) =>
+      character.codePointAt(0)!.toString(16),
+    ).join("_");
+
+  return `user-${encode(name)}-${encode(timeframe)}`;
 }
 
 function themeColor(token: string, fallback: string): string {
@@ -308,12 +290,6 @@ function themeColor(token: string, fallback: string): string {
 }
 
 function colorFor(value: string): string {
-  if (value === "ema-55" || value === "starter-ema-55") {
-    return themeColor("fast", "#3987e5");
-  }
-  if (value === "ema-200" || value === "starter-ema-200") {
-    return themeColor("slow", "#c98500");
-  }
   let hash = 0;
   for (const char of value) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
   return COLORS[hash % COLORS.length]!;
@@ -322,7 +298,7 @@ function colorFor(value: string): string {
 function createIndicatorSeries(
   name: string,
   timeframe: string,
-  visual: BacktestIndicatorVisual | undefined,
+  visual: IndicatorVisual | undefined,
   valueByTime: ReadonlyMap<number, number | null>,
 ): AnySeriesDefinition {
   const color = visual?.color ?? colorFor(name);
@@ -581,18 +557,6 @@ watch(
   },
 );
 
-watch(
-  selectedIndicators,
-  () => {
-    for (const values of indicatorValuesBySeries.values()) values.clear();
-    indexedIndicatorPoints = [];
-    indexedIndicatorPointCount = 0;
-    addIndicatorSeries(refreshIndicatorValues());
-    scheduleChartDataUpdate();
-  },
-  { deep: true },
-);
-
 onBeforeUnmount(() => {
   chartResizeObserver?.disconnect();
   chartResizeObserver = null;
@@ -632,21 +596,6 @@ onBeforeUnmount(() => {
         <UBadge color="neutral" variant="soft" size="xs">
           {{ timeframe }}
         </UBadge>
-        <UButton
-          type="button"
-          size="xs"
-          color="neutral"
-          variant="ghost"
-          icon="i-lucide-chart-no-axes-combined"
-          :loading="indicatorBusy"
-          :disabled="indicatorDisabled"
-          :aria-label="`Chart indicators for ${timeframe}`"
-          :title="`Configure ${timeframe} indicators`"
-          class="chart-indicators-button"
-          @click="indicatorsOpen = true"
-        >
-          Indicators
-        </UButton>
         <USwitch
           v-model="chartEnabled"
           size="xs"
@@ -669,50 +618,6 @@ onBeforeUnmount(() => {
         />
       </div>
     </template>
-    <UModal
-      v-model:open="indicatorsOpen"
-      :title="`Indicators · ${timeframe}`"
-      description="Choose which indicators are calculated and drawn on this timeframe."
-      :dismissible="!indicatorBusy"
-      :ui="{
-        content: 'border border-border bg-background',
-        header: 'border-b border-border',
-        body: 'space-y-3',
-      }"
-    >
-      <template #body>
-        <p class="indicator-modal-hint">
-          Applies automatically. If you have already advanced, it recalculates up to the
-          same candle to preserve your position and show the indicator.
-        </p>
-        <UAlert
-          v-if="indicatorError"
-          color="error"
-          variant="subtle"
-          title="Could not apply indicator"
-          :description="indicatorError"
-        />
-        <UCheckbox
-          v-for="period in CHART_EMA_PERIODS"
-          :key="period"
-          variant="card"
-          color="primary"
-          :label="`EMA ${period}`"
-          :description="`Exponential moving average of ${period} candles.`"
-          :model-value="selectedIndicators.includes(period)"
-          :disabled="indicatorDisabled || indicatorBusy"
-          @update:model-value="(value) => toggleIndicator(period, value)"
-        />
-        <div v-if="indicatorBusy" class="indicator-applying" role="status">
-          <UIcon
-            name="i-lucide-loader-circle"
-            class="indicator-applying-icon"
-            aria-hidden="true"
-          />
-          Applying and recalculating candles…
-        </div>
-      </template>
-    </UModal>
     <div
       ref="chartEl"
       v-show="chartEnabled"
@@ -771,35 +676,6 @@ onBeforeUnmount(() => {
 .chart-visibility-switch {
   flex: 0 0 auto;
   margin-left: auto;
-}
-
-.chart-indicators-button {
-  flex: 0 0 auto;
-}
-
-.indicator-modal-hint {
-  margin: 0;
-  color: var(--color-muted);
-  font-size: 0.75rem;
-  line-height: 1.4;
-}
-
-.indicator-applying {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: var(--color-muted);
-  font-size: 0.75rem;
-}
-
-.indicator-applying-icon {
-  animation: indicator-spin 1s linear infinite;
-}
-
-@keyframes indicator-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 .chart-remove-button {

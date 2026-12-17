@@ -1,10 +1,9 @@
 import type { CompletedBar } from "../aggregator/candle-aggregator.js";
 import { toOhlcvBar } from "../utils/to-ohlcv-bar.js";
-import {
-  createIndicatorCalculators,
-  type OhlcvBar,
-} from "./catalog.js";
-import type { OhlcvIndicatorCalculator } from "./series/types.js";
+import type {
+  OhlcvBar,
+  OhlcvIndicatorCalculator,
+} from "./series/types.js";
 
 export interface IndicatorValue {
   name: string;
@@ -37,7 +36,7 @@ export class Indicators {
     string,
     Record<string, IndicatorValue>
   > = {};
-  /** Serialized independently per timeframe, so each stream has its own EMA seed. */
+  /** Serialized independently per timeframe for each indicator's state. */
   private updaterStates: UpdaterStatesByTimeframe = {};
   private readonly updatersByTimeframe = new Map<
     string,
@@ -46,7 +45,7 @@ export class Indicators {
   private readonly timeframesByIndicator = new Map<string, Set<string>>();
 
   constructor(
-    updaters: readonly IndicatorUpdater[] = createIndicatorCalculators(),
+    updaters: readonly IndicatorUpdater[] = [],
   ) {
     const names = new Set<string>();
     for (const updater of updaters) {

@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { transform, transformSync } from "esbuild";
+import { INDICATOR_VISUAL_TYPE_DECLARATIONS } from "@open-charts/visual";
 
 import {
   hashUserSources,
@@ -197,7 +198,7 @@ async function route(
     try {
       // Loading the candidate catches incorrect exports before Master changes
       // the active backtest. The runtime itself is tenant-sandboxed.
-      await loadUserRuntime(revisionId, { rejectBuiltInConflicts: true });
+      await loadUserRuntime(revisionId);
       const backtest = await createBacktest(
         symbol,
         revisionId,
@@ -235,28 +236,12 @@ async function route(
 
 async function readDraft(): Promise<WorkspaceDraft> {
   const aggregator = await readAggregatorDraft();
-  const [savedIndicators, savedStrategy] = await Promise.all([
+  const [indicators, strategy] = await Promise.all([
     readDraftFile(
       "indicators",
-      createDefaultIndicatorSource(aggregator.timeframes),
+      createDefaultIndicatorSource(),
     ),
-    readDraftFile("strategy", createDefaultStrategySource(aggregator.timeframes)),
-  ]);
-  const strategy = migrateLegacyStarterStrategyNames(savedStrategy);
-  const starterIndicators =
-    strategy === savedStrategy
-      ? savedIndicators
-      : migrateLegacyStarterIndicatorNames(savedIndicators);
-  const indicators = migrateLegacyDefaultIndicatorSource(
-    migrateLegacyIndicatorVisualExample(starterIndicators),
-  );
-  await Promise.all([
-    indicators === savedIndicators
-      ? Promise.resolve()
-      : writeDraft("indicators", indicators),
-    strategy === savedStrategy
-      ? Promise.resolve()
-      : writeDraft("strategy", strategy),
+    readDraftFile("strategy", createDefaultStrategySource()),
   ]);
   return {
     files: [
@@ -269,363 +254,21 @@ async function readDraft(): Promise<WorkspaceDraft> {
   };
 }
 
-export function migrateLegacyIndicatorVisualExample(source: string): string {
-  const marker = "const exampleIndicators: BacktestIndicatorCalculator[] = [";
-  const start = source.indexOf(marker);
-  if (start < 0) return source;
-
-  const end = generatedIndicatorExampleEnd(source, start);
-  if (end < 0) return source;
-
-  const example = source.slice(start, end);
-  if (
-    !/name:\s*"ema-20"/.test(example) ||
-    !/update\s*\(\s*bar\s*,\s*previousState\s*\)/.test(example)
-  ) {
-    return source;
-  }
-
-  const lineEnding = source.includes("\r\n") ? "\r\n" : "\n";
-  const migratedExample = example.replace(
-    /^([ \t]*)(timeframe:\s*"[^"]+",)[ \t]*\r?\n(?![ \t]*visual\s*:)/gm,
-    (_match, indentation: string, timeframe: string) =>
-      `${indentation}${timeframe}${lineEnding}${indentation}visual: { kind: "line", color: "#f59e0b", lineWidth: 2 },${lineEnding}`,
-  );
-  if (migratedExample === example) return source;
-
-  return `${source.slice(0, start)}${migratedExample}${source.slice(end)}`;
-}
-
-export function migrateLegacyDefaultIndicatorSource(source: string): string {
-  const starterHeader =
-    "// Indicadores del starter EMA 55/200 y precios auxiliares para el stop-loss.";
-  const isLegacyEmaStarter =
-    source.startsWith(starterHeader) &&
-    source.includes(
-      "const starterIndicators: BacktestIndicatorCalculator[] = [",
-    ) &&
-    source.includes("return starterIndicators;") &&
-    source.includes('name: "starter-ema-55"') &&
-    source.includes('name: "starter-ema-200"') &&
-    source.includes('name: "starter-close-price"') &&
-    source.includes('name: "starter-source-low"');
-  if (isLegacyEmaStarter) {
-    const indicatorNames = [...source.matchAll(/name:\s*"([^"]+)"/g)].map(
-      (match) => match[1],
-    );
-    if (
-      indicatorNames.length >= 4 &&
-      indicatorNames.every((name) =>
-        [
-          "starter-ema-55",
-          "starter-ema-200",
-          "starter-close-price",
-          "starter-source-low",
-        ].includes(name ?? ""),
-      )
-    ) {
-      return createDefaultIndicatorSource([]);
-    }
-  }
-
-  const legacyExampleHeaders = [
-    "// Ejemplo: EMA 20 independiente para cada timeframe.",
-    "// Sin indicadores activos por defecto: el gráfico muestra OHLC.",
-  ];
-  const isLegacyEmaExample =
-    legacyExampleHeaders.some((header) => source.startsWith(header)) &&
-    source.includes("export function createIndicators()") &&
-    source.includes('name: "ema-20"');
-  if (isLegacyEmaExample) {
-    const exampleNames = [...source.matchAll(/name:\s*"([^"]+)"/g)].map(
-      (match) => match[1],
-    );
-    if (
-      exampleNames.length > 0 &&
-      exampleNames.every((name) => name === "ema-20")
-    ) {
-      return createDefaultIndicatorSource([]);
-    }
-  }
-
-  const mixedStarterHeader =
-    "// EMA 20 y EMA 55 activas para los timeframes seleccionados.";
-  const isLegacyMixedEmaStarter =
-    source.startsWith(mixedStarterHeader) &&
-    source.includes(
-      "const exampleIndicators: BacktestIndicatorCalculator[] = [",
-    ) &&
-    source.includes("return exampleIndicators;");
-  if (!isLegacyMixedEmaStarter) return source;
-
-  const mixedNames = [...source.matchAll(/name:\s*"([^"]+)"/g)].map(
-    (match) => match[1],
-  );
-  if (
-    mixedNames.includes("ema-20") &&
-    mixedNames.includes("starter-ema-55") &&
-    mixedNames.every(
-      (name) => name === "ema-20" || name === "starter-ema-55",
-    )
-  ) {
-    return createDefaultIndicatorSource([]);
-  }
-
-  return source;
-}
-
-export function migrateLegacyStarterIndicatorNames(source: string): string {
-  const marker = "const exampleIndicators: BacktestIndicatorCalculator[] = [";
-  const start = source.indexOf(marker);
-  if (start < 0 || !source.includes("return exampleIndicators")) return source;
-
-  const end = generatedIndicatorExampleEnd(source, start);
-  if (end < 0) return source;
-
-  const example = source.slice(start, end);
-  if (
-    !/name:\s*"ema-55"/.test(example) ||
-    !/update\s*\(\s*bar\s*,\s*previousState\s*\)/.test(example)
-  ) {
-    return source;
-  }
-
-  const migratedExample = example.replace(
-    /(name:\s*)"ema-55"/g,
-    '$1"starter-ema-55"',
-  );
-  if (migratedExample === example) return source;
-  return `${source.slice(0, start)}${migratedExample}${source.slice(end)}`;
-}
-
-export function migrateLegacyStarterStrategyNames(source: string): string {
-  if (
-    !source.includes(
-      "// Estrategia básica: compra cruce EMA 20 sobre EMA 55",
-    ) ||
-    !source.includes('strategy: "ema-crossover-basic"') ||
-    !source.includes('value.name === "ema-55"')
-  ) {
-    return source;
-  }
-
-  return source.replaceAll(
-    'value.name === "ema-55"',
-    'value.name === "starter-ema-55"',
-  );
-}
-
-function generatedIndicatorExampleEnd(source: string, start: number): number {
-  const match = /\r?\n[ \t]*\];/g;
-  match.lastIndex = start;
-  return match.exec(source)?.index ?? -1;
-}
-
-function exampleTimeframes(timeframes: readonly number[]): string[] {
-  const configured = normalizeAggregatorTimeframes(timeframes).map(formatTimeframe);
-  return configured.slice(0, 2);
-}
-
-export function createDefaultIndicatorSource(
-  _timeframes: readonly number[],
-): string {
+export function createDefaultIndicatorSource(): string {
   return `export function createIndicators(): BacktestIndicatorCalculator[] {
   return [];
 }
 `;
 }
 
-export function createDefaultStrategySource(
-  timeframes: readonly number[],
-): string {
-  const exampleFrames = exampleTimeframes(timeframes);
-  const triggerTimeframe = exampleFrames[0]!;
-  return `// Estrategia EMA Cross 55/200 long-only con stop-loss del 1%.
-const TRIGGER_TIMEFRAME = ${JSON.stringify(triggerTimeframe)};
-const STOP_LOSS_PERCENT = -1;
-const STRATEGY_NAME = "ema-cross-55-200";
-
-type EmaPoint = {
-  fast: number;
-  slow: number;
-  close: number;
-  completedAtIndex: number;
-};
-
+export function createDefaultStrategySource(): string {
+  return `// Define a strategy using the indicators in indicators.ts.
 export function createStrategy(): BacktestStrategy {
-  let previous: EmaPoint | null = null;
-  let entryPrice: number | null = null;
-
   return {
-    update(values) {
-      let fast: number | null = null;
-      let slow: number | null = null;
-      let close: number | null = null;
-      let sourceLow: number | null = null;
-      let sourceLowIndex: number | null = null;
-      let fastIndex: number | null = null;
-      let slowIndex: number | null = null;
-      let closeIndex: number | null = null;
-
-      for (const value of values) {
-        if (
-          value.name === "starter-source-low" &&
-          value.timeframe === "1m" &&
-          value.value !== null &&
-          Number.isFinite(value.value)
-        ) {
-          sourceLow = value.value;
-          sourceLowIndex = value.completedAtIndex;
-        }
-        if (
-          value.timeframe !== TRIGGER_TIMEFRAME ||
-          value.value === null ||
-          !Number.isFinite(value.value)
-        ) {
-          continue;
-        }
-
-        if (value.name === "starter-ema-55") {
-          fast = value.value;
-          fastIndex = value.completedAtIndex;
-        } else if (value.name === "starter-ema-200") {
-          slow = value.value;
-          slowIndex = value.completedAtIndex;
-        } else if (value.name === "starter-close-price") {
-          close = value.value;
-          closeIndex = value.completedAtIndex;
-        }
-      }
-
-      if (
-        entryPrice !== null &&
-        sourceLow !== null &&
-        sourceLowIndex !== null &&
-        sourceLow <= entryPrice * (1 + STOP_LOSS_PERCENT / 100) &&
-        previous !== null
-      ) {
-        const stopPoint = {
-          ...previous,
-          completedAtIndex: sourceLowIndex,
-        };
-        entryPrice = null;
-        return [createSignal("sell", stopPoint, "stop-loss", undefined, "1m")];
-      }
-
-      if (
-        fast === null ||
-        slow === null ||
-        close === null ||
-        fastIndex === null ||
-        fastIndex !== slowIndex ||
-        fastIndex !== closeIndex
-      ) {
-        return [];
-      }
-
-      const current = { fast, slow, close, completedAtIndex: fastIndex };
-      const previousPoint = previous;
-      if (
-        previousPoint !== null &&
-        current.completedAtIndex <= previousPoint.completedAtIndex
-      ) {
-        return [];
-      }
-      previous = current;
-
-      if (previousPoint === null) return [];
-      const crossedUp =
-        previousPoint.fast <= previousPoint.slow &&
-        current.fast > current.slow;
-      const crossedDown =
-        previousPoint.fast >= previousPoint.slow &&
-        current.fast < current.slow;
-
-      if (entryPrice === null && crossedUp) {
-        entryPrice = current.close;
-        return [
-          createSignal("buy", current, "cross-up", STOP_LOSS_PERCENT),
-        ];
-      }
-      if (entryPrice !== null && crossedDown) {
-        entryPrice = null;
-        return [createSignal("sell", current, "cross-down")];
-      }
-      return [];
-    },
-
-    applyOldState(state) {
-      if (
-        state !== null &&
-        typeof state === "object" &&
-        !Array.isArray(state)
-      ) {
-        const saved = state as {
-          previous?: unknown;
-          entryPrice?: unknown;
-        };
-        if (
-          (saved.previous === null || isEmaPoint(saved.previous)) &&
-          (saved.entryPrice === null ||
-            (typeof saved.entryPrice === "number" &&
-              Number.isFinite(saved.entryPrice)))
-        ) {
-          previous =
-            saved.previous === null
-              ? null
-              : { ...(saved.previous as EmaPoint) };
-          entryPrice = saved.entryPrice as number | null;
-          return;
-        }
-      }
-      previous = null;
-      entryPrice = null;
-    },
-
-    getOldState() {
-      return {
-        previous: previous === null ? null : { ...previous },
-        entryPrice,
-      };
-    },
+    update: () => [],
+    applyOldState: () => {},
+    getOldState: () => null,
   };
-}
-
-function createSignal(
-  action: "buy" | "sell",
-  point: EmaPoint,
-  reason: string,
-  stopLossPercent?: number,
-  timeframe: BacktestTimeframe = TRIGGER_TIMEFRAME,
-): BacktestSignal {
-  const signal: BacktestSignal = {
-    id: \`ema-cross-55-200:\${point.completedAtIndex}:\${reason}\`,
-    strategy: STRATEGY_NAME,
-    action,
-    timeframe,
-    completedAtIndex: point.completedAtIndex,
-    fastValue: point.fast,
-    slowValue: point.slow,
-  };
-  return stopLossPercent === undefined
-    ? signal
-    : { ...signal, stopLossPercent };
-}
-
-function isEmaPoint(value: unknown): value is EmaPoint {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const point = value as Record<string, unknown>;
-  return (
-    typeof point.fast === "number" &&
-    Number.isFinite(point.fast) &&
-    typeof point.slow === "number" &&
-    Number.isFinite(point.slow) &&
-    typeof point.close === "number" &&
-    Number.isFinite(point.close) &&
-    Number.isSafeInteger(point.completedAtIndex)
-  );
 }
 `;
 }
@@ -800,14 +443,7 @@ interface BacktestIndicatorCalculator {
   visual?: BacktestIndicatorVisual;
   update(bar: BacktestBar, previousState: unknown): { value: number | null; state: unknown };
 }
-type BacktestIndicatorVisualKind = "line" | "step" | "dots";
-interface BacktestIndicatorVisual {
-  kind?: BacktestIndicatorVisualKind;
-  color?: string;
-  lineWidth?: number;
-  layer?: "background" | "foreground";
-  priceTagColor?: string;
-}
+${INDICATOR_VISUAL_TYPE_DECLARATIONS}
 interface BacktestSignal {
   id: string; strategy: string; action: "buy" | "sell"; timeframe: BacktestTimeframe;
   completedAtIndex: number; fastValue: number; slowValue: number;

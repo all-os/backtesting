@@ -22,7 +22,7 @@ import {
   type StrategySignal,
   type MasterView,
 } from "@/services/master";
-import type { BacktestIndicatorVisualEntry } from "@backtest-indicators";
+import type { IndicatorVisualEntry } from "@open-charts/visual";
 
 const DEFAULT_SYMBOL = "BTCUSDT";
 const ENGINE_WAIT_ATTEMPTS = 120;
@@ -79,7 +79,7 @@ interface BacktestState {
   /** Triggers UI updates when the raw indicator history is appended in place. */
   indicatorPointsVersion: number;
   indicatorPointKeys: string[];
-  indicatorVisuals: BacktestIndicatorVisualEntry[];
+  indicatorVisuals: IndicatorVisualEntry[];
   strategySignals: StrategySignal[];
   view: MasterView | null;
   /** Display cursor; completed Finish results can be browsed without moving Master. */
@@ -728,7 +728,7 @@ interface BacktestData {
   ohlcv: OhlcvBar[];
   chartBars: Record<string, AggregatedOhlcvBar[]>;
   indicatorPoints: IndicatorValuePoint[];
-  indicatorVisuals: BacktestIndicatorVisualEntry[];
+  indicatorVisuals: IndicatorVisualEntry[];
   strategySignals: StrategySignal[];
 }
 

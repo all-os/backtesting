@@ -24,32 +24,20 @@ import {
   applyWorkspace,
   getWorkspaceDraft,
   saveWorkspaceAggregator,
-  saveWorkspaceFile,
-  WorkspaceError,
 } from "@/services/workspace";
-import {
-  readChartIndicatorSelections,
-  updateChartIndicatorSelections,
-  type ChartEmaPeriod,
-  type ChartIndicatorSelection,
-} from "@/services/chartIndicators";
 import {
   getAvailableDatasets,
   getPlaybackSettings,
   MAX_ADVANCE_BATCH_SIZE,
   MIN_ADVANCE_BATCH_SIZE,
   createBacktest,
-  cancelCursorReplay,
-  getCursorReplayProgress,
   startFinish,
-  startCursorReplay,
   cancelFinish as cancelMasterFinish,
   setPlaybackBatchSize,
   setPlaybackEnabled,
   setPlaybackSpeed,
   setViewUpdateLimit,
   subscribeMasterUpdates,
-  type CursorReplayProgress,
   type FinishProgress,
   type MasterUpdate,
   type PlaybackSettings,
@@ -59,8 +47,6 @@ const Editor = defineAsyncComponent(() => import("@/components/Editor.vue"));
 const store = useBacktestStore();
 const DEFAULT_REPLAY_SPEED = 1;
 const DEFAULT_BATCH_SIZE = MIN_ADVANCE_BATCH_SIZE;
-const CURSOR_REPLAY_POLL_INTERVAL_MS = 300;
-const CURSOR_REPLAY_STALL_TIMEOUT_MS = 5 * 60_000;
 const editorOpen = ref(false);
 const editorMounted = ref(false);
 const settingsOpen = ref(false);
@@ -83,12 +69,6 @@ const setupError = ref<string | null>(null);
 const aggregatorTimeframes = ref<number[]>([5, 15, 60]);
 const aggregatorSettingsLoading = ref(true);
 const aggregatorApplyError = ref<string | null>(null);
-const chartIndicatorSelections = ref<ChartIndicatorSelection[]>([]);
-const indicatorApplyBusyTimeframe = ref<string | null>(null);
-const indicatorApplyError = ref<{ timeframe: string; message: string } | null>(
-  null,
-);
-const indicatorSourceUpdate = ref<string | null>(null);
 const editorDirty = ref(false);
 const customTimeframeMinutes = ref<number | null>(null);
 let lastObservedAggregatorTimeframes = [...aggregatorTimeframes.value];
@@ -155,7 +135,6 @@ let finishRequestId: string | null = null;
 let cancelBeforeFinishId = false;
 
 function openEditor() {
-  if (indicatorApplyBusyTimeframe.value !== null) return;
   editorMounted.value = true;
   editorOpen.value = true;
 }
@@ -214,17 +193,6 @@ async function startConfiguredBacktest() {
     limitViewUpdates.value = viewSettings.limit_view_updates;
 
     const symbol = setupSymbol.value.trim().toUpperCase();
-    const draft = await getWorkspaceDraft();
-    const indicatorsWithoutChartDefaults = updateChartIndicatorSelections(
-      draft.indicators,
-      [],
-    );
-    if (indicatorsWithoutChartDefaults !== draft.indicators) {
-      await saveWorkspaceFile("indicators", indicatorsWithoutChartDefaults);
-    }
-    applyChartIndicatorSelections([]);
-    indicatorSourceUpdate.value = indicatorsWithoutChartDefaults;
-
     await saveWorkspaceAggregator({
       timeframes: [...new Set(aggregatorTimeframes.value)].sort(
         (left, right) => left - right,
@@ -241,238 +209,12 @@ async function startConfiguredBacktest() {
   }
 }
 
-function selectedIndicatorsFor(timeframe: string): ChartEmaPeriod[] {
-  return chartIndicatorSelections.value
-    .filter((selection) => selection.timeframe === timeframe)
-    .map(({ period }) => period);
-}
-
-function readSelectionsSafely(source: string): ChartIndicatorSelection[] {
-  try {
-    return readChartIndicatorSelections(source);
-  } catch {
-    return [];
-  }
-}
-
-function applyChartIndicatorSelections(selections: ChartIndicatorSelection[]) {
-  chartIndicatorSelections.value = selections;
-}
-
-async function updateChartIndicator(
-  timeframe: string,
-  period: ChartEmaPeriod,
-  enabled: boolean,
-) {
-  if (
-    indicatorApplyBusyTimeframe.value !== null ||
-    aggregatorSettingsLoading.value ||
-    store.loading ||
-    isResetting.value ||
-    isFinishing.value ||
-    playbackRequestPending.value ||
-    aggregatorApplyBusy.value ||
-    timeframeRemovalBusy.value ||
-    editorOpen.value ||
-    editorDirty.value ||
-    (store.isAnimating && !store.animationPaused)
-  ) {
-    return;
-  }
-
-  const cursorToRestore = store.cursor;
-  indicatorApplyBusyTimeframe.value = timeframe;
-  indicatorApplyError.value = null;
-  let savedSource: string | null = null;
-  let revisionApplied = false;
-  let replayIdToCancel: string | null = null;
-  try {
-    if (isPlaying.value && !(await updatePlayback(false))) {
-      throw new Error("Could not pause playback.");
-    }
-
-    const draft = await getWorkspaceDraft();
-    const currentSelections = readChartIndicatorSelections(draft.indicators);
-    const alreadySelected = currentSelections.some(
-      (selection) =>
-        selection.timeframe === timeframe && selection.period === period,
-    );
-    if (alreadySelected === enabled) return;
-
-    const nextSelections = enabled
-      ? [...currentSelections, { timeframe, period }]
-      : currentSelections.filter(
-          (selection) =>
-            selection.timeframe !== timeframe || selection.period !== period,
-        );
-    const nextSource = updateChartIndicatorSelections(
-      draft.indicators,
-      nextSelections,
-    );
-
-    savedSource = draft.indicators;
-    await saveWorkspaceFile("indicators", nextSource);
-    let appliedBacktestId: string | null = null;
-    try {
-      ({ backtest: { backtest_id: appliedBacktestId } } =
-        await applyWorkspace());
-      revisionApplied = true;
-    } catch (error) {
-      if (error instanceof WorkspaceError && error.status === 503) {
-        savedSource = null;
-        applyChartIndicatorSelections(
-          readChartIndicatorSelections(nextSource),
-        );
-        indicatorSourceUpdate.value = nextSource;
-        throw new Error(
-          `Could not confirm whether Master activated the revision. The draft was kept so it can be reconciled: ${messageFrom(error)}`,
-        );
-      }
-      try {
-        await saveWorkspaceFile("indicators", draft.indicators);
-      } catch {
-        throw new Error(
-          `${messageFrom(error)} Could not restore indicators.ts.`,
-        );
-      }
-      savedSource = null;
-      throw error;
-    }
-
-    savedSource = null;
-    applyChartIndicatorSelections(readChartIndicatorSelections(nextSource));
-    indicatorSourceUpdate.value = nextSource;
-    if (appliedBacktestId === null) {
-      throw new Error("Master did not return the applied backtest.");
-    }
-    const previousAnimationDelay = store.animationDelayMs;
-    store.setAnimationDelay(0);
-    try {
-      await store.initialize();
-      if (store.error) throw new Error(store.error);
-      if (store.view?.backtest_id !== appliedBacktestId) {
-        throw new Error(
-          "Could not load the applied backtest before recalculating.",
-        );
-      }
-
-      if (cursorToRestore >= 0) {
-        const replay = await startCursorReplay(
-          cursorToRestore,
-          crypto.randomUUID(),
-        );
-        replayIdToCancel = replay.replay_id;
-        const progress = await waitForCursorReplay(replay);
-        replayIdToCancel = null;
-        if (progress.status !== "completed") {
-          throw new Error(progress.error ?? "Could not recalculate the cursor.");
-        }
-        if (progress.processed_index !== cursorToRestore) {
-          throw new Error("Recalculation did not reach the requested candle.");
-        }
-
-        await store.initialize();
-        if (store.error) throw new Error(store.error);
-        if (
-          store.view?.backtest_id !== appliedBacktestId ||
-          store.cursor !== cursorToRestore
-        ) {
-          throw new Error(
-            "Could not restore the previous backtest position.",
-          );
-        }
-      }
-    } finally {
-      store.setAnimationDelay(previousAnimationDelay);
-    }
-  } catch (error) {
-    let message = messageFrom(error);
-    if (revisionApplied) {
-      message = `The revision was applied, but the cursor could not be restored: ${message}`;
-    }
-    if (replayIdToCancel !== null) {
-      try {
-        await cancelCursorReplay(replayIdToCancel);
-      } catch {
-        message = `${message} Could not stop recalculation in Master.`;
-      }
-    }
-    store.error = message;
-    if (savedSource !== null) {
-      try {
-        await saveWorkspaceFile("indicators", savedSource);
-      } catch {
-        message = `${message} Could not restore indicators.ts.`;
-        store.error = message;
-        indicatorApplyError.value = {
-          timeframe,
-          message,
-        };
-        return;
-      }
-    }
-    indicatorApplyError.value = { timeframe, message };
-  } finally {
-    indicatorApplyBusyTimeframe.value = null;
-  }
-}
-
-async function waitForCursorReplay(
-  initialProgress: CursorReplayProgress,
-): Promise<CursorReplayProgress> {
-  let progress = initialProgress;
-  let lastProgressAt = performance.now();
-  let lastStatus = progress.status;
-  let lastProcessedIndex = progress.processed_index;
-
-  while (progress.status === "queued" || progress.status === "running") {
-    await new Promise<void>((resolve) =>
-      window.setTimeout(resolve, CURSOR_REPLAY_POLL_INTERVAL_MS),
-    );
-    const next = await getCursorReplayProgress(progress.replay_id);
-    if (
-      next.status !== lastStatus ||
-      next.processed_index !== lastProcessedIndex
-    ) {
-      lastProgressAt = performance.now();
-      lastStatus = next.status;
-      lastProcessedIndex = next.processed_index;
-    }
-    progress = next;
-
-    if (performance.now() - lastProgressAt >= CURSOR_REPLAY_STALL_TIMEOUT_MS) {
-      const cancelled = await cancelCursorReplay(progress.replay_id);
-      if (cancelled.status === "completed") return cancelled;
-      throw new Error(
-        `Cursor replay was cancelled after ${CURSOR_REPLAY_STALL_TIMEOUT_MS / 60_000} minutes without progress.`,
-      );
-    }
-  }
-
-  return progress;
-}
-
-async function syncChartIndicatorDraft() {
-  try {
-    const draft = await getWorkspaceDraft();
-    applyChartIndicatorSelections(readSelectionsSafely(draft.indicators));
-  } catch (error) {
-    store.error = messageFrom(error);
-  }
-}
-
-async function handleEditorSaved() {
-  await syncChartIndicatorDraft();
-}
-
 async function handleEditorApplied() {
   await store.initialize();
-  await syncChartIndicatorDraft();
 }
 
 function requestTimeframeRemoval(timeframe: string) {
   if (
-    indicatorApplyBusyTimeframe.value !== null ||
     aggregatorApplyBusy.value ||
     timeframeRemovalBusy.value ||
     aggregatorSettingsLoading.value ||
@@ -505,7 +247,6 @@ async function applyNewAggregatorTimeframes(
   previousTimeframes: readonly number[],
 ) {
   if (
-    indicatorApplyBusyTimeframe.value !== null ||
     aggregatorApplyBusy.value ||
     timeframeRemovalBusy.value ||
     aggregatorSettingsLoading.value ||
@@ -575,7 +316,6 @@ async function confirmTimeframeRemoval() {
     (minutes) => minutes !== minutesToRemove,
   );
   if (
-    indicatorApplyBusyTimeframe.value !== null ||
     aggregatorApplyBusy.value ||
     aggregatorSettingsLoading.value ||
     store.loading ||
@@ -591,40 +331,19 @@ async function confirmTimeframeRemoval() {
   timeframeRemovalBusy.value = true;
   timeframeRemovalError.value = null;
   let savedNextTimeframes = false;
-  let savedNextIndicators = false;
-  let previousIndicatorSource: string | null = null;
   let workspaceApplied = false;
   try {
     if (isPlaying.value && !(await updatePlayback(false))) {
       throw new Error("Could not pause playback.");
     }
-    const draft = await getWorkspaceDraft();
-    const currentSelections = readSelectionsSafely(draft.indicators);
-    const nextSelections = currentSelections.filter(
-      (selection) => selection.timeframe !== timeframe,
-    );
-    const nextIndicatorSource =
-      nextSelections.length === currentSelections.length
-        ? draft.indicators
-        : updateChartIndicatorSelections(draft.indicators, nextSelections);
-
     await saveWorkspaceAggregator({
       timeframes: [...new Set(nextTimeframes)].sort(
         (left, right) => left - right,
       ),
     });
     savedNextTimeframes = true;
-    if (nextIndicatorSource !== draft.indicators) {
-      previousIndicatorSource = draft.indicators;
-      await saveWorkspaceFile("indicators", nextIndicatorSource);
-      savedNextIndicators = true;
-    }
     await applyWorkspace();
     workspaceApplied = true;
-    if (savedNextIndicators) {
-      applyChartIndicatorSelections(nextSelections);
-      indicatorSourceUpdate.value = nextIndicatorSource;
-    }
     lastObservedAggregatorTimeframes = [...nextTimeframes];
     aggregatorTimeframes.value = nextTimeframes;
     await store.initialize();
@@ -633,15 +352,6 @@ async function confirmTimeframeRemoval() {
   } catch (error) {
     let failure = error;
     if (!workspaceApplied) {
-      if (savedNextIndicators && previousIndicatorSource !== null) {
-        try {
-          await saveWorkspaceFile("indicators", previousIndicatorSource);
-        } catch {
-          failure = new Error(
-            `${messageFrom(failure)} Could not restore indicators.ts.`,
-          );
-        }
-      }
       if (savedNextTimeframes) {
         try {
           await saveWorkspaceAggregator({ timeframes: previousTimeframes });
@@ -667,7 +377,6 @@ function formatTimeframe(minutes: number): string {
 
 function addCustomTimeframe() {
   if (
-    indicatorApplyBusyTimeframe.value !== null ||
     !canAddCustomTimeframe.value ||
     customTimeframeMinutes.value === null
   ) {
@@ -681,7 +390,6 @@ function addCustomTimeframe() {
 
 async function togglePlayback() {
   if (
-    indicatorApplyBusyTimeframe.value !== null ||
     isResetting.value ||
     playbackRequestPending.value
   ) {
@@ -746,14 +454,14 @@ async function updatePlayback(playing: boolean): Promise<boolean> {
 }
 
 async function stepPrev() {
-  if (indicatorApplyBusyTimeframe.value !== null || isResetting.value) return;
+  if (isResetting.value) return;
   if (isPlaying.value && !(await updatePlayback(false))) return;
   await flushBatchSizeUpdate();
   await store.prev(batchSize.value);
 }
 
 async function stepNext() {
-  if (indicatorApplyBusyTimeframe.value !== null || isResetting.value) return;
+  if (isResetting.value) return;
   if (isPlaying.value && !(await updatePlayback(false))) return;
   await flushBatchSizeUpdate();
   await store.next(batchSize.value);
@@ -1177,9 +885,6 @@ onMounted(() => {
     .then((draft) => {
       lastObservedAggregatorTimeframes = [...draft.aggregator.timeframes];
       aggregatorTimeframes.value = [...draft.aggregator.timeframes];
-      applyChartIndicatorSelections(
-        readSelectionsSafely(draft.indicators),
-      );
     })
     .catch((error: unknown) => {
       store.error = messageFrom(error);
@@ -1540,7 +1245,6 @@ watch(timeframeRemovalOpen, (open) => {
               :disabled="
                 aggregatorSettingsLoading ||
                 aggregatorApplyBusy ||
-                indicatorApplyBusyTimeframe !== null ||
                 store.loading ||
                 isResetting
               "
@@ -1565,7 +1269,6 @@ watch(timeframeRemovalOpen, (open) => {
                   :disabled="
                     aggregatorSettingsLoading ||
                     aggregatorApplyBusy ||
-                    indicatorApplyBusyTimeframe !== null ||
                     store.loading
                   "
                   placeholder="Choose one or more"
@@ -1582,7 +1285,6 @@ watch(timeframeRemovalOpen, (open) => {
                     :disabled="
                       aggregatorSettingsLoading ||
                       aggregatorApplyBusy ||
-                      indicatorApplyBusyTimeframe !== null ||
                       store.loading
                     "
                     placeholder="Minutes"
@@ -1595,7 +1297,6 @@ watch(timeframeRemovalOpen, (open) => {
                     :disabled="
                       aggregatorSettingsLoading ||
                       aggregatorApplyBusy ||
-                      indicatorApplyBusyTimeframe !== null ||
                       store.loading ||
                       !canAddCustomTimeframe
                     "
@@ -1658,8 +1359,7 @@ watch(timeframeRemovalOpen, (open) => {
             :aria-expanded="editorOpen"
             :disabled="
               isResetting ||
-              aggregatorApplyBusy ||
-              indicatorApplyBusyTimeframe !== null
+              aggregatorApplyBusy
             "
             @click="openEditor"
             aria-label="Editor"
@@ -1702,31 +1402,9 @@ watch(timeframeRemovalOpen, (open) => {
                 isResetting ||
                 isFinishing ||
                 playbackRequestPending ||
-                timeframeRemovalBusy ||
-                indicatorApplyBusyTimeframe !== null
-              "
-              :selected-indicators="selectedIndicatorsFor(timeframe)"
-              :indicator-disabled="
-                aggregatorSettingsLoading ||
-                timeframeRemovalBusy ||
-                store.loading ||
-                isResetting ||
-                isFinishing ||
-                playbackRequestPending ||
-                aggregatorApplyBusy ||
-                indicatorApplyBusyTimeframe !== null ||
-                editorOpen ||
-                editorDirty ||
-                (store.isAnimating && !store.animationPaused)
-              "
-              :indicator-busy="indicatorApplyBusyTimeframe === timeframe"
-              :indicator-error="
-                indicatorApplyError?.timeframe === timeframe
-                  ? indicatorApplyError.message
-                  : null
+                timeframeRemovalBusy
               "
               @remove="requestTimeframeRemoval"
-              @toggle-indicator="updateChartIndicator"
             />
           </div>
         </section>
@@ -1794,7 +1472,6 @@ watch(timeframeRemovalOpen, (open) => {
                 size="sm"
                 :disabled="
                   isResetting ||
-                  indicatorApplyBusyTimeframe !== null ||
                   store.loading ||
                   isFinishing ||
                   (store.isAnimating && !store.animationPaused) ||
@@ -1816,7 +1493,6 @@ watch(timeframeRemovalOpen, (open) => {
                 square
                 :disabled="
                   isResetting ||
-                  indicatorApplyBusyTimeframe !== null ||
                   playbackRequestPending ||
                   isFinishing ||
                   (!isPlaying &&
@@ -1840,7 +1516,6 @@ watch(timeframeRemovalOpen, (open) => {
                 size="sm"
                 :disabled="
                   isResetting ||
-                  indicatorApplyBusyTimeframe !== null ||
                   store.loading ||
                   isFinishing ||
                   (store.isAnimating && !store.animationPaused) ||
@@ -1864,8 +1539,7 @@ watch(timeframeRemovalOpen, (open) => {
                 :step="1"
                 :disabled="
                   isResetting ||
-                  isFinishing ||
-                  indicatorApplyBusyTimeframe !== null
+                  isFinishing
                 "
                 size="xs"
                 color="neutral"
@@ -1886,8 +1560,7 @@ watch(timeframeRemovalOpen, (open) => {
                 :step="MAX_ADVANCE_BATCH_SIZE / 10"
                 :disabled="
                   isResetting ||
-                  isFinishing ||
-                  indicatorApplyBusyTimeframe !== null
+                  isFinishing
                 "
                 size="xs"
                 color="neutral"
@@ -1909,7 +1582,6 @@ watch(timeframeRemovalOpen, (open) => {
             title="Restart the backtest from the first candle"
             :disabled="
               isResetting ||
-              indicatorApplyBusyTimeframe !== null ||
               isFinishing ||
               playbackRequestPending ||
               store.loading ||
@@ -1929,7 +1601,6 @@ watch(timeframeRemovalOpen, (open) => {
             icon="i-lucide-zap"
             :disabled="
               isResetting ||
-              indicatorApplyBusyTimeframe !== null ||
               isFinishing ||
               store.finishCompleted ||
               !store.canGoNext
@@ -2107,9 +1778,7 @@ watch(timeframeRemovalOpen, (open) => {
         v-model:open="editorOpen"
         v-model:aggregator-timeframes="aggregatorTimeframes"
         :backtest-busy="store.loading"
-        :indicator-source-update="indicatorSourceUpdate"
         @dirty-change="editorDirty = $event"
-        @saved="handleEditorSaved"
         @applied="handleEditorApplied"
       />
     </main>

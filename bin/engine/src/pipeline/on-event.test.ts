@@ -7,7 +7,6 @@ import type { CompletedBar } from "../aggregator/candle-aggregator.js";
 import type { CursorEvent } from "../events/cursor-event.js";
 import { Executor } from "../executor/executor.js";
 import { Indicators, type IndicatorUpdater } from "../indicators/indicators.js";
-import { createEmaCalculator } from "../indicators/series/emaCalculator.js";
 import type { OhlcvBar } from "../indicators/series/types.js";
 import { parseEngineState, type EngineState } from "../state/engine-state.js";
 import type { UserRuntime } from "../workspace/runtime.js";
@@ -587,9 +586,11 @@ test("drops the removed metric from the previous indicator snapshot format", () 
 
 test("drops unregistered indicator values from version 2 snapshots", () => {
   const indicators = new Indicators([
-    createEmaCalculator({
-      id: "ema-55",
-    }),
+    {
+      name: "registered",
+      timeframe: "1m",
+      update: (bar) => ({ value: bar.close, state: bar.close }),
+    },
   ]);
   indicators.applyOldState({
     version: 2,
@@ -602,9 +603,9 @@ test("drops unregistered indicator values from version 2 snapshots", () => {
           completedAtIndex: 4,
         },
       },
-      "ema-55": {
+      registered: {
         "1m": {
-          name: "ema-55",
+          name: "registered",
           timeframe: "1m",
           value: 101,
           completedAtIndex: 4,
@@ -616,7 +617,7 @@ test("drops unregistered indicator values from version 2 snapshots", () => {
 
   assert.deepEqual(
     Object.keys(indicators.getOldState().latestByIndicatorAndTimeframe),
-    ["ema-55"],
+    ["registered"],
   );
 });
 
@@ -663,28 +664,7 @@ test("Indicators.update runs only the updaters owned by a completed bar timefram
   );
 });
 
-test("EMA calculator applies its configured period", () => {
-  const bars: OhlcvBar[] = [
-    { time: 0, open: 100, high: 102, low: 99, close: 101, volume: 10 },
-    { time: 60, open: 101, high: 104, low: 100, close: 103, volume: 12 },
-    { time: 120, open: 103, high: 105, low: 102, close: 104, volume: 11 },
-  ];
-  const calculator = createEmaCalculator({
-    id: "ema-55",
-    params: { period: 3 },
-  }, "1h");
-
-  let state: unknown = null;
-  const engineValues = bars.map((bar) => {
-    const result = calculator.update(bar, state);
-    state = result.state;
-    return result.value;
-  });
-
-  assert.deepEqual(engineValues, [101, 102, 103]);
-});
-
-test("persisted EMA state resumes identically after an engine restore", () => {
+test("persisted user indicator state resumes identically after an engine restore", () => {
   const completedBars: CompletedBar[] = [101, 103, 104].map(
     (close, completedAtIndex) => ({
       timeframe: "1h",
@@ -700,17 +680,22 @@ test("persisted EMA state resumes identically after an engine restore", () => {
       },
     }),
   );
-  const uninterrupted = new Indicators([createEmaCalculator({
-    id: "ema-55",
-  }, "1h")]);
+  const createCalculator = (): IndicatorUpdater => ({
+    name: "running-total",
+    timeframe: "1h",
+    update(bar, previousState) {
+      const previous =
+        typeof previousState === "number" ? previousState : 0;
+      const value = previous + bar.close;
+      return { value, state: value };
+    },
+  });
+  const uninterrupted = new Indicators([createCalculator()]);
   uninterrupted.update(completedBars);
 
-  const timeframeEma = createEmaCalculator({
-    id: "ema-55",
-  }, "1h");
-  const firstPass = new Indicators([timeframeEma]);
+  const firstPass = new Indicators([createCalculator()]);
   firstPass.update(completedBars.slice(0, 1));
-  const restored = new Indicators([timeframeEma]);
+  const restored = new Indicators([createCalculator()]);
   restored.applyOldState(firstPass.getOldState());
   restored.update(completedBars.slice(1));
 

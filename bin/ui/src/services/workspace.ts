@@ -1,7 +1,7 @@
-import type {
-  BacktestIndicatorVisual,
-  BacktestIndicatorVisualEntry,
-} from "@backtest-indicators";
+import {
+  parseIndicatorVisual,
+  type IndicatorVisualEntry,
+} from "@open-charts/visual";
 import type { MasterView } from "@/services/master";
 
 export type WorkspaceFileId = "indicators" | "strategy";
@@ -30,7 +30,7 @@ export interface WorkspaceApplyResult {
 
 export async function loadIndicatorVisuals(
   revisionId: string,
-): Promise<BacktestIndicatorVisualEntry[]> {
+): Promise<IndicatorVisualEntry[]> {
   if (revisionId === "builtin") return [];
   if (!/^[a-f0-9]{64}$/.test(revisionId)) {
     throw new Error("Invalid visual revision ID");
@@ -180,7 +180,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function parseIndicatorVisualEntry(
   value: unknown,
-): BacktestIndicatorVisualEntry {
+): IndicatorVisualEntry {
   if (
     !isRecord(value) ||
     typeof value.name !== "string" ||
@@ -190,43 +190,10 @@ function parseIndicatorVisualEntry(
     throw new Error("Invalid indicator visual entry");
   }
 
-  const visual = value.visual;
-  if (
-    (visual.kind !== undefined &&
-      visual.kind !== "line" &&
-      visual.kind !== "step" &&
-      visual.kind !== "dots") ||
-    (visual.color !== undefined && typeof visual.color !== "string") ||
-    (visual.priceTagColor !== undefined &&
-      typeof visual.priceTagColor !== "string") ||
-    (visual.lineWidth !== undefined &&
-      (typeof visual.lineWidth !== "number" ||
-        !Number.isFinite(visual.lineWidth) ||
-        visual.lineWidth < 0.5 ||
-        visual.lineWidth > 8)) ||
-    (visual.layer !== undefined &&
-      visual.layer !== "background" &&
-      visual.layer !== "foreground")
-  ) {
-    throw new Error("Invalid indicator visual options");
-  }
-  for (const key of ["color", "priceTagColor"] as const) {
-    const color = visual[key];
-    if (
-      color !== undefined &&
-      (typeof color !== "string" ||
-        !/^(#[0-9a-f]{3,4}|#[0-9a-f]{6}|#[0-9a-f]{8}|[a-z]{1,24})$/i.test(
-          color,
-        ))
-    ) {
-      throw new Error("Invalid indicator visual color");
-    }
-  }
-
   return {
     name: value.name,
     timeframe: value.timeframe,
-    visual: visual as BacktestIndicatorVisual,
+    visual: parseIndicatorVisual(value.visual),
   };
 }
 
