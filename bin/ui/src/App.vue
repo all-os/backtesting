@@ -1779,19 +1779,11 @@ watch(timeframeRemovalOpen, (open) => {
             <strong>{{ lastPriceLabel }}</strong>
           </div>
 
-          <UButton
-            type="button"
-            size="xs"
-            color="neutral"
-            variant="outline"
-            icon="i-lucide-info"
-            aria-haspopup="dialog"
-            :aria-expanded="infoOpen"
-            aria-label="Info"
-            @click="infoOpen = true"
-          >
-            <span class="header-action-label">Info</span>
-          </UButton>
+          <USeparator
+            orientation="vertical"
+            decorative
+            class="header-info-separator h-7"
+          />
 
           <UPopover
             :content="{ align: 'end' }"
@@ -1893,50 +1885,6 @@ watch(timeframeRemovalOpen, (open) => {
 
         <div class="app-toolbar">
           <div class="header-status-slot">
-            <div
-              v-if="store.view && store.barCount > 0"
-              class="header-cursor-progress"
-              role="progressbar"
-              aria-valuemin="0"
-              aria-valuemax="100"
-              :aria-valuenow="cursorProgressPercentage"
-              :aria-valuetext="`${cursorProgressPercentage}% of dataset`"
-              :aria-label="`Cursor progress: ${cursorProgressPercentage}% of dataset`"
-              :title="`${cursorProgressPercentage}% · ${barsProgressLabel} bars`"
-            >
-              <svg
-                viewBox="0 0 30 30"
-                aria-hidden="true"
-                focusable="false"
-              >
-                <circle
-                  class="header-cursor-progress-track"
-                  cx="15"
-                  cy="15"
-                  r="12.5"
-                  fill="none"
-                  stroke-width="2.5"
-                />
-                <circle
-                  class="header-cursor-progress-value"
-                  cx="15"
-                  cy="15"
-                  r="12.5"
-                  fill="none"
-                  stroke-width="2.5"
-                  stroke-dasharray="78.54"
-                  :stroke-dashoffset="cursorProgressStrokeOffset"
-                  transform="rotate(-90 15 15)"
-                />
-              </svg>
-              <span>{{ cursorProgressPercentage }}%</span>
-            </div>
-            <div class="header-stat header-stat-bars">
-              <span>Bars</span>
-              <strong title="Bars traversed / total dataset bars">
-                {{ barsProgressLabel }}
-              </strong>
-            </div>
             <UBadge
               v-if="
                 isPlaying ||
@@ -1963,13 +1911,63 @@ watch(timeframeRemovalOpen, (open) => {
                   ? "Error"
                   : workspaceReplayBusy
                     ? "Recalculating"
-                  : isPlaying
-                    ? "playing"
-                    : animationIsPaused
-                      ? "Paused"
-                      : "Processing"
+                    : isPlaying
+                      ? "playing"
+                      : animationIsPaused
+                        ? "Paused"
+                        : "Processing"
               }}
             </UBadge>
+            <div
+              class="header-progress-group"
+              role="group"
+              aria-label="Cursor and dataset progress"
+            >
+              <div
+                v-if="store.view && store.barCount > 0"
+                class="header-cursor-progress"
+                role="progressbar"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                :aria-valuenow="cursorProgressPercentage"
+                :aria-valuetext="`${cursorProgressPercentage}% of dataset`"
+                :aria-label="`Cursor progress: ${cursorProgressPercentage}% of dataset`"
+                :title="`${cursorProgressPercentage}% · ${barsProgressLabel} bars`"
+              >
+                <svg
+                  viewBox="0 0 30 30"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <circle
+                    class="header-cursor-progress-track"
+                    cx="15"
+                    cy="15"
+                    r="12.5"
+                    fill="none"
+                    stroke-width="2.5"
+                  />
+                  <circle
+                    class="header-cursor-progress-value"
+                    cx="15"
+                    cy="15"
+                    r="12.5"
+                    fill="none"
+                    stroke-width="2.5"
+                    stroke-dasharray="78.54"
+                    :stroke-dashoffset="cursorProgressStrokeOffset"
+                    transform="rotate(-90 15 15)"
+                  />
+                </svg>
+                <span>{{ cursorProgressPercentage }}%</span>
+              </div>
+              <div class="header-stat header-stat-bars">
+                <span>Bars</span>
+                <strong title="Bars traversed / total dataset bars">
+                  {{ barsProgressLabel }}
+                </strong>
+              </div>
+            </div>
           </div>
           <UButton
             type="button"
@@ -2006,6 +2004,19 @@ watch(timeframeRemovalOpen, (open) => {
               aria-hidden="true"
             />
             <span class="header-action-label">Settings</span>
+          </UButton>
+          <UButton
+            type="button"
+            size="xs"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-info"
+            aria-haspopup="dialog"
+            :aria-expanded="infoOpen"
+            aria-label="Info"
+            @click="infoOpen = true"
+          >
+            <span class="header-action-label">Info</span>
           </UButton>
         </div>
         </header>
@@ -2990,7 +3001,16 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .header-stat-bars {
-  flex: 0 0 116px;
+  flex: 0 0 auto;
+  min-width: max-content;
+}
+
+.header-stat-bars span {
+  font-size: 0.52rem;
+}
+
+.header-stat-bars strong {
+  font-size: 0.72rem;
 }
 
 .last-price strong {
@@ -3015,6 +3035,17 @@ watch(timeframeRemovalOpen, (open) => {
 .header-status-badge {
   width: 76px;
   justify-content: center;
+}
+
+.header-progress-group {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 11px 3px 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-surface) 72%, transparent);
 }
 
 .header-cursor-progress {
@@ -3432,6 +3463,10 @@ watch(timeframeRemovalOpen, (open) => {
     display: none;
   }
 
+  .header-progress-group {
+    padding: 3px;
+  }
+
   .header-action-label {
     display: none;
   }
@@ -3554,7 +3589,8 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 @media (max-width: 380px) {
-  .last-price {
+  .last-price,
+  .header-info-separator {
     display: none;
   }
 }
