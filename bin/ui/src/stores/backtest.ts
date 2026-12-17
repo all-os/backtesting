@@ -487,8 +487,12 @@ export const useBacktestStore = defineStore("backtest", {
         this.chartBars = markRaw(chartBars);
         this.indicatorPoints = markRaw(indicatorPoints);
         if (indicatorPointsChanged) this.indicatorPointsVersion++;
-        this.indicatorPointKeys = markRaw(indicatorPointKeys);
-        this.strategySignals = markRaw(strategySignals);
+        if (indicatorPointKeys !== this.indicatorPointKeys) {
+          this.indicatorPointKeys = markRaw(indicatorPointKeys);
+        }
+        if (strategySignals !== this.strategySignals) {
+          this.strategySignals = markRaw(strategySignals);
+        }
         this.view = snapshot.status;
         this.engineState = snapshot.engine_state;
         this.setAnimationPaused(false);
@@ -625,12 +629,20 @@ export const useBacktestStore = defineStore("backtest", {
         );
         this.indicatorPoints = markRaw(mergedPoints.points);
         if (mergedPoints.changed) this.indicatorPointsVersion++;
-        this.indicatorPointKeys = markRaw(
-          mergeIndicatorPointKeys(this.indicatorPointKeys, indicatorValues),
+        const nextIndicatorPointKeys = mergeIndicatorPointKeys(
+          this.indicatorPointKeys,
+          indicatorValues,
         );
-        this.strategySignals = markRaw(
-          mergeStrategySignals(this.strategySignals, strategySignals),
+        if (nextIndicatorPointKeys !== this.indicatorPointKeys) {
+          this.indicatorPointKeys = markRaw(nextIndicatorPointKeys);
+        }
+        const nextStrategySignals = mergeStrategySignals(
+          this.strategySignals,
+          strategySignals,
         );
+        if (nextStrategySignals !== this.strategySignals) {
+          this.strategySignals = markRaw(nextStrategySignals);
+        }
         const animationAlreadyTargetsThisCursor =
           this.isAnimating && this.view?.index === update.status.index;
         const hasPendingNavigation = this.pendingNavigation !== null;

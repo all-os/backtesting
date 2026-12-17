@@ -282,7 +282,7 @@ function syncIndicatorPaneCharts(): void {
   }
   for (const pane of indicatorPanes.value) createIndicatorPaneChart(pane);
 
-  if (chart.value) addIndicatorSeries(store.indicatorPoints);
+  if (chart.value) syncIndicatorSeries();
 }
 
 function setIndicatorPaneHost(
@@ -394,7 +394,7 @@ function isAppendOnlyExtension(
   );
 }
 
-function refreshIndicatorValues(): readonly IndicatorValuePoint[] {
+function refreshIndicatorValues(): void {
   const source = store.chartBars[props.timeframe] ?? [];
   const barsChanged = indicatorBarSource !== source;
   let barsWereReset = false;
@@ -443,35 +443,63 @@ function refreshIndicatorValues(): readonly IndicatorValuePoint[] {
 
   indexedIndicatorPoints = points;
   indexedIndicatorPointCount = points.length;
-  return firstNewPoint === 0 ? points : points.slice(firstNewPoint);
 }
 
-function addIndicatorSeries(points: readonly IndicatorValuePoint[]): void {
-  if (!chart.value) return;
+function indicatorDescriptorsForTimeframe(): Map<
+  string,
+  { name: string; timeframe: string; visual: IndicatorVisual | undefined }
+> {
   const descriptors = new Map<
     string,
     { name: string; timeframe: string; visual: IndicatorVisual | undefined }
   >();
-  for (const point of points) {
-    if (point.timeframe !== props.timeframe) continue;
-    const key = seriesKey(point.name, point.timeframe);
-    const visual = store.indicatorVisuals.find(
-      (entry) =>
-        entry.name === point.name &&
-        entry.timeframe === point.timeframe,
-    )?.visual;
-    descriptors.set(key, {
-      name: point.name,
-      timeframe: point.timeframe,
-      visual,
+  // Source of truth is visuals config (small) rather than the full point history.
+  for (const entry of store.indicatorVisuals) {
+    if (entry.timeframe !== props.timeframe) continue;
+    descriptors.set(seriesKey(entry.name, entry.timeframe), {
+      name: entry.name,
+      timeframe: entry.timeframe,
+      visual: entry.visual,
     });
+  }
+  // Fallback for points that have no visual config yet.
+  for (const key of store.indicatorPointKeys) {
+    if (descriptors.has(key)) continue;
+    const separator = key.indexOf("\0");
+    if (separator < 0) continue;
+    const name = key.slice(0, separator);
+    const timeframe = key.slice(separator + 1);
+    if (timeframe !== props.timeframe) continue;
+    descriptors.set(key, { name, timeframe, visual: undefined });
+  }
+  return descriptors;
+}
+
+function syncIndicatorSeries(): void {
+  if (!chart.value) return;
+  const descriptors = indicatorDescriptorsForTimeframe();
+  const desired = new Set(descriptors.keys());
+
+  for (const [key, seriesPaneId] of [...seriesPaneByKey]) {
+    if (desired.has(key)) continue;
+    const targetChart =
+      seriesPaneId.toLowerCase() === "price"
+        ? chart.value
+        : indicatorPaneCharts.get(seriesPaneId);
+    const series = registeredSeries.get(key);
+    if (targetChart && series) {
+      const api = targetChart.api as unknown as {
+        removeSeries?: (id: string) => unknown;
+      };
+      api.removeSeries?.(key);
+    }
+    registeredSeries.delete(key);
+    seriesPaneByKey.delete(key);
+    indicatorValuesBySeries.delete(key);
   }
 
   for (const [key, descriptor] of descriptors) {
-    seriesPaneByKey.set(
-      key,
-      descriptor.visual?.paneId ?? "price",
-    );
+    seriesPaneByKey.set(key, descriptor.visual?.paneId ?? "price");
   }
 
   withChartSynchronizationPaused(() => {
@@ -722,7 +750,7 @@ onMounted(() => {
   connectChart(instance);
   observeChart(instance, chartEl.value);
   syncIndicatorPaneCharts();
-  addIndicatorSeries(refreshIndicatorValues());
+  refreshIndicatorValues();
   scheduleChartDataUpdate();
 });
 
@@ -735,16 +763,32 @@ watch(
 );
 
 watch(
-  [
-    () => store.chartBars,
-    () => store.indicatorPointsVersion,
-    () => store.indicatorVisuals,
-  ],
+  [() => store.chartBars, () => store.indicatorPointsVersion],
   () => {
     if (!chartEnabled.value) return;
-    syncIndicatorPaneCharts();
-    addIndicatorSeries(refreshIndicatorValues());
+    // Incremental hot path: no full scan of indicator history.
+    refreshIndicatorValues();
     scheduleChartDataUpdate();
+  },
+);
+
+watch(
+  () => store.indicatorVisuals,
+  () => {
+    if (!chartEnabled.value) return;
+    // Structure/config changed: (re)sync series, then refresh values.
+    syncIndicatorPaneCharts();
+    refreshIndicatorValues();
+    scheduleChartDataUpdate();
+  },
+);
+
+watch(
+  () => store.indicatorPointKeys,
+  () => {
+    if (!chartEnabled.value) return;
+    // New indicator key appeared: sync series without scanning point history.
+    syncIndicatorSeries();
   },
 );
 
@@ -771,7 +815,7 @@ watch(chartEnabled, (enabled) => {
   void nextTick(() => {
     if (!chartEnabled.value) return;
     syncIndicatorPaneCharts();
-    addIndicatorSeries(refreshIndicatorValues());
+    refreshIndicatorValues();
     scheduleChartDataUpdate();
     for (const instance of chartsInGroup()) {
       instance.core.resize();
