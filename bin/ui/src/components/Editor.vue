@@ -35,13 +35,14 @@ const props = defineProps<{
   open: boolean;
   backtestBusy?: boolean;
   deferApply?: boolean;
+  beforeApply?: () => Promise<void>;
   aggregatorTimeframes: number[];
 }>();
 const emit = defineEmits<{
   "update:open": [open: boolean];
   "update:aggregatorTimeframes": [timeframes: number[]];
   "dirty-change": [dirty: boolean];
-  applied: [];
+  applied: [backtestId: string];
   prepared: [];
 }>();
 
@@ -214,12 +215,15 @@ async function applyDraft() {
   diagnostics.value = [];
   try {
     await persistDraft();
+    await props.beforeApply?.();
     const result = await applyWorkspace();
+    const backtestId = result.backtest.backtest_id;
+    if (!backtestId) throw new Error("Master did not return the applied backtest.");
     savedSources.indicators = sources.indicators;
     savedSources.strategy = sources.strategy;
     statusKind.value = "success";
     statusMessage.value = `Changes applied. Revision ${result.revision_id.slice(0, 12)}…; the backtest was restarted.`;
-    emit("applied");
+    emit("applied", backtestId);
   } catch (error) {
     showError(error);
   } finally {

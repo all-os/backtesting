@@ -31,7 +31,10 @@ import {
   MAX_ADVANCE_BATCH_SIZE,
   MIN_ADVANCE_BATCH_SIZE,
   createBacktest,
+  cancelCursorReplay,
+  getCursorReplayProgress,
   startFinish,
+  startCursorReplay,
   cancelFinish as cancelMasterFinish,
   setPlaybackBatchSize,
   setPlaybackEnabled,
@@ -41,12 +44,15 @@ import {
   type FinishProgress,
   type MasterUpdate,
   type PlaybackSettings,
+  type CursorReplayProgress,
 } from "@/services/master";
 
 const Editor = defineAsyncComponent(() => import("@/components/Editor.vue"));
 const store = useBacktestStore();
 const DEFAULT_REPLAY_SPEED = 1;
 const DEFAULT_BATCH_SIZE = MIN_ADVANCE_BATCH_SIZE;
+const CURSOR_REPLAY_POLL_INTERVAL_MS = 300;
+const CURSOR_REPLAY_STALL_TIMEOUT_MS = 5 * 60_000;
 const editorOpen = ref(false);
 const editorMounted = ref(false);
 const settingsOpen = ref(false);
@@ -55,6 +61,7 @@ const timeframeToRemove = ref<string | null>(null);
 const timeframeRemovalBusy = ref(false);
 const timeframeRemovalError = ref<string | null>(null);
 const aggregatorApplyBusy = ref(false);
+const workspaceReplayBusy = ref(false);
 const tradesOpen = ref(false);
 const reportLoading = ref(false);
 const reportError = ref<string | null>(null);
@@ -72,6 +79,7 @@ const aggregatorApplyError = ref<string | null>(null);
 const editorDirty = ref(false);
 const customTimeframeMinutes = ref<number | null>(null);
 let lastObservedAggregatorTimeframes = [...aggregatorTimeframes.value];
+let editorApplyCursor: number | null = null;
 const replaySpeed = ref(DEFAULT_REPLAY_SPEED);
 const batchSize = ref(DEFAULT_BATCH_SIZE);
 const teleportDate = shallowRef<CalendarDate | null>(null);
@@ -135,6 +143,7 @@ let finishRequestId: string | null = null;
 let cancelBeforeFinishId = false;
 
 function openEditor() {
+  if (workspaceReplayBusy.value) return;
   editorMounted.value = true;
   editorOpen.value = true;
 }
@@ -209,12 +218,106 @@ async function startConfiguredBacktest() {
   }
 }
 
-async function handleEditorApplied() {
-  await store.initialize();
+async function handleEditorApplied(appliedBacktestId: string) {
+  const cursorToRestore = editorApplyCursor ?? store.cursor;
+  editorApplyCursor = null;
+  workspaceReplayBusy.value = true;
+  store.error = null;
+  const previousAnimationDelay = store.animationDelayMs;
+  let replayIdToCancel: string | null = null;
+  store.setAnimationDelay(0);
+  try {
+    await store.initialize();
+    if (store.error) throw new Error(store.error);
+    if (store.view?.backtest_id !== appliedBacktestId) {
+      throw new Error("Could not load the applied backtest revision.");
+    }
+
+    if (cursorToRestore >= 0) {
+      const replay = await startCursorReplay(
+        cursorToRestore,
+        crypto.randomUUID(),
+      );
+      replayIdToCancel = replay.replay_id;
+      const progress = await waitForCursorReplay(replay);
+      replayIdToCancel = null;
+      if (progress.status !== "completed") {
+        throw new Error(progress.error ?? "Could not recalculate the cursor.");
+      }
+      if (progress.processed_index !== cursorToRestore) {
+        throw new Error("Recalculation did not reach the previous candle.");
+      }
+
+      await store.initialize();
+      if (store.error) throw new Error(store.error);
+      if (
+        store.view?.backtest_id !== appliedBacktestId ||
+        store.cursor !== cursorToRestore
+      ) {
+        throw new Error("Could not restore the previous backtest position.");
+      }
+    }
+  } catch (error) {
+    let message = messageFrom(error);
+    if (replayIdToCancel !== null) {
+      try {
+        await cancelCursorReplay(replayIdToCancel);
+      } catch {
+        message = `${message} Could not stop recalculation in Master.`;
+      }
+    }
+    store.error = message;
+  } finally {
+    store.setAnimationDelay(previousAnimationDelay);
+    workspaceReplayBusy.value = false;
+  }
+}
+
+async function beforeEditorApply(): Promise<void> {
+  if (isPlaying.value && !(await updatePlayback(false))) {
+    throw new Error("Could not pause playback.");
+  }
+  editorApplyCursor = store.cursor;
+}
+
+async function waitForCursorReplay(
+  initialProgress: CursorReplayProgress,
+): Promise<CursorReplayProgress> {
+  let progress = initialProgress;
+  let lastProgressAt = performance.now();
+  let lastStatus = progress.status;
+  let lastProcessedIndex = progress.processed_index;
+
+  while (progress.status === "queued" || progress.status === "running") {
+    await new Promise<void>((resolve) =>
+      window.setTimeout(resolve, CURSOR_REPLAY_POLL_INTERVAL_MS),
+    );
+    const next = await getCursorReplayProgress(progress.replay_id);
+    if (
+      next.status !== lastStatus ||
+      next.processed_index !== lastProcessedIndex
+    ) {
+      lastProgressAt = performance.now();
+      lastStatus = next.status;
+      lastProcessedIndex = next.processed_index;
+    }
+    progress = next;
+
+    if (performance.now() - lastProgressAt >= CURSOR_REPLAY_STALL_TIMEOUT_MS) {
+      const cancelled = await cancelCursorReplay(progress.replay_id);
+      if (cancelled.status === "completed") return cancelled;
+      throw new Error(
+        `Cursor replay was cancelled after ${CURSOR_REPLAY_STALL_TIMEOUT_MS / 60_000} minutes without progress.`,
+      );
+    }
+  }
+
+  return progress;
 }
 
 function requestTimeframeRemoval(timeframe: string) {
   if (
+    workspaceReplayBusy.value ||
     aggregatorApplyBusy.value ||
     timeframeRemovalBusy.value ||
     aggregatorSettingsLoading.value ||
@@ -247,6 +350,7 @@ async function applyNewAggregatorTimeframes(
   previousTimeframes: readonly number[],
 ) {
   if (
+    workspaceReplayBusy.value ||
     aggregatorApplyBusy.value ||
     timeframeRemovalBusy.value ||
     aggregatorSettingsLoading.value ||
@@ -316,6 +420,7 @@ async function confirmTimeframeRemoval() {
     (minutes) => minutes !== minutesToRemove,
   );
   if (
+    workspaceReplayBusy.value ||
     aggregatorApplyBusy.value ||
     aggregatorSettingsLoading.value ||
     store.loading ||
@@ -377,6 +482,7 @@ function formatTimeframe(minutes: number): string {
 
 function addCustomTimeframe() {
   if (
+    workspaceReplayBusy.value ||
     !canAddCustomTimeframe.value ||
     customTimeframeMinutes.value === null
   ) {
@@ -390,6 +496,7 @@ function addCustomTimeframe() {
 
 async function togglePlayback() {
   if (
+    workspaceReplayBusy.value ||
     isResetting.value ||
     playbackRequestPending.value
   ) {
@@ -411,7 +518,13 @@ async function togglePlayback() {
 }
 
 async function updatePlayback(playing: boolean): Promise<boolean> {
-  if (isResetting.value || playbackRequestPending.value) return false;
+  if (
+    workspaceReplayBusy.value ||
+    isResetting.value ||
+    playbackRequestPending.value
+  ) {
+    return false;
+  }
   if (store.finishCompleted) {
     if (playing && !store.canGoNext && !store.animationPaused) return false;
     isPlaying.value = playing;
@@ -454,14 +567,14 @@ async function updatePlayback(playing: boolean): Promise<boolean> {
 }
 
 async function stepPrev() {
-  if (isResetting.value) return;
+  if (workspaceReplayBusy.value || isResetting.value) return;
   if (isPlaying.value && !(await updatePlayback(false))) return;
   await flushBatchSizeUpdate();
   await store.prev(batchSize.value);
 }
 
 async function stepNext() {
-  if (isResetting.value) return;
+  if (workspaceReplayBusy.value || isResetting.value) return;
   if (isPlaying.value && !(await updatePlayback(false))) return;
   await flushBatchSizeUpdate();
   await store.next(batchSize.value);
@@ -607,6 +720,7 @@ async function cancelFinish() {
 
 async function finishBacktest() {
   if (
+    workspaceReplayBusy.value ||
     isResetting.value ||
     isFinishing.value ||
     store.finishCompleted ||
@@ -652,6 +766,7 @@ async function resetBacktest() {
   const symbol = store.view?.symbol;
   const revisionId = store.view?.revision_id;
   if (
+    workspaceReplayBusy.value ||
     isResetting.value ||
     isFinishing.value ||
     playbackRequestPending.value ||
@@ -1245,6 +1360,7 @@ watch(timeframeRemovalOpen, (open) => {
               :disabled="
                 aggregatorSettingsLoading ||
                 aggregatorApplyBusy ||
+                workspaceReplayBusy ||
                 store.loading ||
                 isResetting
               "
@@ -1269,6 +1385,7 @@ watch(timeframeRemovalOpen, (open) => {
                   :disabled="
                     aggregatorSettingsLoading ||
                     aggregatorApplyBusy ||
+                    workspaceReplayBusy ||
                     store.loading
                   "
                   placeholder="Choose one or more"
@@ -1285,6 +1402,7 @@ watch(timeframeRemovalOpen, (open) => {
                     :disabled="
                       aggregatorSettingsLoading ||
                       aggregatorApplyBusy ||
+                      workspaceReplayBusy ||
                       store.loading
                     "
                     placeholder="Minutes"
@@ -1297,6 +1415,7 @@ watch(timeframeRemovalOpen, (open) => {
                     :disabled="
                       aggregatorSettingsLoading ||
                       aggregatorApplyBusy ||
+                      workspaceReplayBusy ||
                       store.loading ||
                       !canAddCustomTimeframe
                     "
@@ -1325,7 +1444,13 @@ watch(timeframeRemovalOpen, (open) => {
         <div class="app-toolbar">
           <div class="header-status-slot">
             <UBadge
-              v-if="isPlaying || store.loading || store.error || animationIsPaused"
+              v-if="
+                isPlaying ||
+                store.loading ||
+                workspaceReplayBusy ||
+                store.error ||
+                animationIsPaused
+              "
               class="header-status-badge"
               :color="
                 store.error
@@ -1342,6 +1467,8 @@ watch(timeframeRemovalOpen, (open) => {
               {{
                 store.error
                   ? "Error"
+                  : workspaceReplayBusy
+                    ? "Recalculating"
                   : isPlaying
                     ? "playing"
                     : animationIsPaused
@@ -1359,7 +1486,8 @@ watch(timeframeRemovalOpen, (open) => {
             :aria-expanded="editorOpen"
             :disabled="
               isResetting ||
-              aggregatorApplyBusy
+              aggregatorApplyBusy ||
+              workspaceReplayBusy
             "
             @click="openEditor"
             aria-label="Editor"
@@ -1402,7 +1530,8 @@ watch(timeframeRemovalOpen, (open) => {
                 isResetting ||
                 isFinishing ||
                 playbackRequestPending ||
-                timeframeRemovalBusy
+                timeframeRemovalBusy ||
+                workspaceReplayBusy
               "
               @remove="requestTimeframeRemoval"
             />
@@ -1472,6 +1601,7 @@ watch(timeframeRemovalOpen, (open) => {
                 size="sm"
                 :disabled="
                   isResetting ||
+                  workspaceReplayBusy ||
                   store.loading ||
                   isFinishing ||
                   (store.isAnimating && !store.animationPaused) ||
@@ -1493,6 +1623,7 @@ watch(timeframeRemovalOpen, (open) => {
                 square
                 :disabled="
                   isResetting ||
+                  workspaceReplayBusy ||
                   playbackRequestPending ||
                   isFinishing ||
                   (!isPlaying &&
@@ -1516,6 +1647,7 @@ watch(timeframeRemovalOpen, (open) => {
                 size="sm"
                 :disabled="
                   isResetting ||
+                  workspaceReplayBusy ||
                   store.loading ||
                   isFinishing ||
                   (store.isAnimating && !store.animationPaused) ||
@@ -1539,6 +1671,7 @@ watch(timeframeRemovalOpen, (open) => {
                 :step="1"
                 :disabled="
                   isResetting ||
+                  workspaceReplayBusy ||
                   isFinishing
                 "
                 size="xs"
@@ -1560,6 +1693,7 @@ watch(timeframeRemovalOpen, (open) => {
                 :step="MAX_ADVANCE_BATCH_SIZE / 10"
                 :disabled="
                   isResetting ||
+                  workspaceReplayBusy ||
                   isFinishing
                 "
                 size="xs"
@@ -1582,6 +1716,7 @@ watch(timeframeRemovalOpen, (open) => {
             title="Restart the backtest from the first candle"
             :disabled="
               isResetting ||
+              workspaceReplayBusy ||
               isFinishing ||
               playbackRequestPending ||
               store.loading ||
@@ -1601,6 +1736,7 @@ watch(timeframeRemovalOpen, (open) => {
             icon="i-lucide-zap"
             :disabled="
               isResetting ||
+              workspaceReplayBusy ||
               isFinishing ||
               store.finishCompleted ||
               !store.canGoNext
@@ -1777,7 +1913,8 @@ watch(timeframeRemovalOpen, (open) => {
         v-if="editorMounted"
         v-model:open="editorOpen"
         v-model:aggregator-timeframes="aggregatorTimeframes"
-        :backtest-busy="store.loading"
+        :backtest-busy="store.loading || workspaceReplayBusy"
+        :before-apply="beforeEditorApply"
         @dirty-change="editorDirty = $event"
         @applied="handleEditorApplied"
       />
