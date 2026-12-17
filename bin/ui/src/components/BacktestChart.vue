@@ -122,9 +122,7 @@ let indexedIndicatorPoints: readonly IndicatorValuePoint[] = [];
 let indexedIndicatorPointCount = 0;
 let chartUpdateFrame: number | null = null;
 let synchronizingCharts = false;
-const chartTitle = computed(
-  () => `OHLC · ${props.timeframe}`,
-);
+const chartTitle = computed(() => props.timeframe.toLowerCase());
 
 function chartsInGroup(): ChartEngine[] {
   const instances: ChartEngine[] = [];
@@ -699,7 +697,7 @@ onMounted(() => {
     const definition = {
       ...ohlc,
       id: `ohlc-${props.timeframe}`,
-      label: `OHLC · ${props.timeframe}`,
+      label: "OHLC",
       priceTagColor: COLOR_THEME.ui.fast,
       params: {
         ...((ohlc.params ?? {}) as Record<string, unknown>),
