@@ -2652,8 +2652,32 @@ watch(timeframeRemovalOpen, (open) => {
   gap: 8px;
   width: 100%;
   height: 100%;
-  overflow: auto;
+  overflow-y: scroll;
+  overflow-x: auto;
+  scrollbar-gutter: stable;
   padding: 8px;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-muted) 40%, transparent) transparent;
+}
+
+.chart-grid::-webkit-scrollbar {
+  width: 10px;
+}
+
+.chart-grid::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chart-grid::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--color-muted) 40%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.chart-grid::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--color-muted) 60%, transparent);
 }
 
 @media (max-height: 560px) {
