@@ -164,7 +164,7 @@ async function openReport() {
 const setupSymbolError = computed(() => {
   if (datasetsLoading.value || datasetError.value) return undefined;
   if (availableSymbols.value.length === 0) {
-    return "No hay datasets de 1m disponibles.";
+    return "No 1m datasets available.";
   }
   if (!availableSymbols.value.includes(setupSymbol.value)) {
     return "Select an available dataset.";
@@ -1065,7 +1065,7 @@ watch(timeframeRemovalOpen, (open) => {
         <section class="welcome-screen" aria-labelledby="welcome-title">
           <div class="welcome-content">
             <span class="welcome-eyebrow">BACKTEST LAB</span>
-            <h1 id="welcome-title">Prepara tu backtest</h1>
+            <h1 id="welcome-title">Prepare your backtest</h1>
             <p class="welcome-intro">
               Configure the market, playback, and your logic. The backtest won't
               start until you confirm.
@@ -1099,7 +1099,6 @@ watch(timeframeRemovalOpen, (open) => {
                   </div>
                   <UFormField
                     label="Dataset (symbol)"
-                    description="Only symbols with an available -1m.parquet file are shown."
                     :error="setupSymbolError"
                   >
                     <USelect
@@ -1119,11 +1118,10 @@ watch(timeframeRemovalOpen, (open) => {
                     />
                   </UFormField>
                   <div class="setup-fixed-setting">
-                    <span>Intervalo de origen</span>
+                    <span>Source interval</span>
                     <UBadge color="neutral" variant="soft">1m</UBadge>
                     <span class="setup-fixed-note">
-                      The source dataset uses one-minute candles; it is processed
-                      in full, with no date filter.
+                      The source dataset uses one-minute candles.
                     </span>
                   </div>
                   <p class="setup-hint">
@@ -1147,7 +1145,7 @@ watch(timeframeRemovalOpen, (open) => {
                     </div>
                   </div>
                   <div class="setup-slider">
-                    <label for="setup-replay-speed">Velocidad</label>
+                    <label for="setup-replay-speed">Speed</label>
                     <USlider
                       id="setup-replay-speed"
                       v-model="replaySpeed"
@@ -1179,7 +1177,7 @@ watch(timeframeRemovalOpen, (open) => {
                   <USwitch
                     v-model="limitViewUpdates"
                     color="primary"
-                    label="Limitar actualizaciones de vista"
+                    label="Limit view updates"
                     description="Reduces visual updates during fast playback."
                     :disabled="!playbackReady || setupBusy || editorOpen"
                   />
@@ -1267,7 +1265,7 @@ watch(timeframeRemovalOpen, (open) => {
             <div class="setup-footer">
               <p class="welcome-cursor-note">
                 The cursor will start before the first candle. You can use Next or
-                Play cuando el backtest haya comenzado.
+                Play once the backtest has started.
               </p>
               <UButton
                 type="button"
@@ -1301,7 +1299,7 @@ watch(timeframeRemovalOpen, (open) => {
           :max="store.barCount || 1"
           color="warning"
           size="xs"
-          aria-label="Progreso del backtest"
+          aria-label="Backtest progress"
         />
 
         <header class="app-header">
@@ -1356,7 +1354,7 @@ watch(timeframeRemovalOpen, (open) => {
               variant="outline"
               icon="i-lucide-letter-t"
               :loading="aggregatorApplyBusy"
-              :aria-label="`Timeframes del Agregador: ${aggregatorTimeframesLabel}`"
+              :aria-label="`Aggregator timeframes: ${aggregatorTimeframesLabel}`"
               :disabled="
                 aggregatorSettingsLoading ||
                 aggregatorApplyBusy ||
@@ -1372,8 +1370,8 @@ watch(timeframeRemovalOpen, (open) => {
 
             <template #content>
               <div class="aggregator-settings">
-                <h2>Timeframes del Agregador</h2>
-                <label for="header-aggregator-timeframes">Intervalos</label>
+                <h2>Aggregator timeframes</h2>
+                <label for="header-aggregator-timeframes">Intervals</label>
                 <USelect
                   id="header-aggregator-timeframes"
                   v-model="aggregatorTimeframes"
@@ -1538,7 +1536,7 @@ watch(timeframeRemovalOpen, (open) => {
           </div>
         </section>
 
-        <section class="replay-bar" aria-label="Controles de replay">
+        <section class="replay-bar" aria-label="Replay controls">
         <div class="replay-controls">
           <UButton
             type="button"
@@ -1877,7 +1875,7 @@ watch(timeframeRemovalOpen, (open) => {
           <section class="finish-screen" aria-labelledby="finish-screen-title">
             <div class="finish-progress-card">
               <span class="finish-progress-eyebrow">Backtest</span>
-              <h2 id="finish-screen-title">Terminando backtest</h2>
+              <h2 id="finish-screen-title">Finishing backtest</h2>
               <p>
                 Processing the dataset at full speed. You can cancel and
                 continue from the current cursor.
@@ -1886,7 +1884,7 @@ watch(timeframeRemovalOpen, (open) => {
                 :model-value="finishProgressValue"
                 :max="Math.max(store.barCount, 1)"
                 color="primary"
-                aria-label="Progreso del backtest"
+                aria-label="Backtest progress"
               />
               <output class="finish-progress-value" aria-live="polite">
                 {{ finishProgressLabel }} candles
@@ -1960,6 +1958,23 @@ watch(timeframeRemovalOpen, (open) => {
 
 .app {
   --app-header-height: 44px;
+  --app-background:
+    radial-gradient(
+      ellipse 70% 90% at 50% 0,
+      var(--color-background-glow),
+      transparent 78%
+    ),
+    radial-gradient(
+      ellipse 52% 58% at 100% 100%,
+      color-mix(in srgb, var(--color-background-glow) 62%, transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      ellipse 40% 48% at 0% 60%,
+      color-mix(in srgb, var(--color-background-glow) 42%, transparent),
+      transparent 75%
+    ),
+    var(--color-background);
 
   box-sizing: border-box;
   display: grid;
@@ -1973,7 +1988,7 @@ watch(timeframeRemovalOpen, (open) => {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
-  background: var(--color-background);
+  background: var(--app-background);
 }
 
 .app--welcome {
@@ -1987,7 +2002,7 @@ watch(timeframeRemovalOpen, (open) => {
   min-height: 100dvh;
   place-items: center;
   padding: clamp(24px, 6vw, 72px);
-  background: var(--color-background);
+  background: var(--app-background);
 }
 
 .welcome-content {
@@ -2032,7 +2047,7 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .setup-card {
-  border-color: rgb(255 255 255 / 0.12);
+  border: 1px solid rgb(255 255 255 / 0.12);
   border-radius: 24px;
   background: var(--color-surface);
   color: var(--color-text);
@@ -2487,23 +2502,7 @@ watch(timeframeRemovalOpen, (open) => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background:
-    radial-gradient(
-      ellipse 70% 90% at 50% 0,
-      var(--color-background-glow),
-      transparent 78%
-    ),
-    radial-gradient(
-      ellipse 52% 58% at 100% 100%,
-      color-mix(in srgb, var(--color-background-glow) 62%, transparent),
-      transparent 72%
-    ),
-    radial-gradient(
-      ellipse 40% 48% at 0% 60%,
-      color-mix(in srgb, var(--color-background-glow) 42%, transparent),
-      transparent 75%
-    ),
-    var(--color-background);
+  background: var(--app-background);
 }
 
 .chart-grid {
