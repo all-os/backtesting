@@ -3070,7 +3070,7 @@ watch(timeframeRemovalOpen, (open) => {
   align-items: center;
   justify-content: center;
   color: var(--color-text);
-  font-size: 0.48rem;
+  font-size: 0.58rem;
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   line-height: 1;
@@ -3082,9 +3082,11 @@ watch(timeframeRemovalOpen, (open) => {
 
 .header-cursor-progress svg {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  top: 50%;
+  left: 50%;
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, -50%);
   overflow: visible;
 }
 
