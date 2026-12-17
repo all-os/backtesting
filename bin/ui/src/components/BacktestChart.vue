@@ -728,8 +728,8 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 220px;
   overflow: hidden;
-  border-color: rgb(255 255 255 / 0.12);
-  border-radius: 24px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 12px;
   box-shadow: 0 40px 120px -50px rgb(0 0 0 / 0.9);
 }
 

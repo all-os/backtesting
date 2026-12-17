@@ -71,18 +71,17 @@ button[data-slot="base"].bg-inverted,
 a[data-slot="base"].bg-primary,
 a[data-slot="base"].bg-inverted {
   box-shadow:
-    0 0 22px rgb(255 255 255 / 0.24),
-    0 0 50px rgb(255 255 255 / 0.12);
+    0 0 22px rgb(255 255 255 / 0.38),
+    0 0 70px rgb(255 255 255 / 0.2);
 }
 
 button[data-slot="base"].bg-primary:not(:disabled):hover,
 button[data-slot="base"].bg-inverted:not(:disabled):hover,
 a[data-slot="base"].bg-primary:hover,
 a[data-slot="base"].bg-inverted:hover {
-  transform: translateY(-2px);
   box-shadow:
-    0 0 30px rgb(255 255 255 / 0.38),
-    0 0 70px rgb(255 255 255 / 0.2);
+    0 0 30px rgb(255 255 255 / 0.55),
+    0 0 90px rgb(255 255 255 / 0.3);
 }
 
 button[data-slot="base"].bg-default,
@@ -96,7 +95,6 @@ a[data-slot="base"].bg-default {
 
 button[data-slot="base"].bg-default:not(:disabled):hover,
 a[data-slot="base"].bg-default:hover {
-  transform: translateY(-2px);
   background-color: rgb(255 255 255 / 0.12);
   box-shadow:
     inset 0 0 0 1px rgb(255 255 255 / 0.35),
@@ -114,11 +112,6 @@ a[data-slot="base"]:focus-visible {
   button[data-slot="base"],
   a[data-slot="base"] {
     transition: none;
-  }
-
-  button[data-slot="base"]:hover,
-  a[data-slot="base"]:hover {
-    transform: none;
   }
 }
 
