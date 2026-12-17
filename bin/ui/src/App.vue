@@ -1368,6 +1368,18 @@ const barsProgressLabel = computed(
   () =>
     `${integerFormatter.format(Math.max(store.cursor + 1, 0))} / ${integerFormatter.format(store.barCount)}`,
 );
+const cursorProgressRatio = computed(() =>
+  store.barCount > 0
+    ? Math.min(Math.max((store.cursor + 1) / store.barCount, 0), 1)
+    : 0,
+);
+const cursorProgressPercentage = computed(() =>
+  Math.round(cursorProgressRatio.value * 100),
+);
+const cursorProgressCircumference = 2 * Math.PI * 12.5;
+const cursorProgressStrokeOffset = computed(
+  () => cursorProgressCircumference * (1 - cursorProgressRatio.value),
+);
 const finishProgressValue = computed(() =>
   Math.min(Math.max((finishCursorIndex.value ?? -1) + 1, 0), store.barCount),
 );
@@ -1892,6 +1904,44 @@ watch(timeframeRemovalOpen, (open) => {
 
         <div class="app-toolbar">
           <div class="header-status-slot">
+            <div
+              v-if="store.view && store.barCount > 0"
+              class="header-cursor-progress"
+              role="progressbar"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              :aria-valuenow="cursorProgressPercentage"
+              :aria-valuetext="`${cursorProgressPercentage}% of dataset`"
+              :aria-label="`Cursor progress: ${cursorProgressPercentage}% of dataset`"
+              :title="`${cursorProgressPercentage}% · ${barsProgressLabel} bars`"
+            >
+              <svg
+                viewBox="0 0 30 30"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <circle
+                  class="header-cursor-progress-track"
+                  cx="15"
+                  cy="15"
+                  r="12.5"
+                  fill="none"
+                  stroke-width="2.5"
+                />
+                <circle
+                  class="header-cursor-progress-value"
+                  cx="15"
+                  cy="15"
+                  r="12.5"
+                  fill="none"
+                  stroke-width="2.5"
+                  stroke-dasharray="78.54"
+                  :stroke-dashoffset="cursorProgressStrokeOffset"
+                  transform="rotate(-90 15 15)"
+                />
+              </svg>
+              <span>{{ cursorProgressPercentage }}%</span>
+            </div>
             <UBadge
               v-if="
                 isPlaying ||
@@ -2924,13 +2974,48 @@ watch(timeframeRemovalOpen, (open) => {
 
 .header-status-slot {
   display: flex;
-  flex: 0 0 76px;
+  flex: 0 0 auto;
+  align-items: center;
   justify-content: center;
+  gap: 6px;
 }
 
 .header-status-badge {
   width: 76px;
   justify-content: center;
+}
+
+.header-cursor-progress {
+  position: relative;
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text);
+  font-size: 0.43rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.header-cursor-progress svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.header-cursor-progress-track {
+  stroke: var(--color-border);
+}
+
+.header-cursor-progress-value {
+  stroke: var(--color-slow);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 180ms ease;
 }
 
 .aggregator-settings {
