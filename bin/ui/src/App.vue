@@ -67,6 +67,7 @@ interface ChartSize {
 const editorOpen = ref(false);
 const editorMounted = ref(false);
 const settingsOpen = ref(false);
+const infoOpen = ref(false);
 const timeframeRemovalOpen = ref(false);
 const timeframeToRemove = ref<string | null>(null);
 const timeframeRemovalBusy = ref(false);
@@ -1358,9 +1359,6 @@ const teleportDateLabel = computed(() =>
     ? teleportDateFormatter.format(teleportDate.value.toDate("UTC"))
     : "Teleport",
 );
-const datasetHashLabel = computed(
-  () => store.view?.dataset_sha256?.slice(0, 8) ?? "—",
-);
 const backtestIdLabel = computed(
   () => store.view?.backtest_id?.slice(0, 8) ?? "—",
 );
@@ -1769,7 +1767,7 @@ watch(timeframeRemovalOpen, (open) => {
         <div
           class="market-summary"
           role="group"
-          aria-label="Dataset and backtest information"
+          aria-label="Market and backtest information"
         >
           <div class="header-stat app-heading">
             <span>Asset</span>
@@ -1781,28 +1779,19 @@ watch(timeframeRemovalOpen, (open) => {
             <strong>{{ lastPriceLabel }}</strong>
           </div>
 
-          <div class="header-stat header-stat-dataset">
-            <span>Dataset</span>
-            <strong
-              :title="store.view?.dataset_sha256 ?? 'Hash unavailable'"
-            >
-              {{ datasetHashLabel }}
-            </strong>
-          </div>
-
-          <div class="header-stat header-stat-bars">
-            <span>Bars</span>
-            <strong title="Bars traversed / total dataset bars">
-              {{ barsProgressLabel }}
-            </strong>
-          </div>
-
-          <div class="header-stat header-stat-backtest">
-            <span>Backtest</span>
-            <strong :title="store.view?.backtest_id ?? 'No active backtest'">
-              {{ backtestIdLabel }}
-            </strong>
-          </div>
+          <UButton
+            type="button"
+            size="xs"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-info"
+            aria-haspopup="dialog"
+            :aria-expanded="infoOpen"
+            aria-label="Info"
+            @click="infoOpen = true"
+          >
+            <span class="header-action-label">Info</span>
+          </UButton>
 
           <UPopover
             :content="{ align: 'end' }"
@@ -1941,6 +1930,12 @@ watch(timeframeRemovalOpen, (open) => {
                 />
               </svg>
               <span>{{ cursorProgressPercentage }}%</span>
+            </div>
+            <div class="header-stat header-stat-bars">
+              <span>Bars</span>
+              <strong title="Bars traversed / total dataset bars">
+                {{ barsProgressLabel }}
+              </strong>
             </div>
             <UBadge
               v-if="
@@ -2375,6 +2370,43 @@ watch(timeframeRemovalOpen, (open) => {
             <p v-else class="report-loading">
               There is no confirmed state to show yet.
             </p>
+          </template>
+        </UModal>
+        <UModal
+          v-model:open="infoOpen"
+          title="Backtest information"
+          description="Key details about this backtest and its current progress."
+          :ui="{
+            content: 'w-[calc(100vw-2rem)] max-w-lg border border-border bg-background',
+            header: 'border-b border-border',
+            body: 'space-y-4',
+          }"
+        >
+          <template #body>
+            <dl class="backtest-info-list">
+              <div class="backtest-info-item">
+                <dt>Backtest</dt>
+                <dd :title="store.view?.backtest_id ?? 'No active backtest'">
+                  {{ backtestIdLabel }}
+                </dd>
+              </div>
+              <div class="backtest-info-item">
+                <dt>Asset</dt>
+                <dd>{{ store.symbol ?? "—" }}</dd>
+              </div>
+              <div class="backtest-info-item">
+                <dt>Dataset SHA-256</dt>
+                <dd :title="store.view?.dataset_sha256 ?? 'Hash unavailable'">
+                  {{ store.view?.dataset_sha256 ?? "—" }}
+                </dd>
+              </div>
+              <div class="backtest-info-item">
+                <dt>Cursor progress</dt>
+                <dd>
+                  {{ barsProgressLabel }} ({{ cursorProgressPercentage }}%)
+                </dd>
+              </div>
+            </dl>
           </template>
         </UModal>
         <UModal
@@ -3025,6 +3057,32 @@ watch(timeframeRemovalOpen, (open) => {
   padding: 14px;
 }
 
+.backtest-info-list {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+}
+
+.backtest-info-item {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.backtest-info-item dt {
+  color: var(--color-muted);
+  font-size: var(--text-small);
+}
+
+.backtest-info-item dd {
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
 .timeframe-removal-actions {
   display: flex;
   justify-content: flex-end;
@@ -3369,15 +3427,8 @@ watch(timeframeRemovalOpen, (open) => {
   }
 }
 
-@media (max-width: 900px) {
-  .header-stat-dataset {
-    display: none;
-  }
-}
-
 @media (max-width: 720px) {
-  .header-stat-bars,
-  .header-stat-backtest {
+  .header-stat-bars {
     display: none;
   }
 
