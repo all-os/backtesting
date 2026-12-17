@@ -51,6 +51,7 @@ const Editor = defineAsyncComponent(() => import("@/components/Editor.vue"));
 const store = useBacktestStore();
 const DEFAULT_REPLAY_SPEED = 1;
 const DEFAULT_BATCH_SIZE = MIN_ADVANCE_BATCH_SIZE;
+const PLAY_GUIDE_DISMISSED_STORAGE_KEY = "backtest.ui.play-guide.dismissed";
 const CURSOR_REPLAY_POLL_INTERVAL_MS = 300;
 const CURSOR_REPLAY_STALL_TIMEOUT_MS = 5 * 60_000;
 const editorOpen = ref(false);
@@ -93,6 +94,8 @@ const finishCursorIndex = ref<number | null>(null);
 const playbackRequestPending = ref(false);
 const limitViewUpdates = ref(true);
 const playbackReady = ref(false);
+const playGuideVisible = ref(false);
+const playGuideOpen = ref(false);
 const lastFinishProgress = ref<FinishProgress | null>(null);
 const replayIterationDelayMs = computed(
   () => ((100 - replaySpeed.value) * 1_000) / 99,
@@ -146,6 +149,21 @@ function openEditor() {
   if (workspaceReplayBusy.value) return;
   editorMounted.value = true;
   editorOpen.value = true;
+}
+
+function dismissPlayGuide() {
+  try {
+    window.localStorage.setItem(PLAY_GUIDE_DISMISSED_STORAGE_KEY, "true");
+  } catch {
+    // Keep the guide dismissed for this session if storage is unavailable.
+  }
+  playGuideVisible.value = false;
+  playGuideOpen.value = false;
+}
+
+function updatePlayGuideOpen(open: boolean) {
+  playGuideOpen.value = open;
+  if (!open) playGuideVisible.value = false;
 }
 
 async function openReport() {
@@ -996,6 +1014,15 @@ const lastPriceLabel = computed(() =>
 const showWelcome = computed(() => store.view?.status === "idle");
 
 onMounted(() => {
+  try {
+    playGuideVisible.value =
+      window.localStorage.getItem(PLAY_GUIDE_DISMISSED_STORAGE_KEY) !== "true";
+    playGuideOpen.value = playGuideVisible.value;
+  } catch {
+    playGuideVisible.value = true;
+    playGuideOpen.value = true;
+  }
+
   void getWorkspaceDraft()
     .then((draft) => {
       lastObservedAggregatorTimeframes = [...draft.aggregator.timeframes];
@@ -1612,7 +1639,75 @@ watch(timeframeRemovalOpen, (open) => {
                 Prev
               </UButton>
 
+              <UPopover
+                v-if="playGuideVisible"
+                :open="playGuideOpen"
+                arrow
+                :content="{ side: 'top', align: 'center' }"
+                :ui="{
+                  content: 'border border-border bg-floating',
+                  arrow: 'fill-white stroke-white',
+                }"
+                @update:open="updatePlayGuideOpen"
+              >
+                <UButton
+                  type="button"
+                  class="replay-button replay-button-icon"
+                  color="neutral"
+                  variant="outline"
+                  size="sm"
+                  square
+                  :disabled="
+                    isResetting ||
+                    workspaceReplayBusy ||
+                    playbackRequestPending ||
+                    isFinishing ||
+                    (!isPlaying &&
+                      !(store.isAnimating && store.animationPaused) &&
+                      (store.loading || store.isAnimating || !store.canGoNext))
+                  "
+                  :aria-label="isPlaying ? 'Pause playback' : 'Start playback'"
+                  :aria-pressed="isPlaying"
+                  :title="isPlaying ? 'Pause playback' : 'Start playback'"
+                  @click="togglePlayback"
+                >
+                  <Pause
+                    v-if="isPlaying"
+                    class="replay-icon"
+                    aria-hidden="true"
+                  />
+                  <Play v-else class="replay-icon" aria-hidden="true" />
+                </UButton>
+
+                <template #content>
+                  <div class="play-guide">
+                    <div class="play-guide-message">
+                      <UIcon
+                        name="i-lucide-lightbulb"
+                        class="play-guide-icon"
+                        aria-hidden="true"
+                      />
+                      <p>
+                        Press Play to start the backtest. Use Next to advance
+                        one step at a time, or adjust the playback speed and
+                        step size.
+                      </p>
+                    </div>
+                    <UButton
+                      type="button"
+                      class="play-guide-dismiss"
+                      size="xs"
+                      color="neutral"
+                      variant="soft"
+                      @click="dismissPlayGuide"
+                    >
+                      Don't show again
+                    </UButton>
+                  </div>
+                </template>
+              </UPopover>
               <UButton
+                v-else
                 type="button"
                 class="replay-button replay-button-icon"
                 color="neutral"
@@ -1633,7 +1728,11 @@ watch(timeframeRemovalOpen, (open) => {
                 :title="isPlaying ? 'Pause playback' : 'Start playback'"
                 @click="togglePlayback"
               >
-                <Pause v-if="isPlaying" class="replay-icon" aria-hidden="true" />
+                <Pause
+                  v-if="isPlaying"
+                  class="replay-icon"
+                  aria-hidden="true"
+                />
                 <Play v-else class="replay-icon" aria-hidden="true" />
               </UButton>
 
@@ -2420,6 +2519,41 @@ watch(timeframeRemovalOpen, (open) => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.play-guide {
+  display: grid;
+  width: min(300px, calc(100vw - 32px));
+  gap: 12px;
+  padding: 14px;
+}
+
+.play-guide-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.play-guide-icon {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--color-text);
+}
+
+.play-guide-dismiss {
+  justify-self: end;
+  min-height: 22px;
+  padding: 2px 6px;
+  font-size: 0.65rem;
+}
+
+.play-guide p {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--text-small);
+  line-height: 1.45;
 }
 
 .replay-date-control {
