@@ -2733,6 +2733,27 @@ watch(timeframeRemovalOpen, (open) => {
   }
 }
 
+@media (max-width: 900px) {
+  .header-stat-dataset {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .header-stat-bars,
+  .header-stat-backtest {
+    display: none;
+  }
+
+  .header-action-label {
+    display: none;
+  }
+
+  .aggregator-trigger-label {
+    max-width: 90px;
+  }
+}
+
 @media (max-width: 560px) {
   .welcome-screen {
     padding: 28px 18px;
@@ -2766,23 +2787,37 @@ watch(timeframeRemovalOpen, (open) => {
   }
 
   .app-toolbar {
-    gap: 8px;
+    flex: 0 0 auto;
+    gap: 6px;
   }
 
   .header-action-label {
     display: none;
   }
 
+  .header-status-slot {
+    flex-basis: auto;
+  }
+
+  .header-status-badge {
+    width: auto;
+  }
+
   .aggregator-trigger-label {
-    max-width: 110px;
+    display: none;
   }
 
   .market-summary {
-    gap: 12px;
+    flex: 1 1 auto;
+    gap: 8px;
   }
 
-  .header-stat-dataset {
-    display: none;
+  .market-summary > .app-heading {
+    flex: 1 1 0;
+  }
+
+  .last-price {
+    flex: 0 1 82px;
   }
 
   .replay-button {
@@ -2829,5 +2864,11 @@ watch(timeframeRemovalOpen, (open) => {
     display: none;
   }
 
+}
+
+@media (max-width: 380px) {
+  .last-price {
+    display: none;
+  }
 }
 </style>
