@@ -5,7 +5,6 @@ import test from "node:test";
 import { Aggregator } from "../../engine/src/aggregator/aggregator.js";
 import type { Candle } from "../../engine/src/aggregator/candle-aggregator.js";
 import { Executor } from "../../engine/src/executor/executor.js";
-import { createIndicatorCalculators } from "../../engine/src/indicators/catalog.js";
 import { Indicators } from "../../engine/src/indicators/indicators.js";
 import { createOnEventHandler } from "../../engine/src/pipeline/on-event.js";
 import type { EngineState } from "../../engine/src/state/engine-state.js";
@@ -85,28 +84,25 @@ test("Runner halves chunks until outputs fit Master limits", () => {
   );
 });
 
-test("Runner recalculates a selected EMA through the previous cursor", async () => {
+test("Runner recalculates a user-defined indicator through the previous cursor", async () => {
   const revisionId = "a".repeat(64);
   const runtime: UserRuntime = {
     revisionId,
     indicatorVisuals: [
       {
-        name: "EMA 55",
+        name: "custom-running-total",
         timeframe: "1m",
         visual: { kind: "line", color: "#f59e0b", lineWidth: 2 },
       },
     ],
     indicators: [
       {
-        name: "EMA 55",
+        name: "custom-running-total",
         timeframe: "1m",
         update(bar, previousState) {
           const previous =
-            typeof previousState === "number" ? previousState : bar.close;
-          const value =
-            previousState === null
-              ? bar.close
-              : (2 / 56) * bar.close + (54 / 56) * previous;
+            typeof previousState === "number" ? previousState : 0;
+          const value = previous + bar.close;
           return { value, state: value };
         },
       },
@@ -119,14 +115,8 @@ test("Runner recalculates a selected EMA through the previous cursor", async () 
   };
   const aggregator = new Aggregator();
   const aggregatorState = aggregator.getOldState();
-  const indicatorState = new Indicators([
-    ...createIndicatorCalculators([
-      "1m",
-      ...aggregatorState.timeframes.map(({ label }) => label),
-    ]),
-    ...runtime.indicators,
-  ]).getOldState();
-  const backtestId = "backtest-selected-ema";
+  const indicatorState = new Indicators(runtime.indicators).getOldState();
+  const backtestId = "backtest-custom-indicator";
   const baseState: EngineState = {
     schema_version: 1,
     backtest_id: backtestId,
@@ -172,9 +162,9 @@ test("Runner recalculates a selected EMA through the previous cursor", async () 
       completedAtIndex,
     ]),
     [
-      ["EMA 55", 0],
-      ["EMA 55", 1],
-      ["EMA 55", 2],
+      ["custom-running-total", 0],
+      ["custom-running-total", 1],
+      ["custom-running-total", 2],
     ],
   );
   assert.equal(result.indicatorValues[0]?.value, 100);

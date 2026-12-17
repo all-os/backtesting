@@ -22,7 +22,7 @@ import {
   type StrategySignal,
   type MasterView,
 } from "@/services/master";
-import type { BacktestIndicatorVisualEntry } from "@backtest-indicators";
+import type { IndicatorVisualEntry } from "@open-charts/visual";
 
 const DEFAULT_SYMBOL = "BTCUSDT";
 const ENGINE_WAIT_ATTEMPTS = 120;
@@ -79,7 +79,7 @@ interface BacktestState {
   /** Triggers UI updates when the raw indicator history is appended in place. */
   indicatorPointsVersion: number;
   indicatorPointKeys: string[];
-  indicatorVisuals: BacktestIndicatorVisualEntry[];
+  indicatorVisuals: IndicatorVisualEntry[];
   strategySignals: StrategySignal[];
   view: MasterView | null;
   /** Display cursor; completed Finish results can be browsed without moving Master. */
@@ -335,7 +335,7 @@ export const useBacktestStore = defineStore("backtest", {
           return;
         }
         if (view.backtest_id === null) {
-          throw new Error("Master no devolvió un backtest activo");
+          throw new Error("Master did not return an active backtest");
         }
 
         const snapshot = await waitForStableEngineState(view.backtest_id);
@@ -401,7 +401,7 @@ export const useBacktestStore = defineStore("backtest", {
         this.pendingNavigation !== null &&
         this.pendingNavigation.direction !== direction
       ) {
-        this.error = "Reintenta primero la operación de cursor pendiente.";
+        this.error = "Retry the pending cursor operation first.";
         return;
       }
 
@@ -421,7 +421,7 @@ export const useBacktestStore = defineStore("backtest", {
         await navigateMaster(direction, request.idempotencyKey);
         const backtestId = this.view.backtest_id;
         if (backtestId === null) {
-          throw new Error("No hay un backtest activo");
+          throw new Error("There is no active backtest");
         }
         const snapshot = await waitForStableEngineState(backtestId);
         this.assertSameBacktest(snapshot, backtestId);
@@ -656,7 +656,7 @@ export const useBacktestStore = defineStore("backtest", {
     async loadConfirmedReport() {
       const backtestId = this.view?.backtest_id;
       if (backtestId === null || backtestId === undefined) {
-        throw new Error("No hay un backtest activo para reportar");
+        throw new Error("There is no active backtest to report");
       }
 
       const snapshot = await waitForStableEngineState(backtestId);
@@ -671,7 +671,7 @@ export const useBacktestStore = defineStore("backtest", {
               confirmedIndex + 1,
             );
       if (snapshot.engine_state === null) {
-        throw new Error("Master no devolvió el estado confirmado del engine");
+        throw new Error("Master did not return the confirmed engine state");
       }
 
       return {
@@ -717,7 +717,7 @@ export const useBacktestStore = defineStore("backtest", {
         snapshot.engine_state.cursor_index !== snapshot.status.index
       ) {
         throw new Error(
-          "El cursor y el estado confirmado del engine no coinciden",
+          "The cursor and the confirmed engine state do not match",
         );
       }
     },
@@ -728,7 +728,7 @@ interface BacktestData {
   ohlcv: OhlcvBar[];
   chartBars: Record<string, AggregatedOhlcvBar[]>;
   indicatorPoints: IndicatorValuePoint[];
-  indicatorVisuals: BacktestIndicatorVisualEntry[];
+  indicatorVisuals: IndicatorVisualEntry[];
   strategySignals: StrategySignal[];
 }
 
@@ -736,7 +736,7 @@ async function loadBacktestData(
   view: MasterView,
 ): Promise<BacktestData> {
   const backtestId = view.backtest_id;
-  if (backtestId === null) throw new Error("No hay un backtest activo");
+  if (backtestId === null) throw new Error("There is no active backtest");
 
   const barsToLoad = candlesToPrefetch(view);
   const resultCount = view.index === null ? 0 : view.index + 1;
@@ -810,11 +810,11 @@ async function waitForStableEngineState(
       window.setTimeout(resolve, ENGINE_WAIT_INTERVAL_MS),
     );
   }
-  throw new Error("Tiempo agotado esperando el estado confirmado del engine");
+  throw new Error("Timed out waiting for the confirmed engine state");
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : "Error inesperado";
+  return error instanceof Error ? error.message : "Unexpected error";
 }
 
 function candlesToPrefetch(view: MasterView): number {

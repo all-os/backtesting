@@ -18,15 +18,9 @@ import {
 } from "open-charts";
 import {
   createChartSeries,
-  type BacktestIndicatorVisual,
   type OhlcvBar,
-} from "@backtest-indicators";
-import {
-  CHART_EMA_PERIODS,
-  chartIndicatorSeriesId,
-  isChartEmaSelected,
-  type ChartEmaPeriod,
-} from "@/services/chartIndicators";
+} from "@backtest-chart";
+import type { IndicatorVisual } from "@open-charts/visual";
 import type { AggregatedOhlcvBar } from "@/services/aggregateOhlcv";
 import type { IndicatorValuePoint } from "@/services/master";
 import { useBacktestStore } from "@/stores/backtest";
@@ -62,7 +56,6 @@ const MAX_SERIES_UPDATES_PER_FRAME = 5_000;
 const chartEl = ref<HTMLElement | null>(null);
 const chart = ref<ChartEngine | null>(null);
 const chartEnabled = ref(true);
-const indicatorsOpen = ref(false);
 const store = useBacktestStore();
 const registeredSeries = new Map<string, AnyChartSeries>();
 const indicatorValuesBySeries = new Map<
@@ -84,27 +77,13 @@ const props = defineProps<{
   timeframe: string;
   followLatest?: boolean;
   removeDisabled?: boolean;
-  selectedIndicators?: ChartEmaPeriod[];
-  indicatorDisabled?: boolean;
-  indicatorBusy?: boolean;
-  indicatorError?: string | null;
 }>();
 const emit = defineEmits<{
   remove: [timeframe: string];
-  "toggle-indicator": [
-    timeframe: string,
-    period: ChartEmaPeriod,
-    enabled: boolean,
-  ];
 }>();
-const selectedIndicators = computed(() => props.selectedIndicators ?? []);
 const chartTitle = computed(
   () => `OHLC · ${props.timeframe}`,
 );
-
-function toggleIndicator(period: ChartEmaPeriod, value: unknown): void {
-  emit("toggle-indicator", props.timeframe, period, value === true);
-}
 
 function scheduleChartDataUpdate(): void {
   if (!chart.value || !chartEnabled.value || chartUpdateFrame !== null) return;
@@ -234,7 +213,6 @@ function refreshIndicatorValues(): readonly IndicatorValuePoint[] {
   for (let index = firstNewPoint; index < points.length; index++) {
     const point = points[index]!;
     if (point.timeframe !== props.timeframe) continue;
-    if (!isChartEmaSelected(point.name, selectedIndicators.value)) continue;
     const time = timeByCompletedIndex.get(point.completedAtIndex);
     if (time === undefined) continue;
 
@@ -258,7 +236,6 @@ function addIndicatorSeries(points: readonly IndicatorValuePoint[]): void {
   const descriptors = new Map<string, { name: string; timeframe: string }>();
   for (const point of points) {
     if (point.timeframe !== props.timeframe) continue;
-    if (!isChartEmaSelected(point.name, selectedIndicators.value)) continue;
     const key = seriesKey(point.name, point.timeframe);
     descriptors.set(key, { name: point.name, timeframe: point.timeframe });
   }
@@ -296,7 +273,20 @@ function getIndicatorValues(
 }
 
 function seriesKey(name: string, timeframe: string): string {
-  return chartIndicatorSeriesId(name, timeframe);
+  const encode = (value: string) =>
+    Array.from(value, (character) =>
+      character.codePointAt(0)!.toString(16),
+    ).join("_");
+
+  return `user-${encode(name)}-${encode(timeframe)}`;
+}
+
+function themeColor(token: string, fallback: string): string {
+  return (
+    getComputedStyle(document.documentElement)
+      .getPropertyValue(`--color-${token}`)
+      .trim() || fallback
+  );
 }
 
 function colorFor(value: string): string {
@@ -308,7 +298,7 @@ function colorFor(value: string): string {
 function createIndicatorSeries(
   name: string,
   timeframe: string,
-  visual: BacktestIndicatorVisual | undefined,
+  visual: IndicatorVisual | undefined,
   valueByTime: ReadonlyMap<number, number | null>,
 ): AnySeriesDefinition {
   const color = visual?.color ?? colorFor(name);
@@ -451,9 +441,45 @@ function createIndicatorSeries(
 onMounted(() => {
   if (!chartEl.value) return;
   const instance = createChart(chartEl.value);
+  const colors = {
+    background: themeColor("surface", "#0e101a"),
+    floating: themeColor("floating", "rgb(24 27 39 / 0.92)"),
+    border: themeColor("border", "rgb(255 255 255 / 0.09)"),
+    text: themeColor("text", "#f4f6fc"),
+    muted: themeColor("muted", "#9fa4b3"),
+    fast: themeColor("fast", "#3987e5"),
+    slow: themeColor("slow", "#c98500"),
+    up: themeColor("up", "#26a69a"),
+    down: themeColor("down", "#ef5350"),
+  };
   instance.api.applyOptions({
     legend: chartTitle.value,
     barWidth: 8,
+    colors: {
+      bg: colors.background,
+      bg2: colors.background,
+      bg3: colors.floating,
+      grid: colors.border,
+      gridAlt: colors.border,
+      text: colors.text,
+      textDim: colors.muted,
+      bull: colors.up,
+      bear: colors.down,
+      bullDim: `color-mix(in srgb, ${colors.up} 15%, transparent)`,
+      bearDim: `color-mix(in srgb, ${colors.down} 15%, transparent)`,
+      line: colors.fast,
+      area1: `color-mix(in srgb, ${colors.fast} 28%, transparent)`,
+      area2: "transparent",
+      ma: colors.slow,
+      bb: colors.fast,
+      bbFill: `color-mix(in srgb, ${colors.fast} 5%, transparent)`,
+      cross: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
+      crossPt: colors.fast,
+      vol: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
+      volBull: `color-mix(in srgb, ${colors.up} 30%, transparent)`,
+      volBear: `color-mix(in srgb, ${colors.down} 30%, transparent)`,
+      accent: colors.fast,
+    },
   });
   const ohlc = createChartSeries().find(({ id }) =>
     id.startsWith("ohlc-"),
@@ -463,6 +489,12 @@ onMounted(() => {
       ...ohlc,
       id: `ohlc-${props.timeframe}`,
       label: `OHLC · ${props.timeframe}`,
+      priceTagColor: colors.fast,
+      params: {
+        ...((ohlc.params ?? {}) as Record<string, unknown>),
+        bullColor: colors.up,
+        bearColor: colors.down,
+      },
     } as AnySeriesDefinition;
     registeredSeries.set(
       definition.id,
@@ -525,18 +557,6 @@ watch(
   },
 );
 
-watch(
-  selectedIndicators,
-  () => {
-    for (const values of indicatorValuesBySeries.values()) values.clear();
-    indexedIndicatorPoints = [];
-    indexedIndicatorPointCount = 0;
-    addIndicatorSeries(refreshIndicatorValues());
-    scheduleChartDataUpdate();
-  },
-  { deep: true },
-);
-
 onBeforeUnmount(() => {
   chartResizeObserver?.disconnect();
   chartResizeObserver = null;
@@ -576,26 +596,11 @@ onBeforeUnmount(() => {
         <UBadge color="neutral" variant="soft" size="xs">
           {{ timeframe }}
         </UBadge>
-        <UButton
-          type="button"
-          size="xs"
-          color="neutral"
-          variant="ghost"
-          icon="i-lucide-chart-no-axes-combined"
-          :loading="indicatorBusy"
-          :disabled="indicatorDisabled"
-          :aria-label="`Indicadores del gráfico ${timeframe}`"
-          :title="`Configurar indicadores de ${timeframe}`"
-          class="chart-indicators-button"
-          @click="indicatorsOpen = true"
-        >
-          Indicadores
-        </UButton>
         <USwitch
           v-model="chartEnabled"
           size="xs"
           color="neutral"
-          :aria-label="`Renderizar gráfico ${timeframe}`"
+          :aria-label="`Render ${timeframe} chart`"
           class="chart-visibility-switch"
         />
         <UButton
@@ -606,57 +611,13 @@ onBeforeUnmount(() => {
           icon="i-lucide-x"
           square
           :disabled="removeDisabled"
-          :aria-label="`Eliminar timeframe ${timeframe}`"
-          :title="`Eliminar timeframe ${timeframe}`"
+          :aria-label="`Remove ${timeframe} timeframe`"
+          :title="`Remove ${timeframe} timeframe`"
           class="chart-remove-button"
           @click="emit('remove', timeframe)"
         />
       </div>
     </template>
-    <UModal
-      v-model:open="indicatorsOpen"
-      :title="`Indicadores · ${timeframe}`"
-      description="Elige qué indicadores se calculan y dibujan en este timeframe."
-      :dismissible="!indicatorBusy"
-      :ui="{
-        content: 'border border-[#2a2e39] bg-[#0b0f14]',
-        header: 'border-b border-[#2a2e39]',
-        body: 'space-y-3',
-      }"
-    >
-      <template #body>
-        <p class="indicator-modal-hint">
-          Se aplica automáticamente. Si ya avanzaste, se recalcula hasta la
-          misma vela para conservar la posición y mostrar el indicador.
-        </p>
-        <UAlert
-          v-if="indicatorError"
-          color="error"
-          variant="subtle"
-          title="No se pudo aplicar el indicador"
-          :description="indicatorError"
-        />
-        <UCheckbox
-          v-for="period in CHART_EMA_PERIODS"
-          :key="period"
-          variant="card"
-          color="primary"
-          :label="`EMA ${period}`"
-          :description="`Media móvil exponencial de ${period} velas.`"
-          :model-value="selectedIndicators.includes(period)"
-          :disabled="indicatorDisabled || indicatorBusy"
-          @update:model-value="(value) => toggleIndicator(period, value)"
-        />
-        <div v-if="indicatorBusy" class="indicator-applying" role="status">
-          <UIcon
-            name="i-lucide-loader-circle"
-            class="indicator-applying-icon"
-            aria-hidden="true"
-          />
-          Aplicando y recalculando velas…
-        </div>
-      </template>
-    </UModal>
     <div
       ref="chartEl"
       v-show="chartEnabled"
@@ -671,6 +632,10 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   min-height: 220px;
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 12px;
+  box-shadow: 0 40px 120px -50px rgb(0 0 0 / 0.9);
 }
 
 :deep([data-slot="header"]) {
@@ -704,7 +669,7 @@ onBeforeUnmount(() => {
   align-items: center;
   width: 100%;
   gap: 8px;
-  color: #d1d4dc;
+  color: var(--color-text);
   font-size: 0.75rem;
 }
 
@@ -713,40 +678,11 @@ onBeforeUnmount(() => {
   margin-left: auto;
 }
 
-.chart-indicators-button {
-  flex: 0 0 auto;
-}
-
-.indicator-modal-hint {
-  margin: 0;
-  color: #a1a1aa;
-  font-size: 0.75rem;
-  line-height: 1.4;
-}
-
-.indicator-applying {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  color: #a1a1aa;
-  font-size: 0.75rem;
-}
-
-.indicator-applying-icon {
-  animation: indicator-spin 1s linear infinite;
-}
-
-@keyframes indicator-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 .chart-remove-button {
   flex: 0 0 auto;
 }
 
 .chart-heading span {
-  color: #787b86;
+  color: var(--color-muted);
 }
 </style>

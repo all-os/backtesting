@@ -31,6 +31,7 @@
     "@nats-io/transport-node": "^3.5.0",
     "esbuild": "^0.28.2",
     "hyparquet": "^1.35.1",
+    "@open-charts/visual": "file:../open-charts/visual",
     "typescript": "^7.0.2",
     "ws": "^8.23.2"
   }

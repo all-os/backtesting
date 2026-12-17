@@ -31,11 +31,11 @@ const props = defineProps<{
   report: ConfirmedBacktestReport;
 }>();
 
-const formatter = new Intl.NumberFormat("es-ES", {
+const formatter = new Intl.NumberFormat("en-US", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
-const quantityFormatter = new Intl.NumberFormat("es-ES", {
+const quantityFormatter = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 6,
 });
 const currentPrice = computed(
@@ -130,25 +130,25 @@ const winRate = computed(() => {
 const columns: TableColumn<TradeRow>[] = [
   {
     accessorKey: "entryTimestamp",
-    header: "Entrada",
+    header: "Entry",
     cell: ({ row }) => formatDate(row.original.entryTimestamp),
   },
   {
     accessorKey: "entryPrice",
-    header: "Precio entrada",
+    header: "Entry price",
     cell: ({ row }) => `${formatNumber(row.original.entryPrice)} USDT`,
   },
   {
     accessorKey: "exitTimestamp",
-    header: "Salida",
+    header: "Exit",
     cell: ({ row }) =>
       row.original.open
-        ? "Abierta"
+        ? "Open"
         : formatDate(row.original.exitTimestamp!),
   },
   {
     accessorKey: "exitPrice",
-    header: "Precio salida",
+    header: "Exit price",
     cell: ({ row }) =>
       row.original.exitPrice === null
         ? "—"
@@ -156,7 +156,7 @@ const columns: TableColumn<TradeRow>[] = [
   },
   {
     accessorKey: "quantity",
-    header: "Cantidad",
+    header: "Quantity",
     cell: ({ row }) => quantityFormatter.format(row.original.quantity),
   },
   {
@@ -194,7 +194,7 @@ function formatNumber(value: number): string {
 }
 
 function formatDate(timestamp: number): string {
-  return new Intl.DateTimeFormat("es-ES", {
+  return new Intl.DateTimeFormat("en-US", {
     dateStyle: "short",
     timeStyle: "short",
   }).format(new Date(timestamp));
@@ -206,13 +206,13 @@ function formatDate(timestamp: number): string {
     <div class="report-context">
       <span>{{ report.status.symbol ?? "—" }}</span>
       <span>
-        Estado confirmado · vela
+        Confirmed state · candle
         {{
           report.status.index === null
             ? "0"
-            : (report.status.index + 1).toLocaleString("es-ES")
+            : (report.status.index + 1).toLocaleString("en-US")
         }}
-        / {{ report.status.size.toLocaleString("es-ES") }}
+        / {{ report.status.size.toLocaleString("en-US") }}
       </span>
       <span v-if="report.status.candle">
         {{ formatDate(report.status.candle.timestamp) }}
@@ -226,7 +226,9 @@ function formatDate(timestamp: number): string {
       </UCard>
       <UCard variant="subtle">
         <p>P&L total</p>
-        <strong :class="totalPnl >= 0 ? 'text-green-400' : 'text-red-400'">
+        <strong
+          :class="totalPnl >= 0 ? 'report-positive' : 'report-negative'"
+        >
           {{ totalPnl >= 0 ? "+" : "" }}{{ formatNumber(totalPnl) }} USDT
         </strong>
       </UCard>
@@ -234,7 +236,7 @@ function formatDate(timestamp: number): string {
         <p>P&L realizado</p>
         <strong
           :class="
-            executor.realizedPnl >= 0 ? 'text-green-400' : 'text-red-400'
+            executor.realizedPnl >= 0 ? 'report-positive' : 'report-negative'
           "
         >
           {{ executor.realizedPnl >= 0 ? "+" : ""
@@ -242,8 +244,8 @@ function formatDate(timestamp: number): string {
         </strong>
       </UCard>
       <UCard variant="subtle">
-        <p>Operaciones cerradas</p>
-        <strong>{{ executor.closedTrades.toLocaleString("es-ES") }}</strong>
+        <p>Closed trades</p>
+        <strong>{{ executor.closedTrades.toLocaleString("en-US") }}</strong>
       </UCard>
       <UCard variant="subtle">
         <p>Tasa de acierto</p>
@@ -251,7 +253,11 @@ function formatDate(timestamp: number): string {
       </UCard>
       <UCard variant="subtle">
         <p>P&L no realizado</p>
-        <strong :class="unrealizedPnl >= 0 ? 'text-green-400' : 'text-red-400'">
+        <strong
+          :class="
+            unrealizedPnl >= 0 ? 'report-positive' : 'report-negative'
+          "
+        >
           {{ unrealizedPnl >= 0 ? "+" : ""
           }}{{ formatNumber(unrealizedPnl) }} USDT
         </strong>
@@ -260,35 +266,35 @@ function formatDate(timestamp: number): string {
 
     <div v-if="executor.position" class="report-position">
       <span>
-        Posición abierta · {{ quantityFormatter.format(executor.position.quantity) }}
+        Open position · {{ quantityFormatter.format(executor.position.quantity) }}
         {{ report.status.symbol }}
       </span>
-      <span>Entrada: {{ formatNumber(executor.position.entryPrice) }} USDT</span>
+      <span>Entry: {{ formatNumber(executor.position.entryPrice) }} USDT</span>
       <span v-if="executor.position.stopLossPrice !== null">
         Stop-loss: {{ formatNumber(executor.position.stopLossPrice) }} USDT
       </span>
       <span v-if="currentPrice !== null">
-        Precio confirmado: {{ formatNumber(currentPrice) }} USDT
+        Confirmed price: {{ formatNumber(currentPrice) }} USDT
       </span>
     </div>
 
     <section class="report-trades" aria-labelledby="report-trades-heading">
       <div class="report-section-heading">
-        <h3 id="report-trades-heading">Operaciones</h3>
-        <span>{{ trades.length.toLocaleString("es-ES") }} filas</span>
+        <h3 id="report-trades-heading">Trades</h3>
+        <span>{{ trades.length.toLocaleString("en-US") }} rows</span>
       </div>
       <UTable
         :data="trades"
         :columns="columns"
         sticky
         class="max-h-[min(42vh,28rem)]"
-        :empty-state="{ icon: 'i-lucide-chart-no-axes-combined', label: 'Todavía no hay operaciones ejecutadas.' }"
+        :empty-state="{ icon: 'i-lucide-chart-no-axes-combined', label: 'No trades executed yet.' }"
       />
     </section>
 
     <p class="report-disclaimer">
-      Reporte calculado con los fills confirmados por Master. El simulador actual
-      no incluye comisiones ni slippage.
+      Report calculated from fills confirmed by Master. The current simulator
+      does not include fees or slippage.
     </p>
   </div>
 </template>
@@ -306,7 +312,7 @@ function formatDate(timestamp: number): string {
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  color: #a1a1aa;
+  color: var(--color-muted);
   font-size: 0.75rem;
 }
 
@@ -322,7 +328,7 @@ function formatDate(timestamp: number): string {
 
 .report-metrics p {
   margin: 0 0 0.45rem;
-  color: #a1a1aa;
+  color: var(--color-muted);
   font-size: 0.72rem;
 }
 
@@ -331,13 +337,21 @@ function formatDate(timestamp: number): string {
   font-variant-numeric: tabular-nums;
 }
 
+.report-positive {
+  color: var(--color-up);
+}
+
+.report-negative {
+  color: var(--color-down);
+}
+
 .report-position {
   flex-wrap: wrap;
   justify-content: flex-start;
   padding: 0.75rem;
-  border: 1px solid #2a2e39;
+  border: 1px solid var(--color-border);
   border-radius: 0.5rem;
-  color: #e4e4e7;
+  color: var(--color-text);
 }
 
 .report-trades {
@@ -350,14 +364,14 @@ function formatDate(timestamp: number): string {
 
 .report-section-heading h3 {
   margin: 0;
-  color: #f4f4f5;
+  color: var(--color-text);
   font-size: 0.9rem;
   font-weight: 600;
 }
 
 .report-disclaimer {
   margin: 0;
-  color: #71717a;
+  color: var(--color-muted);
   font-size: 0.7rem;
 }
 </style>

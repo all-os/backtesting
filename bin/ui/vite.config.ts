@@ -15,8 +15,11 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
-      '@backtest-indicators': fileURLToPath(
+      '@backtest-chart': fileURLToPath(
         new URL('../engine/src/indicators/catalog.ts', import.meta.url),
+      ),
+      '@open-charts/visual': fileURLToPath(
+        new URL('../open-charts/visual/index.js', import.meta.url),
       ),
       '@aggregator': fileURLToPath(new URL('../engine/src/aggregator', import.meta.url)),
       'open-charts': fileURLToPath(new URL('../open-charts/src/index.ts', import.meta.url)),

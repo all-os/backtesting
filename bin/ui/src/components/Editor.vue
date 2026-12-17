@@ -18,6 +18,7 @@ import "monaco-editor/language/html/monaco.contribution";
 import "monaco-editor/language/json/monaco.contribution";
 import "../../node_modules/monaco-editor/min/vs/editor/editor.main.css";
 import FileExplorer from "@/components/FileExplorer.vue";
+import { INDICATOR_VISUAL_TYPE_DECLARATIONS } from "@open-charts/visual";
 import {
   applyWorkspace,
   getWorkspaceDraft,
@@ -28,26 +29,20 @@ import {
   type WorkspaceAggregator,
   type WorkspaceFileId,
 } from "@/services/workspace";
-import {
-  readChartIndicatorSelections,
-  updateChartIndicatorSelections,
-} from "@/services/chartIndicators";
-
 type ActiveFile = { id: WorkspaceFileId; label: string };
 
 const props = defineProps<{
   open: boolean;
   backtestBusy?: boolean;
   deferApply?: boolean;
+  beforeApply?: () => Promise<void>;
   aggregatorTimeframes: number[];
-  indicatorSourceUpdate?: string | null;
 }>();
 const emit = defineEmits<{
   "update:open": [open: boolean];
   "update:aggregatorTimeframes": [timeframes: number[]];
   "dirty-change": [dirty: boolean];
-  saved: [];
-  applied: [];
+  applied: [backtestId: string];
   prepared: [];
 }>();
 
@@ -74,7 +69,7 @@ const isOpen = computed({
   set: (value: boolean) => {
     if (!value && props.deferApply && dirty.value) {
       statusKind.value = "info";
-      statusMessage.value = "Guarda los cambios antes de cerrar el editor.";
+      statusMessage.value = "Save your changes before closing the editor.";
       return;
     }
     emit("update:open", value);
@@ -188,9 +183,8 @@ async function saveDraft() {
   diagnostics.value = [];
   try {
     await persistDraft();
-    emit("saved");
     statusKind.value = "success";
-    statusMessage.value = "Borrador guardado en tu entorno.";
+    statusMessage.value = "Draft saved to your workspace.";
   } catch (error) {
     showError(error);
   } finally {
@@ -203,13 +197,12 @@ async function validateDraft() {
   diagnostics.value = [];
   try {
     await persistDraft();
-    emit("saved");
     const result = await validateWorkspace();
     diagnostics.value = result.errors;
     statusKind.value = result.valid ? "success" : "error";
     statusMessage.value = result.valid
-      ? "La revisión pasó la validación."
-      : "Corrige los errores antes de aplicar.";
+      ? "The revision passed validation."
+      : "Fix the errors before applying.";
   } catch (error) {
     showError(error);
   } finally {
@@ -222,12 +215,15 @@ async function applyDraft() {
   diagnostics.value = [];
   try {
     await persistDraft();
+    await props.beforeApply?.();
     const result = await applyWorkspace();
+    const backtestId = result.backtest.backtest_id;
+    if (!backtestId) throw new Error("Master did not return the applied backtest.");
     savedSources.indicators = sources.indicators;
     savedSources.strategy = sources.strategy;
     statusKind.value = "success";
-    statusMessage.value = `Cambios aplicados. Revisión ${result.revision_id.slice(0, 12)}…; el backtest se reinició.`;
-    emit("applied");
+    statusMessage.value = `Changes applied. Revision ${result.revision_id.slice(0, 12)}…; the backtest was restarted.`;
+    emit("applied", backtestId);
   } catch (error) {
     showError(error);
   } finally {
@@ -240,13 +236,12 @@ async function prepareDraft() {
   diagnostics.value = [];
   try {
     await persistDraft();
-    emit("saved");
     const result = await validateWorkspace();
     diagnostics.value = result.errors;
     statusKind.value = result.valid ? "success" : "error";
     statusMessage.value = result.valid
-      ? "Configuración guardada y validada. Se aplicará al iniciar el backtest."
-      : "Corrige los errores antes de iniciar el backtest.";
+      ? "Configuration saved and validated. It will be applied when the backtest starts."
+      : "Fix the errors before starting the backtest.";
     if (result.valid) emit("prepared");
   } catch (error) {
     showError(error);
@@ -260,7 +255,7 @@ function showError(error: unknown) {
     error instanceof WorkspaceError ? error.diagnostics : [];
   statusKind.value = "error";
   statusMessage.value =
-    error instanceof Error ? error.message : "Error inesperado";
+    error instanceof Error ? error.message : "Unexpected error";
 }
 
 function formatTimeframe(minutes: number): string {
@@ -339,14 +334,7 @@ function refreshSdkTypes() {
         visual?: BacktestIndicatorVisual;
         update(bar: BacktestBar, previousState: unknown): { value: number | null; state: unknown };
       }
-      type BacktestIndicatorVisualKind = "line" | "step" | "dots";
-      interface BacktestIndicatorVisual {
-        kind?: BacktestIndicatorVisualKind;
-        color?: string;
-        lineWidth?: number;
-        layer?: "background" | "foreground";
-        priceTagColor?: string;
-      }
+      ${INDICATOR_VISUAL_TYPE_DECLARATIONS}
       interface BacktestSignal {
         id: string; strategy: string; action: "buy" | "sell"; timeframe: BacktestTimeframe;
         completedAtIndex: number; fastValue: number; slowValue: number;
@@ -395,13 +383,30 @@ onMounted(async () => {
   await loadDraft();
   refreshSdkTypes();
   if (editorHost.value) {
+    monaco.editor.defineTheme("backtest-dark", {
+      base: "vs-dark",
+      inherit: true,
+      rules: [],
+      colors: {
+        "editor.background": "#0e101a",
+        "editor.foreground": "#f4f6fc",
+        "editorLineNumber.foreground": "#9fa4b3",
+        "editorLineNumber.activeForeground": "#f4f6fc",
+        "editorCursor.foreground": "#f4f6fc",
+        "editor.selectionBackground": "#3987e580",
+        "editor.inactiveSelectionBackground": "#3987e540",
+        "editor.lineHighlightBackground": "#151722",
+        "editorIndentGuide.background1": "#ffffff12",
+        "editorIndentGuide.activeBackground1": "#ffffff24",
+      },
+    });
     editorInstance = monaco.editor.create(editorHost.value, {
       automaticLayout: true,
       fontFamily: "JetBrains Mono, Consolas, monospace",
       fontSize: 13,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
-      theme: "vs-dark",
+      theme: "backtest-dark",
       wordWrap: "on",
     });
     editorInstance.setModel(modelForFile(activeFile.value));
@@ -417,25 +422,6 @@ watch(
   dirty,
   (value) => emit("dirty-change", value),
   { immediate: true },
-);
-watch(
-  () => props.indicatorSourceUpdate,
-  (source) => {
-    if (source === undefined || source === null) return;
-    let updatedSource = source;
-    try {
-      updatedSource = updateChartIndicatorSelections(
-        sources.indicators,
-        readChartIndicatorSelections(source),
-      );
-    } catch {
-      // The persisted template is authoritative if the local draft has no managed section.
-    }
-
-    savedSources.indicators = source;
-    sources.indicators = updatedSource;
-    models.get("indicators")?.setValue(updatedSource);
-  },
 );
 watch(isOpen, async (open) => {
   if (!open) return;
@@ -466,7 +452,7 @@ onUnmounted(() => {
     :unmount-on-hide="false"
     :ui="{
       content: 'editor-overlay-panel overflow-visible !max-w-none',
-      header: 'relative min-h-12 border-b border-[#2a2e39] px-4 py-2',
+      header: 'relative min-h-12 border-b border-border px-4 py-2',
       title: 'ps-8',
       close: 'start-4 end-auto top-1/2 -translate-y-1/2',
       body: 'min-h-0 overflow-visible !p-0',
@@ -481,8 +467,8 @@ onUnmounted(() => {
           variant="outline"
           size="sm"
           square
-          aria-label="Cerrar editor"
-          title="Cerrar editor"
+          aria-label="Close editor"
+          title="Close editor"
           @click="isOpen = false"
         >
           <span class="editor-close-ear-grip" aria-hidden="true" />
@@ -496,7 +482,7 @@ onUnmounted(() => {
             root: 'h-full min-h-0 min-w-0',
             panel: 'min-h-0 min-w-0 overflow-hidden',
             handle:
-              'relative z-10 w-2 shrink-0 cursor-col-resize bg-transparent transition-colors data-[state=hover]:bg-[#303746] data-[state=drag]:bg-[#2962ff]',
+              'relative z-10 w-2 shrink-0 cursor-col-resize bg-transparent transition-colors data-[state=hover]:bg-featured-surface data-[state=drag]:bg-fast',
           }"
           class="editor-splitter"
         >
@@ -514,7 +500,7 @@ onUnmounted(() => {
                     :disabled="busy || !dirty"
                     @click="saveDraft"
                   >
-                    Guardar
+                    Save
                   </UButton>
                   <UButton
                     size="xs"
@@ -524,7 +510,7 @@ onUnmounted(() => {
                     :disabled="busy"
                     @click="validateDraft"
                   >
-                    Validar
+                    Validate
                   </UButton>
                   <UButton
                     v-if="deferApply"
@@ -534,7 +520,7 @@ onUnmounted(() => {
                     :disabled="busy || backtestBusy || !hasTimeframes"
                     @click="prepareDraft"
                   >
-                    Guardar y volver
+                    Save and go back
                   </UButton>
                   <UButton
                     v-else
@@ -544,7 +530,7 @@ onUnmounted(() => {
                     :disabled="busy || backtestBusy || !hasTimeframes"
                     @click="applyDraft"
                   >
-                    Aplicar y reiniciar
+                    Apply and restart
                   </UButton>
                 </div>
               </div>
@@ -566,7 +552,7 @@ onUnmounted(() => {
           </template>
 
           <template #explorer>
-            <aside class="explorer-pane" aria-label="Archivos editables">
+            <aside class="explorer-pane" aria-label="Editable files">
               <FileExplorer @select="selectFile" />
             </aside>
           </template>
@@ -580,7 +566,7 @@ onUnmounted(() => {
           class="resize-edge"
           role="separator"
           tabindex="0"
-          aria-label="Cambiar ancho del editor"
+          aria-label="Resize editor"
           aria-orientation="vertical"
           @pointerdown="startPanelResize"
           @keydown.left.prevent="panelWidth = clampPanelWidth(panelWidth + 24)"
@@ -600,7 +586,7 @@ onUnmounted(() => {
   min-width: 0;
   min-height: 0;
   overflow: visible;
-  background: #0b0f14;
+  background: var(--color-background);
 }
 
 .editor-close-ear {
@@ -619,13 +605,13 @@ onUnmounted(() => {
   transform: translateY(-50%);
   border-right: 0;
   border-radius: 8px 0 0 8px;
-  background: #131722;
-  color: #9aa0ad;
+  background: var(--color-surface);
+  color: var(--color-muted);
 }
 
 .editor-close-ear:hover {
-  background: #1a2030;
-  color: #ffffff;
+  background: var(--color-featured-surface);
+  color: var(--color-text);
 }
 
 .editor-close-ear-grip {
@@ -662,9 +648,9 @@ onUnmounted(() => {
   align-items: center;
   gap: 8px;
   padding: 4px 10px 4px 14px;
-  border-bottom: 1px solid rgba(42, 46, 57, 0.65);
-  background: #0e131b;
-  color: #b8bdc8;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
   font-size: 0.75rem;
 }
 
@@ -672,7 +658,7 @@ onUnmounted(() => {
   width: 14px;
   height: 14px;
   flex: 0 0 auto;
-  color: #7aa2f7;
+  color: var(--color-fast);
 }
 
 .code-tab > span {
@@ -699,13 +685,13 @@ onUnmounted(() => {
   max-height: 150px;
   overflow: auto;
   padding: 8px 12px;
-  border-top: 1px solid rgba(42, 46, 57, 0.65);
+  border-top: 1px solid var(--color-border);
 }
 
 .diagnostics {
   margin: 8px 0 0;
   padding-left: 20px;
-  color: #ff8e8e;
+  color: var(--color-down);
   font-family: "JetBrains Mono", Consolas, monospace;
   font-size: 0.72rem;
 }
@@ -720,8 +706,8 @@ onUnmounted(() => {
   min-height: 0;
   overflow: hidden;
   padding: 9px 10px;
-  border-left: 1px solid rgba(42, 46, 57, 0.8);
-  background: #0b0f14;
+  border-left: 1px solid var(--color-border);
+  background: var(--color-background);
 }
 
 .splitter-grip {
@@ -755,7 +741,7 @@ onUnmounted(() => {
 
 .resize-edge:hover::after,
 .resize-edge:focus-visible::after {
-  background: #2962ff;
+  background: var(--color-fast);
 }
 
 .resize-edge:focus-visible {

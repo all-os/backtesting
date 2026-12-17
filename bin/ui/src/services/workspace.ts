@@ -1,7 +1,7 @@
-import type {
-  BacktestIndicatorVisual,
-  BacktestIndicatorVisualEntry,
-} from "@backtest-indicators";
+import {
+  parseIndicatorVisual,
+  type IndicatorVisualEntry,
+} from "@open-charts/visual";
 import type { MasterView } from "@/services/master";
 
 export type WorkspaceFileId = "indicators" | "strategy";
@@ -30,10 +30,10 @@ export interface WorkspaceApplyResult {
 
 export async function loadIndicatorVisuals(
   revisionId: string,
-): Promise<BacktestIndicatorVisualEntry[]> {
+): Promise<IndicatorVisualEntry[]> {
   if (revisionId === "builtin") return [];
   if (!/^[a-f0-9]{64}$/.test(revisionId)) {
-    throw new Error("Identificador de revisión visual inválido");
+    throw new Error("Invalid visual revision ID");
   }
 
   const value: unknown = await requestJson(
@@ -44,7 +44,7 @@ export async function loadIndicatorVisuals(
     value.revision_id !== revisionId ||
     !Array.isArray(value.indicators)
   ) {
-    throw new Error("Manifiesto visual inválido");
+    throw new Error("Invalid visual manifest");
   }
   return value.indicators.map(parseIndicatorVisualEntry);
 }
@@ -61,7 +61,7 @@ export async function getWorkspaceDraft(): Promise<WorkspaceDraft> {
       (timeframe) => Number.isSafeInteger(timeframe) && timeframe > 1,
     )
   ) {
-    throw new Error("Borrador de Workspace inválido");
+    throw new Error("Invalid workspace draft");
   }
   const files = Array.isArray(value.files)
     ? value.files.filter(isWorkspaceFile)
@@ -153,7 +153,7 @@ async function requestJson<T>(
     const message =
       isRecord(value) && typeof value.error === "string"
         ? value.error
-        : `Workspace respondió HTTP ${response.status}`;
+        : `Workspace responded with HTTP ${response.status}`;
     const errors =
       isRecord(value) && Array.isArray(value.errors)
         ? value.errors.filter((entry): entry is string => typeof entry === "string")
@@ -180,53 +180,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function parseIndicatorVisualEntry(
   value: unknown,
-): BacktestIndicatorVisualEntry {
+): IndicatorVisualEntry {
   if (
     !isRecord(value) ||
     typeof value.name !== "string" ||
     typeof value.timeframe !== "string" ||
     !isRecord(value.visual)
   ) {
-    throw new Error("Entrada visual de indicador inválida");
-  }
-
-  const visual = value.visual;
-  if (
-    (visual.kind !== undefined &&
-      visual.kind !== "line" &&
-      visual.kind !== "step" &&
-      visual.kind !== "dots") ||
-    (visual.color !== undefined && typeof visual.color !== "string") ||
-    (visual.priceTagColor !== undefined &&
-      typeof visual.priceTagColor !== "string") ||
-    (visual.lineWidth !== undefined &&
-      (typeof visual.lineWidth !== "number" ||
-        !Number.isFinite(visual.lineWidth) ||
-        visual.lineWidth < 0.5 ||
-        visual.lineWidth > 8)) ||
-    (visual.layer !== undefined &&
-      visual.layer !== "background" &&
-      visual.layer !== "foreground")
-  ) {
-    throw new Error("Opciones visuales de indicador inválidas");
-  }
-  for (const key of ["color", "priceTagColor"] as const) {
-    const color = visual[key];
-    if (
-      color !== undefined &&
-      (typeof color !== "string" ||
-        !/^(#[0-9a-f]{3,4}|#[0-9a-f]{6}|#[0-9a-f]{8}|[a-z]{1,24})$/i.test(
-          color,
-        ))
-    ) {
-      throw new Error("Color visual de indicador inválido");
-    }
+    throw new Error("Invalid indicator visual entry");
   }
 
   return {
     name: value.name,
     timeframe: value.timeframe,
-    visual: visual as BacktestIndicatorVisual,
+    visual: parseIndicatorVisual(value.visual),
   };
 }
 

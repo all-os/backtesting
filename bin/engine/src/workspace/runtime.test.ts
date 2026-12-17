@@ -83,11 +83,11 @@ test("loads a new default revision without chart indicators", async () => {
   await mkdir(revisionDirectory, { recursive: true });
   try {
     const [indicators, strategy] = await Promise.all([
-      transform(createDefaultIndicatorSource([5]), {
+      transform(createDefaultIndicatorSource(), {
         loader: "ts",
         format: "esm",
       }),
-      transform(createDefaultStrategySource([5]), {
+      transform(createDefaultStrategySource(), {
         loader: "ts",
         format: "esm",
       }),
@@ -145,7 +145,7 @@ test("rejects unsupported declarative visual options in a revision", async () =>
   }
 });
 
-test("keeps legacy colliding revisions loadable but rejects them for activation", async () => {
+test("loads indicators without relying on a built-in calculator catalog", async () => {
   const workspace = await mkdtemp(join(tmpdir(), "backtest-user-runtime-"));
   const revisionId = "c".repeat(64);
   const revisionDirectory = join(workspace, "revisions", revisionId);
@@ -155,7 +155,7 @@ test("keeps legacy colliding revisions loadable but rejects them for activation"
       writeFile(
         join(revisionDirectory, "indicators.mjs"),
         `export function createIndicators() {
-          return [{ name: "ema-55", update: () => ({ value: 1, state: 1 }) }];
+          return [{ name: "custom", update: () => ({ value: 1, state: 1 }) }];
         }`,
       ),
       writeFile(
@@ -167,13 +167,7 @@ test("keeps legacy colliding revisions loadable but rejects them for activation"
     ]);
 
     const runtime = await loadUserRuntimeAt(revisionId, workspace);
-    assert.deepEqual(runtime?.indicators.map(({ name }) => name), ["ema-55"]);
-    await assert.rejects(
-      loadUserRuntimeAt(revisionId, workspace, {
-        rejectBuiltInConflicts: true,
-      }),
-      /conflicts with a built-in indicator/,
-    );
+    assert.deepEqual(runtime?.indicators.map(({ name }) => name), ["custom"]);
   } finally {
     await rm(workspace, { recursive: true, force: true });
   }

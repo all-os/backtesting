@@ -1,3 +1,5 @@
+import type { IndicatorVisual } from "@open-charts/visual";
+
 /** OHLCV data shared by the engine calculations and chart renderers. */
 export interface OhlcvBar {
   /** Unix timestamp in seconds, as expected by open-charts. */
@@ -7,23 +9,6 @@ export interface OhlcvBar {
   low: number;
   close: number;
   volume: number;
-}
-
-export type IndicatorVisualKind = "line" | "step" | "dots";
-
-/** Serializable display options; custom rendering code is not executed in UI. */
-export interface BacktestIndicatorVisual {
-  kind?: IndicatorVisualKind;
-  color?: string;
-  lineWidth?: number;
-  layer?: "background" | "foreground";
-  priceTagColor?: string;
-}
-
-export interface BacktestIndicatorVisualEntry {
-  name: string;
-  timeframe: string;
-  visual: BacktestIndicatorVisual;
 }
 
 /**
@@ -36,7 +21,7 @@ export interface BacktestIndicatorVisualEntry {
 export interface OhlcvIndicatorCalculator {
   readonly name: string;
   readonly timeframe: string;
-  readonly visual?: BacktestIndicatorVisual;
+  readonly visual?: IndicatorVisual;
   update(
     bar: OhlcvBar,
     previousState: unknown,

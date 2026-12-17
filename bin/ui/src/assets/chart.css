@@ -11,8 +11,8 @@
   height: 100%;
   overflow: hidden;
   box-sizing: border-box;
-  background: #0b0f14;
-  color: #d1d4dc;
+  background: var(--color-surface);
+  color: var(--color-text);
   font-family: var(--fontFamily, Inter, sans-serif);
 }
 
@@ -55,7 +55,7 @@
   position: relative;
   height: 24px;
   flex-shrink: 0;
-  border-top: 1px solid rgba(42, 46, 57, 0.65);
+  border-top: 1px solid var(--color-border);
 }
 
 .backtest-chart #time-axis canvas {
@@ -68,14 +68,14 @@
   position: relative;
   height: 1px;
   flex-shrink: 0;
-  background: rgba(255, 255, 255, 0.04);
+  background: color-mix(in srgb, var(--color-border) 45%, transparent);
 }
 
 .backtest-chart #scrollthumb {
   position: absolute;
   height: 1px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.18);
+  background: color-mix(in srgb, var(--color-text) 18%, transparent);
 }
 
 .backtest-chart #chart-legend {
@@ -97,7 +97,7 @@
 }
 
 .backtest-chart .chart-legend-symbol {
-  color: #d1d4dc;
+  color: var(--color-text);
   font-size: 14px;
   white-space: nowrap;
 }
@@ -118,7 +118,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  color: #d1d4dc;
+  color: var(--color-text);
   font-size: 12px;
 }
 
@@ -130,7 +130,7 @@
 
 .backtest-chart .chart-indicators-item-name {
   margin-right: 4px;
-  color: #787b86;
+  color: var(--color-muted);
 }
 
 .backtest-chart .chart-indicators-item-move-up,

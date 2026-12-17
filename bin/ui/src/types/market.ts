@@ -1,1 +1,1 @@
-export type { OhlcvBar } from "@backtest-indicators";
+export type { OhlcvBar } from "@backtest-chart";
