@@ -33,7 +33,7 @@ export async function loadIndicatorVisuals(
 ): Promise<BacktestIndicatorVisualEntry[]> {
   if (revisionId === "builtin") return [];
   if (!/^[a-f0-9]{64}$/.test(revisionId)) {
-    throw new Error("Identificador de revisión visual inválido");
+    throw new Error("Invalid visual revision ID");
   }
 
   const value: unknown = await requestJson(
@@ -44,7 +44,7 @@ export async function loadIndicatorVisuals(
     value.revision_id !== revisionId ||
     !Array.isArray(value.indicators)
   ) {
-    throw new Error("Manifiesto visual inválido");
+    throw new Error("Invalid visual manifest");
   }
   return value.indicators.map(parseIndicatorVisualEntry);
 }
@@ -61,7 +61,7 @@ export async function getWorkspaceDraft(): Promise<WorkspaceDraft> {
       (timeframe) => Number.isSafeInteger(timeframe) && timeframe > 1,
     )
   ) {
-    throw new Error("Borrador de Workspace inválido");
+    throw new Error("Invalid workspace draft");
   }
   const files = Array.isArray(value.files)
     ? value.files.filter(isWorkspaceFile)
@@ -153,7 +153,7 @@ async function requestJson<T>(
     const message =
       isRecord(value) && typeof value.error === "string"
         ? value.error
-        : `Workspace respondió HTTP ${response.status}`;
+        : `Workspace responded with HTTP ${response.status}`;
     const errors =
       isRecord(value) && Array.isArray(value.errors)
         ? value.errors.filter((entry): entry is string => typeof entry === "string")
@@ -187,7 +187,7 @@ function parseIndicatorVisualEntry(
     typeof value.timeframe !== "string" ||
     !isRecord(value.visual)
   ) {
-    throw new Error("Entrada visual de indicador inválida");
+    throw new Error("Invalid indicator visual entry");
   }
 
   const visual = value.visual;
@@ -208,7 +208,7 @@ function parseIndicatorVisualEntry(
       visual.layer !== "background" &&
       visual.layer !== "foreground")
   ) {
-    throw new Error("Opciones visuales de indicador inválidas");
+    throw new Error("Invalid indicator visual options");
   }
   for (const key of ["color", "priceTagColor"] as const) {
     const color = visual[key];
@@ -219,7 +219,7 @@ function parseIndicatorVisualEntry(
           color,
         ))
     ) {
-      throw new Error("Color visual de indicador inválido");
+      throw new Error("Invalid indicator visual color");
     }
   }
 

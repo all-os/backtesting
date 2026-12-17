@@ -640,18 +640,18 @@ onBeforeUnmount(() => {
           icon="i-lucide-chart-no-axes-combined"
           :loading="indicatorBusy"
           :disabled="indicatorDisabled"
-          :aria-label="`Indicadores del gráfico ${timeframe}`"
-          :title="`Configurar indicadores de ${timeframe}`"
+          :aria-label="`Chart indicators for ${timeframe}`"
+          :title="`Configure ${timeframe} indicators`"
           class="chart-indicators-button"
           @click="indicatorsOpen = true"
         >
-          Indicadores
+          Indicators
         </UButton>
         <USwitch
           v-model="chartEnabled"
           size="xs"
           color="neutral"
-          :aria-label="`Renderizar gráfico ${timeframe}`"
+          :aria-label="`Render ${timeframe} chart`"
           class="chart-visibility-switch"
         />
         <UButton
@@ -662,8 +662,8 @@ onBeforeUnmount(() => {
           icon="i-lucide-x"
           square
           :disabled="removeDisabled"
-          :aria-label="`Eliminar timeframe ${timeframe}`"
-          :title="`Eliminar timeframe ${timeframe}`"
+          :aria-label="`Remove ${timeframe} timeframe`"
+          :title="`Remove ${timeframe} timeframe`"
           class="chart-remove-button"
           @click="emit('remove', timeframe)"
         />
@@ -671,8 +671,8 @@ onBeforeUnmount(() => {
     </template>
     <UModal
       v-model:open="indicatorsOpen"
-      :title="`Indicadores · ${timeframe}`"
-      description="Elige qué indicadores se calculan y dibujan en este timeframe."
+      :title="`Indicators · ${timeframe}`"
+      description="Choose which indicators are calculated and drawn on this timeframe."
       :dismissible="!indicatorBusy"
       :ui="{
         content: 'border border-border bg-background',
@@ -682,14 +682,14 @@ onBeforeUnmount(() => {
     >
       <template #body>
         <p class="indicator-modal-hint">
-          Se aplica automáticamente. Si ya avanzaste, se recalcula hasta la
-          misma vela para conservar la posición y mostrar el indicador.
+          Applies automatically. If you have already advanced, it recalculates up to the
+          same candle to preserve your position and show the indicator.
         </p>
         <UAlert
           v-if="indicatorError"
           color="error"
           variant="subtle"
-          title="No se pudo aplicar el indicador"
+          title="Could not apply indicator"
           :description="indicatorError"
         />
         <UCheckbox
@@ -698,7 +698,7 @@ onBeforeUnmount(() => {
           variant="card"
           color="primary"
           :label="`EMA ${period}`"
-          :description="`Media móvil exponencial de ${period} velas.`"
+          :description="`Exponential moving average of ${period} candles.`"
           :model-value="selectedIndicators.includes(period)"
           :disabled="indicatorDisabled || indicatorBusy"
           @update:model-value="(value) => toggleIndicator(period, value)"
@@ -709,7 +709,7 @@ onBeforeUnmount(() => {
             class="indicator-applying-icon"
             aria-hidden="true"
           />
-          Aplicando y recalculando velas…
+          Applying and recalculating candles…
         </div>
       </template>
     </UModal>

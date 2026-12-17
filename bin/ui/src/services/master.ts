@@ -224,7 +224,7 @@ export async function getAvailableDatasets(): Promise<string[]> {
         /^[A-Z0-9]{1,32}$/.test(symbol),
     )
   ) {
-    throw new Error("Respuesta inválida de datasets");
+    throw new Error("Invalid datasets response");
   }
   return value.symbols as string[];
 }
@@ -377,7 +377,7 @@ export async function cancelFinish(
 
 export async function getEngineSnapshot(): Promise<EngineSnapshotResponse> {
   const value = await requestJson("/master/engine-state");
-  if (!isRecord(value)) throw new Error("Respuesta inválida de engine-state");
+  if (!isRecord(value)) throw new Error("Invalid engine-state response");
 
   const status = parseMasterView(value.status);
   const engineState =
@@ -393,7 +393,7 @@ export async function getEngineSnapshot(): Promise<EngineSnapshotResponse> {
     (pendingOpSeq !== null &&
       (!Number.isSafeInteger(pendingOpSeq) || typeof pendingOpSeq !== "number"))
   ) {
-    throw new Error("Respuesta inválida de engine-state");
+    throw new Error("Invalid engine-state response");
   }
 
   return {
@@ -416,7 +416,7 @@ export async function loadCandles(
     !Number.isSafeInteger(count) ||
     count < 0
   ) {
-    throw new RangeError("Rango de velas inválido");
+    throw new RangeError("Invalid candle range");
   }
   if (count === 0) return [];
 
@@ -445,9 +445,9 @@ export async function loadCandles(
           limit: String(limit),
         });
         const page = await requestJson(`/master/candles?${query.toString()}`);
-        if (!Array.isArray(page)) throw new Error("Página de velas inválida");
+        if (!Array.isArray(page)) throw new Error("Invalid candle page");
         if (page.length !== limit) {
-          throw new Error(`Página incompleta de velas desde ${pageFrom}`);
+          throw new Error(`Incomplete candle page starting at ${pageFrom}`);
         }
         return { pageFrom, page };
       }),
@@ -457,7 +457,7 @@ export async function loadCandles(
       for (let offset = 0; offset < page.length; offset++) {
         const entry = parseIndexedCandle(page[offset]);
         if (entry.index !== pageFrom + offset) {
-          throw new Error("Master devolvió velas fuera de orden");
+          throw new Error("Master returned candles out of order");
         }
         bars.push({
           time: entry.candle.timestamp / 1_000,
@@ -472,7 +472,7 @@ export async function loadCandles(
   }
 
   if (bars.length !== count) {
-    throw new Error(`Se esperaban ${count} velas y se recibieron ${bars.length}`);
+    throw new Error(`Expected ${count} candles but received ${bars.length}`);
   }
   return bars;
 }
@@ -489,7 +489,7 @@ export async function loadChartBars(
     count < 0 ||
     !Number.isSafeInteger(from + count)
   ) {
-    throw new RangeError("Rango de agregación de velas inválido");
+    throw new RangeError("Invalid candle aggregation range");
   }
   if (count === 0) return {};
 
@@ -547,14 +547,14 @@ async function fetchChartBarsPage(
     value.through_exclusive !== throughExclusive ||
     !isRecord(value.timeframes)
   ) {
-    throw new Error("Respuesta inválida de chart-bars");
+    throw new Error("Invalid chart-bars response");
   }
   const returnedThrough = value.through_exclusive as number;
 
   const result: Record<string, AggregatedOhlcvBar[]> = {};
   for (const [timeframe, entries] of Object.entries(value.timeframes)) {
     if (!Array.isArray(entries)) {
-      throw new Error("Serie timeframe inválida en chart-bars");
+      throw new Error("Invalid timeframe series in chart-bars");
     }
     let previousIndex = -1;
     result[timeframe] = entries.map((entry) => {
@@ -573,7 +573,7 @@ async function fetchChartBarsPage(
         !isFiniteNumber(entry.bar.close) ||
         !isFiniteNumber(entry.bar.volume)
       ) {
-        throw new Error("Barra agregada inválida en chart-bars");
+        throw new Error("Invalid aggregated bar in chart-bars");
       }
       previousIndex = entry.completedAtIndex;
       return {
@@ -603,7 +603,7 @@ export async function loadIndicatorValues(
     !Number.isSafeInteger(count) ||
     count < 0
   ) {
-    throw new RangeError("Rango de indicadores inválido");
+    throw new RangeError("Invalid indicator range");
   }
   const points: IndicatorValuePoint[] = [];
   for (let pageFrom = from; pageFrom < from + count; pageFrom += 5_000) {
@@ -615,7 +615,7 @@ export async function loadIndicatorValues(
     });
     const value = await requestJson(`/master/indicator-values?${query}`);
     if (!Array.isArray(value)) {
-      throw new Error("Respuesta inválida de indicator-values");
+      throw new Error("Invalid indicator-values response");
     }
     for (const entry of value) {
       if (
@@ -627,7 +627,7 @@ export async function loadIndicatorValues(
         (entry.completedAtIndex as number) < pageFrom ||
         (entry.completedAtIndex as number) >= pageFrom + limit
       ) {
-        throw new Error("Punto de indicador inválido");
+        throw new Error("Invalid indicator point");
       }
       points.push({
         name: entry.name,
@@ -651,7 +651,7 @@ export async function loadStrategySignals(
     !Number.isSafeInteger(count) ||
     count < 0
   ) {
-    throw new RangeError("Rango de señales inválido");
+    throw new RangeError("Invalid signal range");
   }
   const signals: StrategySignal[] = [];
   for (let pageFrom = from; pageFrom < from + count; pageFrom += 5_000) {
@@ -663,7 +663,7 @@ export async function loadStrategySignals(
     });
     const value = await requestJson(`/master/strategy-signals?${query}`);
     if (!Array.isArray(value)) {
-      throw new Error("Respuesta inválida de strategy-signals");
+      throw new Error("Invalid strategy-signals response");
     }
     for (const entry of value) {
       if (
@@ -678,7 +678,7 @@ export async function loadStrategySignals(
         !isFiniteNumber(entry.fastValue) ||
         !isFiniteNumber(entry.slowValue)
       ) {
-        throw new Error("Señal de estrategia inválida");
+        throw new Error("Invalid strategy signal");
       }
       signals.push(entry as unknown as StrategySignal);
     }
@@ -697,7 +697,7 @@ export async function loadExecutionIntents(
     !Number.isSafeInteger(count) ||
     count < 0
   ) {
-    throw new RangeError("Rango de ejecuciones inválido");
+    throw new RangeError("Invalid executions range");
   }
   if (count === 0) return [];
 
@@ -718,7 +718,7 @@ export async function loadExecutionIntents(
       `/master/execution-intents?${query.toString()}`,
     );
     if (!Array.isArray(page)) {
-      throw new Error("Página de ejecuciones inválida");
+      throw new Error("Invalid executions page");
     }
     intents.push(...page.map(parseExecutionIntent));
   }
@@ -742,7 +742,7 @@ async function requestJson(
     const message =
       isRecord(value) && typeof value.error === "string"
         ? value.error
-        : `Master respondió HTTP ${response.status}`;
+        : `Master responded with HTTP ${response.status}`;
     throw new Error(message);
   }
   return value;
@@ -765,7 +765,7 @@ function parseMasterView(value: unknown): MasterView {
     typeof value.can_prev !== "boolean" ||
     typeof value.can_next !== "boolean"
   ) {
-    throw new Error("Respuesta inválida de Master");
+    throw new Error("Invalid Master response");
   }
 
   return {
@@ -797,7 +797,7 @@ function parsePlaybackSettings(value: unknown): PlaybackSettings {
     value.batch_size > MAX_FINISH_BATCH_SIZE ||
     typeof value.limit_view_updates !== "boolean"
   ) {
-    throw new Error("Respuesta inválida de configuración de reproducción");
+    throw new Error("Invalid playback settings response");
   }
   return {
     playing: value.playing,
@@ -816,7 +816,7 @@ function parseEngineState(value: unknown): EngineState {
     !isRecord(value.indicator.latestByIndicatorAndTimeframe) ||
     !isRecord(value.executor)
   ) {
-    throw new Error("Estado del engine inválido");
+    throw new Error("Invalid engine state");
   }
 
   const timeframes = value.aggregator.timeframes.map((timeframe) => {
@@ -825,7 +825,7 @@ function parseEngineState(value: unknown): EngineState {
       typeof timeframe.label !== "string" ||
       typeof timeframe.minutes !== "number"
     ) {
-      throw new Error("Timeframe inválido en engine-state");
+      throw new Error("Invalid timeframe in engine-state");
     }
     return { label: timeframe.label, minutes: timeframe.minutes };
   });
@@ -855,7 +855,7 @@ function parseExecutorState(value: Record<string, unknown>): ExecutorState {
     !Number.isSafeInteger(value.closedTrades) ||
     (value.closedTrades as number) < 0
   ) {
-    throw new Error("Estado del executor inválido");
+    throw new Error("Invalid executor state");
   }
 
   let position: ExecutorPosition | null = null;
@@ -873,7 +873,7 @@ function parseExecutorState(value: Record<string, unknown>): ExecutorState {
       typeof rawPosition.strategy !== "string" ||
       typeof rawPosition.timeframe !== "string"
     ) {
-      throw new Error("Posición del executor inválida");
+      throw new Error("Invalid executor position");
     }
     position = {
       quantity: rawPosition.quantity,
@@ -904,7 +904,7 @@ function parseExecutionIntent(value: unknown): ExecutionIntent {
     value.type !== "fill" ||
     !isRecord(value.payload)
   ) {
-    throw new Error("Ejecución inválida");
+    throw new Error("Invalid execution");
   }
   const payload = value.payload;
   if (
@@ -926,7 +926,7 @@ function parseExecutionIntent(value: unknown): ExecutionIntent {
       !isFiniteNumber(payload.positionQuantity)) ||
     (payload.entryPrice !== null && !isFiniteNumber(payload.entryPrice))
   ) {
-    throw new Error("Ejecución inválida");
+    throw new Error("Invalid execution");
   }
   return value as unknown as ExecutionIntent;
 }
@@ -940,7 +940,7 @@ function parseMasterUpdate(value: unknown): MasterUpdate {
     !Array.isArray(value.indicator_values) ||
     !Array.isArray(value.strategy_signals)
   ) {
-    throw new Error("Actualización WebSocket inválida");
+    throw new Error("Invalid WebSocket update");
   }
 
   const engineState =
@@ -953,7 +953,7 @@ function parseMasterUpdate(value: unknown): MasterUpdate {
       (entry.value !== null && !isFiniteNumber(entry.value)) ||
       !Number.isSafeInteger(entry.completedAtIndex)
     ) {
-      throw new Error("Punto de indicador inválido en actualización WebSocket");
+      throw new Error("Invalid indicator point in WebSocket update");
     }
     return {
       name: entry.name,
@@ -973,7 +973,7 @@ function parseMasterUpdate(value: unknown): MasterUpdate {
       !isFiniteNumber(entry.fastValue) ||
       !isFiniteNumber(entry.slowValue)
     ) {
-      throw new Error("Señal inválida en actualización WebSocket");
+      throw new Error("Invalid signal in WebSocket update");
     }
     return entry as unknown as StrategySignal;
   });
@@ -1014,7 +1014,7 @@ function parseFinishProgress(value: unknown): FinishProgress {
       !Number.isSafeInteger(value.processed_index)) ||
     (value.error !== null && typeof value.error !== "string")
   ) {
-    throw new Error("Respuesta inválida de progreso Finish");
+    throw new Error("Invalid Finish progress response");
   }
   return {
     finish_id: value.finish_id,
@@ -1040,7 +1040,7 @@ function parseCursorReplayProgress(value: unknown): CursorReplayProgress {
         typeof value.processed_index !== "number")) ||
     (value.error !== null && typeof value.error !== "string")
   ) {
-    throw new Error("Respuesta inválida del recálculo acelerado");
+    throw new Error("Invalid fast replay response");
   }
   return {
     replay_id: value.replay_id,
@@ -1053,7 +1053,7 @@ function parseCursorReplayProgress(value: unknown): CursorReplayProgress {
 
 function parseIndexedCandle(value: unknown): IndexedCandle {
   if (!isRecord(value) || !Number.isSafeInteger(value.index)) {
-    throw new Error("Vela indexada inválida");
+    throw new Error("Invalid indexed candle");
   }
   return {
     index: value.index as number,
@@ -1071,7 +1071,7 @@ function parseCandle(value: unknown): MasterCandle {
     !isFiniteNumber(value.close) ||
     !isFiniteNumber(value.volume)
   ) {
-    throw new Error("Vela OHLCV inválida");
+    throw new Error("Invalid OHLCV candle");
   }
 
   return {

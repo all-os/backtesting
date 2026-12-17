@@ -74,7 +74,7 @@ const isOpen = computed({
   set: (value: boolean) => {
     if (!value && props.deferApply && dirty.value) {
       statusKind.value = "info";
-      statusMessage.value = "Guarda los cambios antes de cerrar el editor.";
+      statusMessage.value = "Save your changes before closing the editor.";
       return;
     }
     emit("update:open", value);
@@ -190,7 +190,7 @@ async function saveDraft() {
     await persistDraft();
     emit("saved");
     statusKind.value = "success";
-    statusMessage.value = "Borrador guardado en tu entorno.";
+    statusMessage.value = "Draft saved to your workspace.";
   } catch (error) {
     showError(error);
   } finally {
@@ -208,8 +208,8 @@ async function validateDraft() {
     diagnostics.value = result.errors;
     statusKind.value = result.valid ? "success" : "error";
     statusMessage.value = result.valid
-      ? "La revisión pasó la validación."
-      : "Corrige los errores antes de aplicar.";
+      ? "The revision passed validation."
+      : "Fix the errors before applying.";
   } catch (error) {
     showError(error);
   } finally {
@@ -226,7 +226,7 @@ async function applyDraft() {
     savedSources.indicators = sources.indicators;
     savedSources.strategy = sources.strategy;
     statusKind.value = "success";
-    statusMessage.value = `Cambios aplicados. Revisión ${result.revision_id.slice(0, 12)}…; el backtest se reinició.`;
+    statusMessage.value = `Changes applied. Revision ${result.revision_id.slice(0, 12)}…; the backtest was restarted.`;
     emit("applied");
   } catch (error) {
     showError(error);
@@ -245,8 +245,8 @@ async function prepareDraft() {
     diagnostics.value = result.errors;
     statusKind.value = result.valid ? "success" : "error";
     statusMessage.value = result.valid
-      ? "Configuración guardada y validada. Se aplicará al iniciar el backtest."
-      : "Corrige los errores antes de iniciar el backtest.";
+      ? "Configuration saved and validated. It will be applied when the backtest starts."
+      : "Fix the errors before starting the backtest.";
     if (result.valid) emit("prepared");
   } catch (error) {
     showError(error);
@@ -260,7 +260,7 @@ function showError(error: unknown) {
     error instanceof WorkspaceError ? error.diagnostics : [];
   statusKind.value = "error";
   statusMessage.value =
-    error instanceof Error ? error.message : "Error inesperado";
+    error instanceof Error ? error.message : "Unexpected error";
 }
 
 function formatTimeframe(minutes: number): string {
@@ -498,8 +498,8 @@ onUnmounted(() => {
           variant="outline"
           size="sm"
           square
-          aria-label="Cerrar editor"
-          title="Cerrar editor"
+          aria-label="Close editor"
+          title="Close editor"
           @click="isOpen = false"
         >
           <span class="editor-close-ear-grip" aria-hidden="true" />
@@ -531,7 +531,7 @@ onUnmounted(() => {
                     :disabled="busy || !dirty"
                     @click="saveDraft"
                   >
-                    Guardar
+                    Save
                   </UButton>
                   <UButton
                     size="xs"
@@ -541,7 +541,7 @@ onUnmounted(() => {
                     :disabled="busy"
                     @click="validateDraft"
                   >
-                    Validar
+                    Validate
                   </UButton>
                   <UButton
                     v-if="deferApply"
@@ -551,7 +551,7 @@ onUnmounted(() => {
                     :disabled="busy || backtestBusy || !hasTimeframes"
                     @click="prepareDraft"
                   >
-                    Guardar y volver
+                    Save and go back
                   </UButton>
                   <UButton
                     v-else
@@ -561,7 +561,7 @@ onUnmounted(() => {
                     :disabled="busy || backtestBusy || !hasTimeframes"
                     @click="applyDraft"
                   >
-                    Aplicar y reiniciar
+                    Apply and restart
                   </UButton>
                 </div>
               </div>
@@ -583,7 +583,7 @@ onUnmounted(() => {
           </template>
 
           <template #explorer>
-            <aside class="explorer-pane" aria-label="Archivos editables">
+            <aside class="explorer-pane" aria-label="Editable files">
               <FileExplorer @select="selectFile" />
             </aside>
           </template>
@@ -597,7 +597,7 @@ onUnmounted(() => {
           class="resize-edge"
           role="separator"
           tabindex="0"
-          aria-label="Cambiar ancho del editor"
+          aria-label="Resize editor"
           aria-orientation="vertical"
           @pointerdown="startPanelResize"
           @keydown.left.prevent="panelWidth = clampPanelWidth(panelWidth + 24)"

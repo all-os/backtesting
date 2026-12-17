@@ -115,13 +115,13 @@ function managedSectionRange(source: string) {
   if (start < 0 && end < 0) return null;
   if (start < 0 || end < 0) {
     throw new Error(
-      "indicators.ts no contiene la sección administrada por el selector de gráficos.",
+      "indicators.ts does not contain the section managed by the chart selector.",
     );
   }
 
   const contentStart = source.indexOf("\n", start);
   if (contentStart < 0 || contentStart > end) {
-    throw new Error("La sección de indicadores del gráfico está dañada.");
+    throw new Error("The chart indicator section is corrupted.");
   }
 
   return { contentStart: contentStart + 1, contentEnd: end };
@@ -134,7 +134,7 @@ function ensureManagedSection(source: string, required: boolean): string {
     /export function createIndicators\(\)\s*:\s*BacktestIndicatorCalculator\[\]\s*\{\s*return\s*\[\]\s*;\s*\}/;
   if (!emptyFactory.test(source)) {
     throw new Error(
-      "Para usar el selector, indicators.ts debe conservar createIndicators() vacío o la sección administrada.",
+      "To use the selector, indicators.ts must keep createIndicators() empty or preserve the managed section.",
     );
   }
 

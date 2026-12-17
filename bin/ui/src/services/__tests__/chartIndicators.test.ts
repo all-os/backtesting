@@ -69,6 +69,6 @@ test("replaces only the chart-managed section and rejects missing markers", () =
         "export function createIndicators() { return customIndicators; }",
         [{ timeframe: "15m", period: 200 }],
       ),
-    /debe conservar createIndicators/,
+    /must preserve createIndicators/,
   );
 });

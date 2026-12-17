@@ -89,9 +89,9 @@ watch(
 <template>
   <div class="file-explorer">
     <header class="explorer-toolbar">
-      <div class="explorer-location" aria-label="Archivos editables">
+      <div class="explorer-location" aria-label="Editable files">
         <UIcon name="i-lucide-folder" aria-hidden="true" />
-        <span>Mis archivos de backtest</span>
+        <span>My backtest files</span>
       </div>
       <UInput
         v-model="search"
@@ -99,8 +99,8 @@ watch(
         icon="i-lucide-search"
         size="xs"
         color="neutral"
-        placeholder="Buscar archivos"
-        aria-label="Buscar archivos"
+        placeholder="Search files"
+        aria-label="Search files"
       />
     </header>
 
