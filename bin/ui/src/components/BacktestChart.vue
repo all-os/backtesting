@@ -26,6 +26,10 @@ import type { IndicatorVisual } from "@open-charts/visual";
 import type { AggregatedOhlcvBar } from "@/services/aggregateOhlcv";
 import type { IndicatorValuePoint } from "@/services/master";
 import { useBacktestStore } from "@/stores/backtest";
+import {
+  COLOR_THEME,
+  OPEN_CHARTS_COLORS,
+} from "../../../shared/theme/colors";
 
 interface IndicatorPoint {
   time: number;
@@ -47,16 +51,7 @@ interface IndicatorPane {
   label: string;
 }
 
-const COLORS = [
-  "#00FFFF",
-  "#1E90FF",
-  "#FFD700",
-  "#FF00FF",
-  "#00BFFF",
-  "#3CB371",
-  "#ADFF2F",
-  "#F08080",
-];
+const COLORS = COLOR_THEME.indicatorSeries;
 const MAX_RETAINED_CHART_BARS = 1_000;
 const MAX_SERIES_UPDATES_PER_FRAME = 5_000;
 
@@ -209,45 +204,10 @@ function withChartSynchronizationPaused<T>(operation: () => T): T {
 }
 
 function applyChartOptions(instance: ChartEngine, title: string): void {
-  const colors = {
-    background: themeColor("surface", "#0e101a"),
-    floating: themeColor("floating", "rgb(24 27 39 / 0.92)"),
-    border: themeColor("border", "rgb(255 255 255 / 0.09)"),
-    text: themeColor("text", "#f4f6fc"),
-    muted: themeColor("muted", "#9fa4b3"),
-    fast: themeColor("fast", "#3987e5"),
-    slow: themeColor("slow", "#c98500"),
-    up: themeColor("up", "#26a69a"),
-    down: themeColor("down", "#ef5350"),
-  };
   instance.api.applyOptions({
     legend: title,
     barWidth: 8,
-    colors: {
-      bg: colors.background,
-      bg2: colors.background,
-      bg3: colors.floating,
-      grid: colors.border,
-      gridAlt: colors.border,
-      text: colors.text,
-      textDim: colors.muted,
-      bull: colors.up,
-      bear: colors.down,
-      bullDim: `color-mix(in srgb, ${colors.up} 15%, transparent)`,
-      bearDim: `color-mix(in srgb, ${colors.down} 15%, transparent)`,
-      line: colors.fast,
-      area1: `color-mix(in srgb, ${colors.fast} 28%, transparent)`,
-      area2: "transparent",
-      ma: colors.slow,
-      bb: colors.fast,
-      bbFill: `color-mix(in srgb, ${colors.fast} 5%, transparent)`,
-      cross: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
-      crossPt: colors.fast,
-      vol: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
-      volBull: `color-mix(in srgb, ${colors.up} 30%, transparent)`,
-      volBear: `color-mix(in srgb, ${colors.down} 30%, transparent)`,
-      accent: colors.fast,
-    },
+    colors: OPEN_CHARTS_COLORS,
   });
 }
 
@@ -573,14 +533,6 @@ function seriesKey(name: string, timeframe: string): string {
   return `user-${encode(name)}-${encode(timeframe)}`;
 }
 
-function themeColor(token: string, fallback: string): string {
-  return (
-    getComputedStyle(document.documentElement)
-      .getPropertyValue(`--color-${token}`)
-      .trim() || fallback
-  );
-}
-
 function colorFor(value: string): string {
   let hash = 0;
   for (const char of value) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
@@ -748,11 +700,11 @@ onMounted(() => {
       ...ohlc,
       id: `ohlc-${props.timeframe}`,
       label: `OHLC · ${props.timeframe}`,
-      priceTagColor: themeColor("fast", "#3987e5"),
+      priceTagColor: COLOR_THEME.ui.fast,
       params: {
         ...((ohlc.params ?? {}) as Record<string, unknown>),
-        bullColor: themeColor("up", "#26a69a"),
-        bearColor: themeColor("down", "#ef5350"),
+        bullColor: COLOR_THEME.ui.up,
+        bearColor: COLOR_THEME.ui.down,
       },
     } as AnySeriesDefinition;
     registeredSeries.set(
@@ -998,7 +950,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-width: 0;
   min-height: 108px;
-  border-top: 1px solid rgb(255 255 255 / 0.1);
+  border-top: 1px solid var(--theme-chart-pane-border);
 }
 
 .indicator-pane-chart {
@@ -1012,9 +964,9 @@ onBeforeUnmount(() => {
   height: 100%;
   min-height: 220px;
   overflow: hidden;
-  border: 1px solid rgb(255 255 255 / 0.12);
+  border: 1px solid var(--theme-border-strong);
   border-radius: 12px;
-  box-shadow: 0 40px 120px -50px rgb(0 0 0 / 0.9);
+  box-shadow: 0 40px 120px -50px var(--theme-shadow);
 }
 
 :deep([data-slot="header"]) {

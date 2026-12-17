@@ -17,6 +17,7 @@ import "monaco-editor/language/css/monaco.contribution";
 import "monaco-editor/language/html/monaco.contribution";
 import "monaco-editor/language/json/monaco.contribution";
 import "../../node_modules/monaco-editor/min/vs/editor/editor.main.css";
+import { COLOR_THEME } from "../../../shared/theme/colors";
 import FileExplorer from "@/components/FileExplorer.vue";
 import { INDICATOR_VISUAL_TYPE_DECLARATIONS } from "@open-charts/visual";
 import {
@@ -383,21 +384,22 @@ onMounted(async () => {
   await loadDraft();
   refreshSdkTypes();
   if (editorHost.value) {
+    const colors = COLOR_THEME.editor;
     monaco.editor.defineTheme("backtest-dark", {
       base: "vs-dark",
       inherit: true,
       rules: [],
       colors: {
-        "editor.background": "#0e101a",
-        "editor.foreground": "#f4f6fc",
-        "editorLineNumber.foreground": "#9fa4b3",
-        "editorLineNumber.activeForeground": "#f4f6fc",
-        "editorCursor.foreground": "#f4f6fc",
-        "editor.selectionBackground": "#3987e580",
-        "editor.inactiveSelectionBackground": "#3987e540",
-        "editor.lineHighlightBackground": "#151722",
-        "editorIndentGuide.background1": "#ffffff12",
-        "editorIndentGuide.activeBackground1": "#ffffff24",
+        "editor.background": colors.background,
+        "editor.foreground": colors.foreground,
+        "editorLineNumber.foreground": colors.lineNumber,
+        "editorLineNumber.activeForeground": colors.activeLineNumber,
+        "editorCursor.foreground": colors.cursor,
+        "editor.selectionBackground": colors.selection,
+        "editor.inactiveSelectionBackground": colors.inactiveSelection,
+        "editor.lineHighlightBackground": colors.lineHighlight,
+        "editorIndentGuide.background1": colors.indentGuide,
+        "editorIndentGuide.activeBackground1": colors.activeIndentGuide,
       },
     });
     editorInstance = monaco.editor.create(editorHost.value, {

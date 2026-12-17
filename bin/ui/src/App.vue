@@ -2535,7 +2535,7 @@ watch(timeframeRemovalOpen, (open) => {
   justify-content: space-between;
   gap: 16px;
   padding: 12px;
-  border: 1px solid rgb(255 255 255 / 0.12);
+  border: 1px solid var(--theme-border-strong);
   border-radius: 10px;
   background: var(--color-surface);
 }
@@ -2614,11 +2614,11 @@ watch(timeframeRemovalOpen, (open) => {
 
 .initial-loading-card {
   width: min(100%, 520px);
-  border: 1px solid rgb(255 255 255 / 0.12);
+  border: 1px solid var(--theme-border-strong);
   border-radius: 24px;
   background: var(--color-surface);
   color: var(--color-text);
-  box-shadow: 0 40px 90px -50px rgb(0 0 0 / 0.9);
+  box-shadow: 0 40px 90px -50px var(--theme-shadow);
 }
 
 .initial-loading-content {
@@ -2702,11 +2702,11 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .setup-card {
-  border: 1px solid rgb(255 255 255 / 0.12);
+  border: 1px solid var(--theme-border-strong);
   border-radius: 24px;
   background: var(--color-surface);
   color: var(--color-text);
-  box-shadow: 0 40px 90px -50px rgb(0 0 0 / 0.9);
+  box-shadow: 0 40px 90px -50px var(--theme-shadow);
 }
 
 .setup-card-content {
@@ -2846,7 +2846,7 @@ watch(timeframeRemovalOpen, (open) => {
   min-width: 0;
   padding: 0 16px;
   border-bottom: 1px solid var(--color-border);
-  background: rgb(7 8 14 / 0.72);
+  background: var(--theme-header-overlay);
   backdrop-filter: blur(20px);
 }
 
@@ -3034,7 +3034,7 @@ watch(timeframeRemovalOpen, (open) => {
   border: 1px solid var(--color-border);
   border-radius: 24px;
   background: var(--color-featured-surface);
-  box-shadow: 0 40px 120px -40px rgb(0 0 0 / 0.9);
+  box-shadow: 0 40px 120px -40px var(--theme-shadow);
 }
 
 .finish-progress-eyebrow {
@@ -3246,7 +3246,7 @@ watch(timeframeRemovalOpen, (open) => {
   min-height: 20px;
   justify-content: center;
   padding: 0;
-  border: 1px solid rgb(255 255 255 / 0.18);
+  border: 1px solid var(--theme-border-resize);
   border-radius: 5px;
   background: color-mix(in srgb, var(--app-background) 86%, transparent);
   cursor: nwse-resize;
