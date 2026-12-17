@@ -3004,7 +3004,7 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .last-price {
-  flex: 0 0 104px;
+  flex: 0 0 72px;
   white-space: nowrap;
 }
 
@@ -3551,7 +3551,7 @@ watch(timeframeRemovalOpen, (open) => {
   }
 
   .last-price {
-    flex: 0 1 82px;
+    flex: 0 1 64px;
   }
 
   .replay-button {
