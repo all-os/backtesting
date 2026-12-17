@@ -3,7 +3,7 @@
 
 @theme {
   --color-background: #07080e;
-  --color-background-glow: rgb(70 90 145 / 0.15);
+  --color-background-glow: rgb(82 106 174 / 0.24);
   --color-surface: #0e101a;
   --color-featured-surface: #151722;
   --color-floating: rgb(24 27 39 / 0.92);
@@ -42,13 +42,7 @@
 
 body {
   margin: 0;
-  background:
-    radial-gradient(
-      ellipse 70% 620px at 50% 0,
-      var(--color-background-glow),
-      transparent
-    ),
-    var(--color-background);
+  background: var(--color-background);
   color: var(--color-text);
   font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   -webkit-font-smoothing: antialiased;

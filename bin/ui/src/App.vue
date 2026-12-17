@@ -2167,13 +2167,7 @@ watch(timeframeRemovalOpen, (open) => {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
-  background:
-    radial-gradient(
-      ellipse 70% 620px at 50% 0,
-      var(--color-background-glow),
-      transparent
-    ),
-    var(--color-background);
+  background: var(--color-background);
 }
 
 .app--welcome {
@@ -2187,13 +2181,7 @@ watch(timeframeRemovalOpen, (open) => {
   min-height: 100dvh;
   place-items: center;
   padding: clamp(24px, 6vw, 72px);
-  background:
-    radial-gradient(
-      ellipse 70% 620px at 50% 0,
-      var(--color-background-glow),
-      transparent
-    ),
-    var(--color-background);
+  background: var(--color-background);
 }
 
 .welcome-content {
@@ -2693,7 +2681,23 @@ watch(timeframeRemovalOpen, (open) => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--color-background);
+  background:
+    radial-gradient(
+      ellipse 70% 90% at 50% 0,
+      var(--color-background-glow),
+      transparent 78%
+    ),
+    radial-gradient(
+      ellipse 52% 58% at 100% 100%,
+      color-mix(in srgb, var(--color-background-glow) 62%, transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      ellipse 40% 48% at 0% 60%,
+      color-mix(in srgb, var(--color-background-glow) 42%, transparent),
+      transparent 75%
+    ),
+    var(--color-background);
 }
 
 .chart-grid {
