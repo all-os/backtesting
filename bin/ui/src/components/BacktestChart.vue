@@ -249,7 +249,7 @@ function createIndicatorPaneChart(pane: IndicatorPane): void {
   if (!host || indicatorPaneCharts.has(pane.id)) return;
 
   const instance = createChart(host);
-  applyChartOptions(instance, `${pane.label} · ${props.timeframe}`);
+  applyChartOptions(instance, "");
   if (!chartEnabled.value) instance.core.pauseLoop();
   indicatorPaneCharts.set(pane.id, instance);
   connectChart(instance);
@@ -869,7 +869,6 @@ onBeforeUnmount(() => {
         class="indicator-pane"
         :aria-label="`${pane.label} indicator pane`"
       >
-        <div class="indicator-pane-title">{{ pane.label }}</div>
         <div
           :ref="(element) => setIndicatorPaneHost(pane.id, element)"
           class="backtest-chart indicator-pane-chart"
@@ -903,21 +902,11 @@ onBeforeUnmount(() => {
 
 .indicator-pane {
   display: flex;
-  flex: 0 0 148px;
+  flex: 0 0 128px;
   flex-direction: column;
   min-width: 0;
-  min-height: 128px;
+  min-height: 108px;
   border-top: 1px solid rgb(255 255 255 / 0.1);
-}
-
-.indicator-pane-title {
-  flex: 0 0 20px;
-  padding: 3px 8px 0;
-  color: var(--color-muted);
-  font-size: 0.625rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  line-height: 1rem;
 }
 
 .indicator-pane-chart {
