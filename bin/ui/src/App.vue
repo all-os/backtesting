@@ -1558,6 +1558,7 @@ watch(timeframeRemovalOpen, (open) => {
                 timeframeRemovalBusy ||
                 workspaceReplayBusy
               "
+              @indicators="openEditor"
               @remove="requestTimeframeRemoval"
             />
           </div>

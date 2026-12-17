@@ -70,6 +70,7 @@ const props = defineProps<{
   removeDisabled?: boolean;
 }>();
 const emit = defineEmits<{
+  indicators: [];
   remove: [timeframe: string];
 }>();
 const indicatorPanes = computed<IndicatorPane[]>(() => {
@@ -828,10 +829,29 @@ onBeforeUnmount(() => {
   >
     <template #header>
       <div class="chart-heading">
-        <strong>{{ store.symbol ?? "Backtest" }}</strong>
-        <UBadge color="neutral" variant="soft" size="xs">
+        <UBadge
+          color="primary"
+          variant="subtle"
+          size="xs"
+          class="font-semibold"
+        >
           {{ timeframe }}
         </UBadge>
+        <USeparator
+          orientation="vertical"
+          decorative
+          class="h-4"
+        />
+        <UButton
+          type="button"
+          size="xs"
+          color="primary"
+          variant="ghost"
+          class="rounded-sm font-normal"
+          @click="emit('indicators')"
+        >
+          Indicators
+        </UButton>
         <USwitch
           v-model="chartEnabled"
           size="xs"
@@ -969,7 +989,4 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
 }
 
-.chart-heading span {
-  color: var(--color-muted);
-}
 </style>
