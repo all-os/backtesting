@@ -78,6 +78,14 @@
   background: color-mix(in srgb, var(--color-text) 18%, transparent);
 }
 
+.backtest-chart:not(.backtest-chart--time-axis-visible) #time-axis {
+  display: none;
+}
+
+.backtest-chart:not(.backtest-chart--scrollbar-visible) #scrollbar {
+  display: none;
+}
+
 .backtest-chart #chart-legend {
   position: absolute;
   top: 8px;

@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import {
+  type ComponentPublicInstance,
   computed,
   nextTick,
   onBeforeUnmount,
   onMounted,
   ref,
+  shallowRef,
   watch,
 } from "vue";
 import {
@@ -40,6 +42,11 @@ interface IndicatorTooltip {
   color: string;
 }
 
+interface IndicatorPane {
+  id: string;
+  label: string;
+}
+
 const COLORS = [
   "#00FFFF",
   "#1E90FF",
@@ -54,14 +61,46 @@ const MAX_RETAINED_CHART_BARS = 2_000;
 const MAX_SERIES_UPDATES_PER_FRAME = 5_000;
 
 const chartEl = ref<HTMLElement | null>(null);
-const chart = ref<ChartEngine | null>(null);
+const chart = shallowRef<ChartEngine | null>(null);
 const chartEnabled = ref(true);
 const store = useBacktestStore();
+const props = defineProps<{
+  timeframe: string;
+  followLatest?: boolean;
+  removeDisabled?: boolean;
+}>();
+const emit = defineEmits<{
+  remove: [timeframe: string];
+}>();
+const indicatorPanes = computed<IndicatorPane[]>(() => {
+  const panes = new Map<string, IndicatorPane>();
+  for (const entry of store.indicatorVisuals) {
+    const paneId = entry.visual.paneId;
+    if (
+      entry.timeframe !== props.timeframe ||
+      paneId === undefined ||
+      paneId.toLowerCase() === "price" ||
+      panes.has(paneId)
+    ) {
+      continue;
+    }
+    panes.set(paneId, {
+      id: paneId,
+      label: paneId.replace(/[-_]+/g, " ").toUpperCase(),
+    });
+  }
+  return [...panes.values()];
+});
 const registeredSeries = new Map<string, AnyChartSeries>();
+const seriesPaneByKey = new Map<string, string>();
 const indicatorValuesBySeries = new Map<
   string,
   Map<number, number | null>
 >();
+const indicatorPaneHosts = new Map<string, HTMLElement>();
+const indicatorPaneCharts = new Map<string, ChartEngine>();
+const chartResizeObservers = new Map<ChartEngine, ResizeObserver>();
+const chartUnsubscribers = new Map<ChartEngine, () => void>();
 const timeByCompletedIndex = new Map<number, number>();
 let windowBars: OhlcvBar[] = [];
 let lastRenderedCursor = Number.NEGATIVE_INFINITY;
@@ -71,19 +110,191 @@ let indicatorBarSource: AggregatedOhlcvBar[] | null = null;
 let indexedIndicatorBarCount = 0;
 let indexedIndicatorPoints: readonly IndicatorValuePoint[] = [];
 let indexedIndicatorPointCount = 0;
-let chartResizeObserver: ResizeObserver | null = null;
 let chartUpdateFrame: number | null = null;
-const props = defineProps<{
-  timeframe: string;
-  followLatest?: boolean;
-  removeDisabled?: boolean;
-}>();
-const emit = defineEmits<{
-  remove: [timeframe: string];
-}>();
+let synchronizingCharts = false;
 const chartTitle = computed(
   () => `OHLC · ${props.timeframe}`,
 );
+
+function chartsInGroup(): ChartEngine[] {
+  const instances: ChartEngine[] = [];
+  if (chart.value) instances.push(chart.value);
+  for (const instance of indicatorPaneCharts.values()) {
+    instances.push(instance);
+  }
+  return instances;
+}
+
+function connectChart(instance: ChartEngine): void {
+  const unsubscribe = instance.subscribe((event) => {
+    if (synchronizingCharts) return;
+    if (event.type !== "time:viewport" && event.type !== "time:crosshair") {
+      return;
+    }
+
+    synchronizingCharts = true;
+    try {
+      for (const peer of chartsInGroup()) {
+        if (peer === instance) continue;
+        if (event.type === "time:viewport") {
+          if (
+            peer.viewStart === event.viewport.viewStart &&
+            peer.viewEnd === event.viewport.viewEnd &&
+            peer.barWidth === event.viewport.barWidth
+          ) {
+            continue;
+          }
+          peer.timeScale.setViewport(event.viewport);
+        } else {
+          peer.timeScale.setCrosshairIndex(event.index);
+        }
+      }
+    } finally {
+      synchronizingCharts = false;
+    }
+  });
+  chartUnsubscribers.set(instance, unsubscribe);
+}
+
+function syncViewportFromMain(): void {
+  const source = chart.value;
+  if (!source) return;
+  const viewport = {
+    viewStart: source.viewStart,
+    viewEnd: source.viewEnd,
+    barWidth: source.barWidth,
+  };
+  const wasSynchronizing = synchronizingCharts;
+  synchronizingCharts = true;
+  try {
+    for (const peer of chartsInGroup()) {
+      if (
+        peer !== source &&
+        (peer.viewStart !== viewport.viewStart ||
+          peer.viewEnd !== viewport.viewEnd ||
+          peer.barWidth !== viewport.barWidth)
+      ) {
+        peer.timeScale.setViewport(viewport);
+      }
+    }
+  } finally {
+    synchronizingCharts = wasSynchronizing;
+  }
+}
+
+function withChartSynchronizationPaused<T>(operation: () => T): T {
+  const wasSynchronizing = synchronizingCharts;
+  synchronizingCharts = true;
+  try {
+    return operation();
+  } finally {
+    synchronizingCharts = wasSynchronizing;
+    if (!wasSynchronizing) syncViewportFromMain();
+  }
+}
+
+function applyChartOptions(instance: ChartEngine, title: string): void {
+  const colors = {
+    background: themeColor("surface", "#0e101a"),
+    floating: themeColor("floating", "rgb(24 27 39 / 0.92)"),
+    border: themeColor("border", "rgb(255 255 255 / 0.09)"),
+    text: themeColor("text", "#f4f6fc"),
+    muted: themeColor("muted", "#9fa4b3"),
+    fast: themeColor("fast", "#3987e5"),
+    slow: themeColor("slow", "#c98500"),
+    up: themeColor("up", "#26a69a"),
+    down: themeColor("down", "#ef5350"),
+  };
+  instance.api.applyOptions({
+    legend: title,
+    barWidth: 8,
+    colors: {
+      bg: colors.background,
+      bg2: colors.background,
+      bg3: colors.floating,
+      grid: colors.border,
+      gridAlt: colors.border,
+      text: colors.text,
+      textDim: colors.muted,
+      bull: colors.up,
+      bear: colors.down,
+      bullDim: `color-mix(in srgb, ${colors.up} 15%, transparent)`,
+      bearDim: `color-mix(in srgb, ${colors.down} 15%, transparent)`,
+      line: colors.fast,
+      area1: `color-mix(in srgb, ${colors.fast} 28%, transparent)`,
+      area2: "transparent",
+      ma: colors.slow,
+      bb: colors.fast,
+      bbFill: `color-mix(in srgb, ${colors.fast} 5%, transparent)`,
+      cross: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
+      crossPt: colors.fast,
+      vol: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
+      volBull: `color-mix(in srgb, ${colors.up} 30%, transparent)`,
+      volBear: `color-mix(in srgb, ${colors.down} 30%, transparent)`,
+      accent: colors.fast,
+    },
+  });
+}
+
+function observeChart(instance: ChartEngine, host: HTMLElement): void {
+  const observer = new ResizeObserver(() => {
+    if (chartsInGroup().includes(instance)) instance.core.resize();
+  });
+  observer.observe(host);
+  chartResizeObservers.set(instance, observer);
+}
+
+function createIndicatorPaneChart(pane: IndicatorPane): void {
+  const host = indicatorPaneHosts.get(pane.id);
+  if (!host || indicatorPaneCharts.has(pane.id)) return;
+
+  const instance = createChart(host);
+  applyChartOptions(instance, `${pane.label} · ${props.timeframe}`);
+  if (!chartEnabled.value) instance.core.pauseLoop();
+  indicatorPaneCharts.set(pane.id, instance);
+  connectChart(instance);
+  observeChart(instance, host);
+}
+
+function disposeIndicatorPaneChart(paneId: string): void {
+  const instance = indicatorPaneCharts.get(paneId);
+  if (!instance) return;
+
+  for (const peer of chartsInGroup()) {
+    if (peer !== instance) peer.timeScale.setCrosshairIndex(null);
+  }
+  chartUnsubscribers.get(instance)?.();
+  chartUnsubscribers.delete(instance);
+  chartResizeObservers.get(instance)?.disconnect();
+  chartResizeObservers.delete(instance);
+  for (const [key, seriesPaneId] of seriesPaneByKey) {
+    if (seriesPaneId === paneId) registeredSeries.delete(key);
+  }
+  instance.api.destroy();
+  indicatorPaneCharts.delete(paneId);
+}
+
+function syncIndicatorPaneCharts(): void {
+  const desired = new Set(indicatorPanes.value.map(({ id }) => id));
+  for (const paneId of indicatorPaneCharts.keys()) {
+    if (!desired.has(paneId)) disposeIndicatorPaneChart(paneId);
+  }
+  for (const pane of indicatorPanes.value) createIndicatorPaneChart(pane);
+
+  if (chart.value) addIndicatorSeries(store.indicatorPoints);
+}
+
+function setIndicatorPaneHost(
+  paneId: string,
+  element: Element | ComponentPublicInstance | null,
+): void {
+  if (element instanceof HTMLElement) {
+    indicatorPaneHosts.set(paneId, element);
+    if (chart.value) syncIndicatorPaneCharts();
+  } else {
+    indicatorPaneHosts.delete(paneId);
+  }
+}
 
 function scheduleChartDataUpdate(): void {
   if (!chart.value || !chartEnabled.value || chartUpdateFrame !== null) return;
@@ -114,9 +325,11 @@ function flushChartDataUpdate(): void {
         nextSourceIndex,
       )
       .map(({ bar }) => bar);
-    for (const series of registeredSeries.values()) {
-      series.setData(windowBars);
-    }
+    withChartSynchronizationPaused(() => {
+      for (const series of registeredSeries.values()) {
+        series.setData(windowBars);
+      }
+    });
   } else {
     const targetSourceIndex = upperBoundCompletedAtIndex(source, cursor);
     const maxBarsPerFrame = Math.max(
@@ -138,12 +351,14 @@ function flushChartDataUpdate(): void {
       windowBars = [...windowBars, ...additions].slice(
         -MAX_RETAINED_CHART_BARS,
       );
-      for (const series of registeredSeries.values()) {
-        series.appendMany(additions, {
-          maxDataPoints: MAX_RETAINED_CHART_BARS,
-          followLatest: props.followLatest,
-        });
-      }
+      withChartSynchronizationPaused(() => {
+        for (const series of registeredSeries.values()) {
+          series.appendMany(additions, {
+            maxDataPoints: MAX_RETAINED_CHART_BARS,
+            followLatest: props.followLatest,
+          });
+        }
+      });
     }
     if (nextSourceIndex < targetSourceIndex) scheduleChartDataUpdate();
   }
@@ -231,32 +446,66 @@ function refreshIndicatorValues(): readonly IndicatorValuePoint[] {
 }
 
 function addIndicatorSeries(points: readonly IndicatorValuePoint[]): void {
-  const instance = chart.value;
-  if (!instance) return;
-  const descriptors = new Map<string, { name: string; timeframe: string }>();
+  if (!chart.value) return;
+  const descriptors = new Map<
+    string,
+    { name: string; timeframe: string; visual: IndicatorVisual | undefined }
+  >();
   for (const point of points) {
     if (point.timeframe !== props.timeframe) continue;
     const key = seriesKey(point.name, point.timeframe);
-    descriptors.set(key, { name: point.name, timeframe: point.timeframe });
+    const visual = store.indicatorVisuals.find(
+      (entry) =>
+        entry.name === point.name &&
+        entry.timeframe === point.timeframe,
+    )?.visual;
+    descriptors.set(key, {
+      name: point.name,
+      timeframe: point.timeframe,
+      visual,
+    });
   }
 
   for (const [key, descriptor] of descriptors) {
-    if (registeredSeries.has(key)) continue;
-    const visual = store.indicatorVisuals.find(
-      (entry) =>
-        entry.name === descriptor.name &&
-        entry.timeframe === descriptor.timeframe,
-    )?.visual;
-    const definition = createIndicatorSeries(
-      descriptor.name,
-      descriptor.timeframe,
-      visual,
-      getIndicatorValues(descriptor.name, descriptor.timeframe),
+    seriesPaneByKey.set(
+      key,
+      descriptor.visual?.paneId ?? "price",
     );
-    const series = instance.api.addSeries(definition);
-    registeredSeries.set(key, series);
-    series.setData(windowBars);
   }
+
+  withChartSynchronizationPaused(() => {
+    for (const [key, descriptor] of descriptors) {
+      if (registeredSeries.has(key)) continue;
+      const paneId = descriptor.visual?.paneId ?? "price";
+      const targetChart =
+        paneId.toLowerCase() === "price"
+          ? chart.value
+          : indicatorPaneCharts.get(paneId);
+      if (!targetChart) continue;
+      const definition = createIndicatorSeries(
+        descriptor.name,
+        descriptor.timeframe,
+        descriptor.visual,
+        getIndicatorValues(descriptor.name, descriptor.timeframe),
+        () => getIndicatorValuesForPane(paneId),
+      );
+      const series = targetChart.api.addSeries(definition);
+      registeredSeries.set(key, series);
+      series.setData(windowBars);
+    }
+  });
+}
+
+function getIndicatorValuesForPane(
+  paneId: string,
+): ReadonlyMap<number, number | null>[] {
+  const values: ReadonlyMap<number, number | null>[] = [];
+  for (const [key, seriesValues] of indicatorValuesBySeries) {
+    if ((seriesPaneByKey.get(key) ?? "price") === paneId) {
+      values.push(seriesValues);
+    }
+  }
+  return values;
 }
 
 function getIndicatorValues(
@@ -300,6 +549,7 @@ function createIndicatorSeries(
   timeframe: string,
   visual: IndicatorVisual | undefined,
   valueByTime: ReadonlyMap<number, number | null>,
+  paneValues: () => readonly ReadonlyMap<number, number | null>[],
 ): AnySeriesDefinition {
   const color = visual?.color ?? colorFor(name);
   const kind = visual?.kind ?? "line";
@@ -411,20 +661,25 @@ function createIndicatorSeries(
       return [];
     },
     valueRange(
-      _data: readonly OhlcvBar[],
-      values: readonly IndicatorPoint[],
+      data: readonly OhlcvBar[],
+      _values: readonly IndicatorPoint[],
       start: number,
       end: number,
     ) {
       let lo = Infinity;
       let hi = -Infinity;
       const from = Math.max(0, start);
-      const to = Math.min(values.length, end);
+      const to = Math.min(data.length, end);
+      const groupedValues = paneValues();
       for (let index = from; index < to; index++) {
-        const value = values[index]?.value;
-        if (value === null || value === undefined) continue;
-        lo = Math.min(lo, value);
-        hi = Math.max(hi, value);
+        const time = data[index]?.time;
+        if (time === undefined) continue;
+        for (const seriesValues of groupedValues) {
+          const value = seriesValues.get(time);
+          if (value === null || value === undefined) continue;
+          lo = Math.min(lo, value);
+          hi = Math.max(hi, value);
+        }
       }
       if (lo === Infinity) return { lo: 0, hi: 1 };
       return { lo, hi };
@@ -441,46 +696,7 @@ function createIndicatorSeries(
 onMounted(() => {
   if (!chartEl.value) return;
   const instance = createChart(chartEl.value);
-  const colors = {
-    background: themeColor("surface", "#0e101a"),
-    floating: themeColor("floating", "rgb(24 27 39 / 0.92)"),
-    border: themeColor("border", "rgb(255 255 255 / 0.09)"),
-    text: themeColor("text", "#f4f6fc"),
-    muted: themeColor("muted", "#9fa4b3"),
-    fast: themeColor("fast", "#3987e5"),
-    slow: themeColor("slow", "#c98500"),
-    up: themeColor("up", "#26a69a"),
-    down: themeColor("down", "#ef5350"),
-  };
-  instance.api.applyOptions({
-    legend: chartTitle.value,
-    barWidth: 8,
-    colors: {
-      bg: colors.background,
-      bg2: colors.background,
-      bg3: colors.floating,
-      grid: colors.border,
-      gridAlt: colors.border,
-      text: colors.text,
-      textDim: colors.muted,
-      bull: colors.up,
-      bear: colors.down,
-      bullDim: `color-mix(in srgb, ${colors.up} 15%, transparent)`,
-      bearDim: `color-mix(in srgb, ${colors.down} 15%, transparent)`,
-      line: colors.fast,
-      area1: `color-mix(in srgb, ${colors.fast} 28%, transparent)`,
-      area2: "transparent",
-      ma: colors.slow,
-      bb: colors.fast,
-      bbFill: `color-mix(in srgb, ${colors.fast} 5%, transparent)`,
-      cross: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
-      crossPt: colors.fast,
-      vol: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
-      volBull: `color-mix(in srgb, ${colors.up} 30%, transparent)`,
-      volBear: `color-mix(in srgb, ${colors.down} 30%, transparent)`,
-      accent: colors.fast,
-    },
-  });
+  applyChartOptions(instance, chartTitle.value);
   const ohlc = createChartSeries().find(({ id }) =>
     id.startsWith("ohlc-"),
   )?.definition;
@@ -489,11 +705,11 @@ onMounted(() => {
       ...ohlc,
       id: `ohlc-${props.timeframe}`,
       label: `OHLC · ${props.timeframe}`,
-      priceTagColor: colors.fast,
+      priceTagColor: themeColor("fast", "#3987e5"),
       params: {
         ...((ohlc.params ?? {}) as Record<string, unknown>),
-        bullColor: colors.up,
-        bearColor: colors.down,
+        bullColor: themeColor("up", "#26a69a"),
+        bearColor: themeColor("down", "#ef5350"),
       },
     } as AnySeriesDefinition;
     registeredSeries.set(
@@ -502,18 +718,30 @@ onMounted(() => {
     );
   }
   chart.value = instance;
+  connectChart(instance);
+  observeChart(instance, chartEl.value);
+  syncIndicatorPaneCharts();
   addIndicatorSeries(refreshIndicatorValues());
   scheduleChartDataUpdate();
-  chartResizeObserver = new ResizeObserver(() => {
-    if (chart.value === instance) instance.core.resize();
-  });
-  chartResizeObserver.observe(chartEl.value);
 });
 
 watch(
-  [() => store.chartBars, () => store.indicatorPointsVersion],
+  indicatorPanes,
+  () => {
+    void nextTick(() => syncIndicatorPaneCharts());
+  },
+  { flush: "post" },
+);
+
+watch(
+  [
+    () => store.chartBars,
+    () => store.indicatorPointsVersion,
+    () => store.indicatorVisuals,
+  ],
   () => {
     if (!chartEnabled.value) return;
+    syncIndicatorPaneCharts();
     addIndicatorSeries(refreshIndicatorValues());
     scheduleChartDataUpdate();
   },
@@ -528,23 +756,26 @@ watch(
 );
 
 watch(chartEnabled, (enabled) => {
-  const instance = chart.value;
-  if (!instance) return;
+  const instances = chartsInGroup();
+  if (instances.length === 0) return;
   if (!enabled) {
     if (chartUpdateFrame !== null) {
       window.cancelAnimationFrame(chartUpdateFrame);
       chartUpdateFrame = null;
     }
-    instance.core.pauseLoop();
+    for (const instance of instances) instance.core.pauseLoop();
     return;
   }
 
   void nextTick(() => {
-    if (chart.value !== instance || !chartEnabled.value) return;
+    if (!chartEnabled.value) return;
+    syncIndicatorPaneCharts();
     addIndicatorSeries(refreshIndicatorValues());
     scheduleChartDataUpdate();
-    instance.core.resize();
-    instance.core.startLoop();
+    for (const instance of chartsInGroup()) {
+      instance.core.resize();
+      instance.core.startLoop();
+    }
   });
 });
 
@@ -558,15 +789,20 @@ watch(
 );
 
 onBeforeUnmount(() => {
-  chartResizeObserver?.disconnect();
-  chartResizeObserver = null;
   if (chartUpdateFrame !== null) {
     window.cancelAnimationFrame(chartUpdateFrame);
     chartUpdateFrame = null;
   }
-  chart.value?.api.destroy();
+  for (const unsubscribe of chartUnsubscribers.values()) unsubscribe();
+  chartUnsubscribers.clear();
+  for (const observer of chartResizeObservers.values()) observer.disconnect();
+  chartResizeObservers.clear();
+  for (const instance of chartsInGroup()) instance.api.destroy();
+  indicatorPaneCharts.clear();
+  indicatorPaneHosts.clear();
   chart.value = null;
   registeredSeries.clear();
+  seriesPaneByKey.clear();
   indicatorValuesBySeries.clear();
   timeByCompletedIndex.clear();
   indexedIndicatorPoints = [];
@@ -618,15 +854,77 @@ onBeforeUnmount(() => {
         />
       </div>
     </template>
-    <div
-      ref="chartEl"
-      v-show="chartEnabled"
-      class="backtest-chart"
-    ></div>
+    <div v-show="chartEnabled" class="chart-pane-stack">
+      <div
+        ref="chartEl"
+        class="backtest-chart backtest-chart-main"
+        :class="{
+          'backtest-chart--time-axis-visible': indicatorPanes.length === 0,
+          'backtest-chart--scrollbar-visible': indicatorPanes.length === 0,
+        }"
+      ></div>
+      <section
+        v-for="(pane, index) in indicatorPanes"
+        :key="pane.id"
+        class="indicator-pane"
+        :aria-label="`${pane.label} indicator pane`"
+      >
+        <div class="indicator-pane-title">{{ pane.label }}</div>
+        <div
+          :ref="(element) => setIndicatorPaneHost(pane.id, element)"
+          class="backtest-chart indicator-pane-chart"
+          :class="{
+            'backtest-chart--time-axis-visible':
+              index === indicatorPanes.length - 1,
+            'backtest-chart--scrollbar-visible':
+              index === indicatorPanes.length - 1,
+          }"
+        ></div>
+      </section>
+    </div>
   </UCard>
 </template>
 
 <style scoped>
+.chart-pane-stack {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.backtest-chart-main {
+  flex: 1 0 220px;
+  min-height: 180px;
+}
+
+.indicator-pane {
+  display: flex;
+  flex: 0 0 148px;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 128px;
+  border-top: 1px solid rgb(255 255 255 / 0.1);
+}
+
+.indicator-pane-title {
+  flex: 0 0 20px;
+  padding: 3px 8px 0;
+  color: var(--color-muted);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1rem;
+}
+
+.indicator-pane-chart {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .timeframe-chart-card {
   display: flex;
   flex-direction: column;

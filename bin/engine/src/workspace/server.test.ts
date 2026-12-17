@@ -36,6 +36,7 @@ test("workspace validates declarative indicator visual options", async () => {
         color: "#f59e0b",
         lineWidth: 2,
         layer: "foreground",
+        paneId: "macd",
       },
       update: (bar) => ({ value: bar.close, state: null }),
     }];

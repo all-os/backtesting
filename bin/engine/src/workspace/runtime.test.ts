@@ -43,7 +43,12 @@ test("loads immutable user modules by revision and checks their contract", async
         `export function createIndicators() {
           return [{
             name: "custom",
-            visual: { kind: "dots", color: "#f59e0b", lineWidth: 3 },
+            visual: {
+              kind: "dots",
+              color: "#f59e0b",
+              lineWidth: 3,
+              paneId: "macd",
+            },
             update: (bar) => ({ value: bar.close, state: bar.close }),
           }];
         }`,
@@ -68,7 +73,12 @@ test("loads immutable user modules by revision and checks their contract", async
     assert.deepEqual(runtime.indicatorVisuals, [{
       name: "custom",
       timeframe: "5m",
-      visual: { kind: "dots", color: "#f59e0b", lineWidth: 3 },
+      visual: {
+        kind: "dots",
+        color: "#f59e0b",
+        lineWidth: 3,
+        paneId: "macd",
+      },
     }]);
     assert.deepEqual(runtime.strategy.getOldState(), {});
   } finally {
@@ -139,6 +149,40 @@ test("rejects unsupported declarative visual options in a revision", async () =>
     await assert.rejects(
       loadUserRuntimeAt(revisionId, workspace),
       /visual kind must be line, step or dots/,
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("rejects invalid indicator pane ids in a revision", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "backtest-user-runtime-"));
+  const revisionId = "d".repeat(64);
+  const revisionDirectory = join(workspace, "revisions", revisionId);
+  await mkdir(revisionDirectory, { recursive: true });
+  try {
+    await Promise.all([
+      writeFile(
+        join(revisionDirectory, "indicators.mjs"),
+        `export function createIndicators() {
+          return [{
+            name: "custom",
+            visual: { paneId: "macd pane" },
+            update: () => ({ value: 1, state: 1 }),
+          }];
+        }`,
+      ),
+      writeFile(
+        join(revisionDirectory, "strategy.mjs"),
+        `export function createStrategy() {
+          return { update: () => [], applyOldState: () => {}, getOldState: () => ({}) };
+        }`,
+      ),
+    ]);
+
+    await assert.rejects(
+      loadUserRuntimeAt(revisionId, workspace),
+      /visual paneId must start with a letter/,
     );
   } finally {
     await rm(workspace, { recursive: true, force: true });
