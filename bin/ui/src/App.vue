@@ -1353,8 +1353,13 @@ const animationIsPaused = computed(
 const integerFormatter = new Intl.NumberFormat("en-US");
 const compactIntegerFormatter = new Intl.NumberFormat("en-US", {
   notation: "compact",
+  minimumFractionDigits: 1,
   maximumFractionDigits: 1,
 });
+const formatHeaderCount = (value: number) =>
+  value >= 1_000
+    ? compactIntegerFormatter.format(value)
+    : integerFormatter.format(value);
 const teleportDateFormatter = new DateFormatter("en-US", {
   dateStyle: "medium",
 });
@@ -1372,7 +1377,7 @@ const barsProgressLabel = computed(
 );
 const headerBarsProgressLabel = computed(
   () =>
-    `${compactIntegerFormatter.format(Math.max(store.cursor + 1, 0))} / ${compactIntegerFormatter.format(store.barCount)}`,
+    `${formatHeaderCount(Math.max(store.cursor + 1, 0))} / ${formatHeaderCount(store.barCount)}`,
 );
 const cursorProgressRatio = computed(() =>
   store.barCount > 0
@@ -3065,7 +3070,7 @@ watch(timeframeRemovalOpen, (open) => {
   align-items: center;
   justify-content: center;
   color: var(--color-text);
-  font-size: 0.43rem;
+  font-size: 0.48rem;
   font-variant-numeric: tabular-nums;
   font-weight: 700;
   line-height: 1;
