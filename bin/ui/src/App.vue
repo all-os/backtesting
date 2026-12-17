@@ -56,6 +56,7 @@ const DEFAULT_REPLAY_SPEED = 1;
 const DEFAULT_BATCH_SIZE = MIN_ADVANCE_BATCH_SIZE;
 const PLAY_GUIDE_DISMISSED_STORAGE_KEY = "backtest.ui.play-guide.dismissed";
 const CHART_LAYOUT_STORAGE_KEY = "backtest.ui.chart-layout.v1";
+const CHART_RESIZE_RIGHT_GAP_PX = 8;
 const CURSOR_REPLAY_POLL_INTERVAL_MS = 300;
 const CURSOR_REPLAY_STALL_TIMEOUT_MS = 5 * 60_000;
 interface ChartSize {
@@ -747,6 +748,22 @@ function commitChartSize(timeframe: string, width: number, height: number): void
   saveChartLayout();
 }
 
+function maximumChartWidth(itemLeft: number): number {
+  const scrollContainer =
+    chartGridElement.value?.closest<HTMLElement>(".chart-card");
+  if (!scrollContainer) return Math.max(280, window.innerWidth - 24);
+
+  const containerBounds = scrollContainer.getBoundingClientRect();
+  const visibleRight =
+    containerBounds.left +
+    scrollContainer.clientLeft +
+    scrollContainer.clientWidth;
+  return Math.max(
+    280,
+    visibleRight - itemLeft - CHART_RESIZE_RIGHT_GAP_PX,
+  );
+}
+
 function beginChartResize(event: PointerEvent, timeframe: string): void {
   if (event.button !== 0 || !chartGrid) return;
   event.preventDefault();
@@ -769,10 +786,7 @@ function beginChartResize(event: PointerEvent, timeframe: string): void {
   const onPointerMove = (moveEvent: PointerEvent) => {
     if (moveEvent.pointerId !== pointerId) return;
     moveEvent.preventDefault();
-    const maximumWidth = Math.max(
-      280,
-      (chartGridElement.value?.clientWidth ?? window.innerWidth) - 24,
-    );
+    const maximumWidth = maximumChartWidth(bounds.left);
     width = Math.min(maximumWidth, Math.max(220, bounds.width + moveEvent.clientX - startX));
     height = Math.max(260, bounds.height + moveEvent.clientY - startY);
     itemElement.style.width = `${width}px`;
@@ -817,10 +831,7 @@ function resizeChartWithKeyboard(
   event.preventDefault();
   const bounds = itemElement.getBoundingClientRect();
   const step = event.shiftKey ? 80 : 24;
-  const maximumWidth = Math.max(
-    280,
-    (chartGridElement.value?.clientWidth ?? window.innerWidth) - 24,
-  );
+  const maximumWidth = maximumChartWidth(bounds.left);
   let width = bounds.width;
   let height = bounds.height;
   if (event.key === "ArrowLeft") width = Math.max(220, width - step);
