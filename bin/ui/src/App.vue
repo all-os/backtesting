@@ -57,6 +57,8 @@ const DEFAULT_BATCH_SIZE = MIN_ADVANCE_BATCH_SIZE;
 const PLAY_GUIDE_DISMISSED_STORAGE_KEY = "backtest.ui.play-guide.dismissed";
 const CHART_LAYOUT_STORAGE_KEY = "backtest.ui.chart-layout.v1";
 const CHART_RESIZE_RIGHT_GAP_PX = 8;
+const DEFAULT_CHART_HEIGHT_PX = 480;
+const INDICATOR_PANE_HEIGHT_PX = 180;
 const CURSOR_REPLAY_POLL_INTERVAL_MS = 300;
 const CURSOR_REPLAY_STALL_TIMEOUT_MS = 5 * 60_000;
 interface ChartSize {
@@ -107,6 +109,22 @@ const chartGridElement = ref<HTMLDivElement | null>(null);
 const chartOrder = ref<string[]>([]);
 const chartOrderCustomized = ref(false);
 const chartSizes = ref<Record<string, ChartSize>>({});
+const indicatorPaneCounts = computed(() => {
+  const paneIdsByTimeframe = new Map<string, Set<string>>();
+  for (const entry of store.indicatorVisuals) {
+    const paneId = entry.visual.paneId;
+    if (!paneId || paneId.toLowerCase() === "price") continue;
+    const paneIds = paneIdsByTimeframe.get(entry.timeframe) ?? new Set<string>();
+    paneIds.add(paneId);
+    paneIdsByTimeframe.set(entry.timeframe, paneIds);
+  }
+  return new Map(
+    [...paneIdsByTimeframe].map(([timeframe, paneIds]) => [
+      timeframe,
+      paneIds.size,
+    ]),
+  );
+});
 const limitViewUpdates = ref(true);
 const playbackReady = ref(false);
 const playGuideVisible = ref(false);
@@ -546,10 +564,20 @@ function timeframeMinutes(timeframe: string): number {
 
 function chartItemStyle(timeframe: string): CSSProperties {
   const size = chartSizes.value[timeframe];
+  const paneHeightIncrease =
+    (indicatorPaneCounts.value.get(timeframe) ?? 0) *
+    INDICATOR_PANE_HEIGHT_PX;
   return {
     width: size ? `${size.width}px` : "calc(50% - 8px)",
-    height: `${size?.height ?? 400}px`,
+    height: `${(size?.height ?? DEFAULT_CHART_HEIGHT_PX) + paneHeightIncrease}px`,
   };
+}
+
+function indicatorPaneHeightIncrease(timeframe: string): number {
+  return (
+    (indicatorPaneCounts.value.get(timeframe) ?? 0) *
+    INDICATOR_PANE_HEIGHT_PX
+  );
 }
 
 function restoreChartLayout(): void {
@@ -743,7 +771,7 @@ function commitChartSize(timeframe: string, width: number, height: number): void
     ...chartSizes.value,
     [timeframe]: {
       width: Math.round(width),
-      height: Math.round(height),
+      height: Math.round(height - indicatorPaneHeightIncrease(timeframe)),
     },
   };
   saveChartLayout();
@@ -789,7 +817,10 @@ function beginChartResize(event: PointerEvent, timeframe: string): void {
     moveEvent.preventDefault();
     const maximumWidth = maximumChartWidth(bounds.left);
     width = Math.min(maximumWidth, Math.max(220, bounds.width + moveEvent.clientX - startX));
-    height = Math.max(260, bounds.height + moveEvent.clientY - startY);
+    height = Math.max(
+      260 + indicatorPaneHeightIncrease(timeframe),
+      bounds.height + moveEvent.clientY - startY,
+    );
     itemElement.style.width = `${width}px`;
     itemElement.style.height = `${height}px`;
     chartGrid?.refreshItems().layout(true);
@@ -837,7 +868,9 @@ function resizeChartWithKeyboard(
   let height = bounds.height;
   if (event.key === "ArrowLeft") width = Math.max(220, width - step);
   if (event.key === "ArrowRight") width = Math.min(maximumWidth, width + step);
-  if (event.key === "ArrowUp") height = Math.max(260, height - step);
+  if (event.key === "ArrowUp") {
+    height = Math.max(260 + indicatorPaneHeightIncrease(timeframe), height - step);
+  }
   if (event.key === "ArrowDown") height += step;
 
   itemElement.style.width = `${width}px`;
@@ -860,6 +893,14 @@ watch(
 
 watch(
   orderedChartTimeframes,
+  () => {
+    if (chartGridElement.value) void nextTick(synchronizeChartGrid);
+  },
+  { flush: "post" },
+);
+
+watch(
+  indicatorPaneCounts,
   () => {
     if (chartGridElement.value) void nextTick(synchronizeChartGrid);
   },

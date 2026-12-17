@@ -944,7 +944,7 @@ onBeforeUnmount(() => {
 
 .indicator-pane {
   display: flex;
-  flex: 0 0 128px;
+  flex: 0 0 180px;
   flex-direction: column;
   min-width: 0;
   min-height: 108px;
