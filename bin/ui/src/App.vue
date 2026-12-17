@@ -3227,7 +3227,7 @@ watch(timeframeRemovalOpen, (open) => {
 .chart-resize-handle {
   position: absolute;
   z-index: 2;
-  right: 5px;
+  right: 4px;
   bottom: 5px;
   width: 20px;
   min-width: 20px;
