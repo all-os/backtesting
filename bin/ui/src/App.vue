@@ -3468,15 +3468,15 @@ watch(timeframeRemovalOpen, (open) => {
 .chart-resize-handle {
   position: absolute;
   z-index: 2;
-  right: 4px;
-  bottom: 5px;
+  right: 3px;
+  bottom: 3px;
   width: 20px;
   min-width: 20px;
   height: 20px;
   min-height: 20px;
   justify-content: center;
   padding: 0;
-  border: 1px solid var(--theme-border-resize);
+  border: transparent;
   border-radius: 5px;
   background: color-mix(in srgb, var(--app-background) 86%, transparent);
   cursor: nwse-resize;
