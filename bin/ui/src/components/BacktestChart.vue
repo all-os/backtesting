@@ -194,7 +194,11 @@ function withChartSynchronizationPaused<T>(operation: () => T): T {
   const wasSynchronizing = synchronizingCharts;
   synchronizingCharts = true;
   try {
-    return operation();
+    const result = operation();
+    for (const instance of chartsInGroup()) {
+      instance.api.assertSeriesTimeAlignment();
+    }
+    return result;
   } finally {
     synchronizingCharts = wasSynchronizing;
     if (!wasSynchronizing) syncViewportFromMain();
