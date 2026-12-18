@@ -109,7 +109,6 @@ const indicatorValuesBySeries = new Map<
 >();
 const indicatorPaneHosts = new Map<string, HTMLElement>();
 const indicatorPaneCharts = new Map<string, ChartEngine>();
-const chartResizeObservers = new Map<ChartEngine, ResizeObserver>();
 const chartUnsubscribers = new Map<ChartEngine, () => void>();
 const timeByCompletedIndex = new Map<number, number>();
 let windowBars: OhlcvBar[] = [];
@@ -214,14 +213,6 @@ function applyChartOptions(instance: ChartEngine, title: string): void {
   });
 }
 
-function observeChart(instance: ChartEngine, host: HTMLElement): void {
-  const observer = new ResizeObserver(() => {
-    if (chartsInGroup().includes(instance)) instance.core.resize();
-  });
-  observer.observe(host);
-  chartResizeObservers.set(instance, observer);
-}
-
 function createIndicatorPaneChart(pane: IndicatorPane): void {
   const host = indicatorPaneHosts.get(pane.id);
   if (!host || indicatorPaneCharts.has(pane.id)) return;
@@ -231,7 +222,6 @@ function createIndicatorPaneChart(pane: IndicatorPane): void {
   if (!chartEnabled.value) instance.core.pauseLoop();
   indicatorPaneCharts.set(pane.id, instance);
   connectChart(instance);
-  observeChart(instance, host);
 }
 
 function disposeIndicatorPaneChart(paneId: string): void {
@@ -243,8 +233,6 @@ function disposeIndicatorPaneChart(paneId: string): void {
   }
   chartUnsubscribers.get(instance)?.();
   chartUnsubscribers.delete(instance);
-  chartResizeObservers.get(instance)?.disconnect();
-  chartResizeObservers.delete(instance);
   for (const [key, seriesPaneId] of seriesPaneByKey) {
     if (seriesPaneId === paneId) registeredSeries.delete(key);
   }
@@ -698,7 +686,6 @@ onMounted(() => {
   }
   chart.value = instance;
   connectChart(instance);
-  observeChart(instance, chartEl.value);
   syncIndicatorPaneCharts();
   refreshIndicatorValues();
   scheduleChartDataUpdate();
@@ -790,8 +777,6 @@ onBeforeUnmount(() => {
   }
   for (const unsubscribe of chartUnsubscribers.values()) unsubscribe();
   chartUnsubscribers.clear();
-  for (const observer of chartResizeObservers.values()) observer.disconnect();
-  chartResizeObservers.clear();
   for (const instance of chartsInGroup()) instance.api.destroy();
   indicatorPaneCharts.clear();
   indicatorPaneHosts.clear();
