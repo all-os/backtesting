@@ -3132,7 +3132,7 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .header-cursor-progress-value {
-  stroke: var(--color-slow);
+  stroke: var(--ui-primary);
   stroke-linecap: round;
   transition: stroke-dashoffset 180ms ease;
 }
