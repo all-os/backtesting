@@ -29,6 +29,12 @@ import {
   type WorkspaceFileId,
 } from "@/services/workspace";
 
+interface AgentMessage {
+  id: string;
+  role: "user" | "assistant";
+  parts: { type: "text"; text: string }[];
+}
+
 const props = defineProps<{
   open: boolean;
   backtestBusy?: boolean;
@@ -94,6 +100,25 @@ const busy = ref(false);
 const statusMessage = ref("");
 const diagnostics = ref<string[]>([]);
 const statusKind = ref<"success" | "error" | "info">("info");
+const agentInput = ref("");
+const agentStatus = ref<"ready" | "submitted">("ready");
+const agentMessages = ref<AgentMessage[]>([
+  {
+    id: "agent-welcome",
+    role: "assistant",
+    parts: [
+      {
+        type: "text",
+        text: "¡Hola! Puedo orientarte sobre cómo configurar indicadores, estrategias y validar los cambios de tu backtest. ¿Qué quieres hacer?",
+      },
+    ],
+  },
+]);
+const agentSuggestions = [
+  "¿Cómo creo un indicador?",
+  "¿Qué debe devolver la estrategia?",
+  "¿Cómo aplico mis cambios?",
+];
 const panelWidth = ref(
   typeof window === "undefined" ? 800 : Math.round(window.innerWidth * 0.38),
 );
@@ -101,6 +126,7 @@ const panelWidth = ref(
 let editorInstance: monaco.editor.IStandaloneCodeEditor | undefined;
 let resizeCleanup: (() => void) | undefined;
 let sdkTypes: monaco.IDisposable | undefined;
+let agentReplyTimeout: number | undefined;
 const models = new Map<WorkspaceFileId, monaco.editor.ITextModel>();
 
 function clampPanelWidth(width: number) {
@@ -248,6 +274,66 @@ function showError(error: unknown) {
   statusKind.value = "error";
   statusMessage.value =
     error instanceof Error ? error.message : "Unexpected error";
+}
+
+function addAgentMessage(role: AgentMessage["role"], text: string) {
+  agentMessages.value.push({
+    id: `agent-${Date.now()}-${agentMessages.value.length}`,
+    role,
+    parts: [{ type: "text", text }],
+  });
+}
+
+function agentReply(question: string): string {
+  const normalized = question
+    .toLocaleLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+
+  if (/indicador|indicator|ema|media movil/.test(normalized)) {
+    return "En indicators.ts, createIndicators() devuelve una lista de calculadores. Cada uno define un name, un timeframe configurado para el backtest y un update(bar, previousState) que devuelve { value, state }. Usa null para value cuando todavía no haya un dato válido. Después puedes pulsar Validate para revisar la configuración.";
+  }
+  if (/estrategia|strategy|senal|signal/.test(normalized)) {
+    return "En strategy.ts, createStrategy() devuelve un objeto con update(values), applyOldState(state) y getOldState(). update recibe los valores de los indicadores y devuelve señales buy o sell; el estado debe poder serializarse como JSON para restaurar el backtest.";
+  }
+  if (/timeframe|time frame|intervalo|marco temporal|periodo/.test(normalized)) {
+    return "Cada indicador debe usar exactamente uno de los timeframes configurados para el backtest (por ejemplo, 5m o 1h). Comprueba que el valor de timeframe en indicators.ts coincida con uno de ellos; la validación del workspace detecta los que no estén disponibles.";
+  }
+  if (/validar|validation|error|aplicar|guardar|reiniciar/.test(normalized)) {
+    return "Pulsa Validate para guardar el borrador y ver los errores de configuración. Cuando la validación pase, Apply and restart guarda una revisión y reinicia el backtest con esos cambios. Si estás preparando un backtest nuevo, usa Save and go back.";
+  }
+  if (/stop.?loss|riesgo|perdida/.test(normalized)) {
+    return "Las señales de compra pueden incluir stopLossPercent como porcentaje negativo respecto al precio de entrada. Por ejemplo, -1 coloca el stop-loss un 1% por debajo. La propiedad es opcional; asegúrate de devolverla en la señal desde strategy.ts cuando quieras usarla.";
+  }
+
+  return "Puedo ayudar con indicadores, estrategias, timeframes, stop-loss y validación del workspace. Este asistente funciona en modo local con respuestas orientativas; todavía no está conectado a un modelo de IA.";
+}
+
+function sendAgentMessage() {
+  const text = agentInput.value.trim();
+  if (!text || agentStatus.value !== "ready") return;
+
+  agentInput.value = "";
+  addAgentMessage("user", text);
+  agentStatus.value = "submitted";
+  agentReplyTimeout = window.setTimeout(() => {
+    addAgentMessage("assistant", agentReply(text));
+    agentStatus.value = "ready";
+    agentReplyTimeout = undefined;
+  }, 300);
+}
+
+function sendAgentSuggestion(suggestion: string) {
+  agentInput.value = suggestion;
+  sendAgentMessage();
+}
+
+function stopAgentReply() {
+  if (agentReplyTimeout !== undefined) {
+    window.clearTimeout(agentReplyTimeout);
+    agentReplyTimeout = undefined;
+  }
+  agentStatus.value = "ready";
 }
 
 function formatTimeframe(minutes: number): string {
@@ -431,6 +517,7 @@ watch(isOpen, async (open) => {
 
 onUnmounted(() => {
   resizeCleanup?.();
+  if (agentReplyTimeout !== undefined) window.clearTimeout(agentReplyTimeout);
   window.removeEventListener("resize", onWindowResize);
   document.documentElement.style.removeProperty("--editor-panel-width");
   editorInstance?.dispose();
@@ -528,7 +615,64 @@ onUnmounted(() => {
               </UButton>
             </div>
           </div>
-          <div v-show="activeTab === 'agent'" class="agent-pane" />
+          <div v-show="activeTab === 'agent'" class="agent-pane">
+            <header class="agent-header">
+              <UAvatar icon="i-lucide-bot" size="md" />
+              <div class="agent-heading">
+                <h2>Asistente del editor</h2>
+                <p>Ayuda con indicadores, estrategias y configuración</p>
+              </div>
+              <UBadge color="neutral" variant="subtle">Local</UBadge>
+            </header>
+            <UChatMessages
+              class="agent-messages"
+              :messages="agentMessages"
+              :status="agentStatus"
+              :assistant="{ avatar: { icon: 'i-lucide-bot' } }"
+              should-auto-scroll
+            >
+              <template #footer>
+                <div class="agent-chat-footer">
+                  <div
+                    v-if="agentMessages.length === 1"
+                    class="agent-suggestions"
+                    aria-label="Preguntas sugeridas"
+                  >
+                    <UButton
+                      v-for="suggestion in agentSuggestions"
+                      :key="suggestion"
+                      type="button"
+                      size="xs"
+                      color="neutral"
+                      variant="outline"
+                      @click="sendAgentSuggestion(suggestion)"
+                    >
+                      {{ suggestion }}
+                    </UButton>
+                  </div>
+                  <UChatPrompt
+                    v-model="agentInput"
+                    class="agent-prompt"
+                    :status="agentStatus"
+                    :autofocus="false"
+                    placeholder="Pregunta sobre tu estrategia o indicadores…"
+                    @submit="sendAgentMessage"
+                  >
+                    <template #footer>
+                      <span class="agent-prompt-hint">
+                        Modo local · Enter para enviar
+                      </span>
+                      <UChatPromptSubmit
+                        size="sm"
+                        :status="agentStatus"
+                        @stop="stopAgentReply"
+                      />
+                    </template>
+                  </UChatPrompt>
+                </div>
+              </template>
+            </UChatMessages>
+          </div>
           <div v-show="activeTab !== 'agent'" class="code-pane">
             <div ref="editorHost" class="monaco-host" />
             <div v-if="statusMessage || diagnostics.length" class="editor-status">
@@ -649,9 +793,92 @@ onUnmounted(() => {
 }
 
 .agent-pane {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
   flex: 1;
+  overflow: hidden;
+  background: var(--color-background);
+}
+
+.agent-header {
+  display: flex;
+  min-height: 76px;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.agent-heading {
+  min-width: 0;
+}
+
+.agent-heading h2 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+
+.agent-heading p {
+  margin: 3px 0 0;
+  color: var(--color-muted);
+  font-size: var(--text-small);
+}
+
+.agent-header :deep([data-slot="base"].rounded-full) {
+  margin-left: auto;
+}
+
+.agent-messages {
+  width: 100%;
+  min-height: 0;
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.agent-chat-footer {
+  display: flex;
+  width: min(100%, 760px);
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 auto;
+  padding: 10px 12px 14px;
+  background: color-mix(in srgb, var(--color-background) 94%, transparent);
+  backdrop-filter: blur(12px);
+}
+
+.agent-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.agent-prompt {
+  width: 100%;
+}
+
+.agent-prompt-hint {
+  color: var(--color-muted);
+  font-size: var(--text-chart-legend);
+}
+
+@media (max-width: 640px) {
+  .agent-header {
+    padding-inline: 12px;
+  }
+
+  .agent-heading p {
+    font-size: var(--text-chart-legend);
+  }
+
+  .agent-chat-footer {
+    padding-inline: 8px;
+  }
 }
 
 .editor-surface .code-pane {
