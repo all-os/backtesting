@@ -237,10 +237,13 @@ cursor.
 
 ## Current visualization limits
 
-Custom indicators use the main price pane and may select a line, step, or dot
-renderer plus declarative color, width, layer, and price-tag color. Arbitrary
-user-defined render callbacks and separate oscillator panes are not
-implemented. User code is not executed in the browser.
+Custom indicators may select line, step, dot, bar, or area renderers, including
+an area fill to a baseline or between two indicator series in the same
+timeframe and pane.
+Color, negative-bar color, baseline, fill opacity, layer, and price-tag color
+are declarative options. Indicators may use the price pane or a grouped
+secondary pane. Arbitrary user-defined render callbacks are not implemented;
+user code is not executed in the browser.
 
 Master persists outputs produced during normal cursor advancement. The current
 replay operation rebuilds Engine state but discards historical output batches;

@@ -60,7 +60,7 @@ Las series viven en `engine/src/indicators/series`. Cada archivo mantiene junto 
 
 La UI consulta el estado de Master y carga las velas en páginas. Se suscribe a `/master/ws` para recibir actualizaciones confirmadas en tiempo real; la creación y navegación siguen siendo peticiones HTTP. Si no hay un backtest activo, muestra una pantalla de preparación para elegir un símbolo y configurar la reproducción antes de confirmar «Iniciar backtest». Por defecto selecciona el dataset `BTCUSDT` de `1m` y empieza mostrando solo OHLC. Cada gráfico tiene un selector de indicadores; elegir una EMA la añade a `indicators.ts`, la aplica automáticamente y recalcula hasta la vela actual para conservar la posición y mostrarla en el chart. Al volver, restaura automáticamente el backtest que conserve Master.
 
-Los indicadores personalizados pueden declarar metadatos visuales serializables (`kind: "line" | "step" | "dots`, color, grosor, capa y color de etiqueta). Engine expone ese manifiesto por revisión; la UI aplica estilos a los valores persistidos sin ejecutar código de renderizado del usuario.
+Los indicadores personalizados pueden declarar metadatos visuales serializables: `line`, `step`, `dots`, `bars` o `area`, además de color, grosor, capa y color de etiqueta. Las barras admiten `baseValue` y `negativeColor`; las áreas se rellenan hasta `baseValue` o entre series del mismo timeframe y panel mediante `fillBetween`, con `fillOpacity` configurable. Engine expone ese manifiesto por revisión; la UI aplica estilos a los valores persistidos sin ejecutar código de renderizado del usuario.
 
 ## Editor de código del usuario
 

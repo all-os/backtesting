@@ -196,6 +196,35 @@ function validateIndicators(
     }
     names.add(key);
   }
+
+  for (const calculator of value) {
+    const fillBetween = calculator.visual?.fillBetween;
+    if (fillBetween === undefined) continue;
+    if (fillBetween === calculator.name) {
+      throw new Error(
+        `Indicator '${calculator.name}' cannot fill an area against itself`,
+      );
+    }
+    const timeframe = calculator.timeframe ?? legacyTimeframe;
+    const reference = value.find(
+      (candidate) =>
+        candidate.name === fillBetween &&
+        (candidate.timeframe ?? legacyTimeframe) === timeframe,
+    );
+    if (reference === undefined) {
+      throw new Error(
+        `Indicator '${calculator.name}' fills against unknown indicator '${fillBetween}' for timeframe '${timeframe}'`,
+      );
+    }
+    if (
+      (reference.visual?.paneId ?? "price") !==
+      (calculator.visual?.paneId ?? "price")
+    ) {
+      throw new Error(
+        `Indicator '${calculator.name}' and fill reference '${fillBetween}' must use the same pane`,
+      );
+    }
+  }
 }
 
 interface IndicatorCandidate {

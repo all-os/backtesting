@@ -28,23 +28,42 @@ test("workspace validates the typed indicator and strategy contracts", async () 
 
 test("workspace validates declarative indicator visual options", async () => {
   const indicators = `export function createIndicators(): BacktestIndicatorCalculator[] {
-    return [{
-      name: "custom-trend",
-      timeframe: "5m",
-      visual: {
-        kind: "step",
-        color: "#f59e0b",
-        lineWidth: 2,
-        layer: "foreground",
-        paneId: "macd",
+    return [
+      {
+        name: "upper-band",
+        timeframe: "5m",
+        visual: {
+          kind: "area",
+          color: "#f59e0b",
+          fillBetween: "lower-band",
+          fillOpacity: 0.25,
+          paneId: "bands",
+        },
+        update: (bar) => ({ value: bar.close, state: null }),
       },
-      update: (bar) => ({ value: bar.close, state: null }),
-    }];
+      {
+        name: "lower-band",
+        timeframe: "5m",
+        visual: { kind: "line", paneId: "bands" },
+        update: (bar) => ({ value: bar.close, state: null }),
+      },
+      {
+        name: "macd-histogram",
+        timeframe: "5m",
+        visual: {
+          kind: "bars",
+          baseValue: 0,
+          negativeColor: "#ef4444",
+          paneId: "macd",
+        },
+        update: (bar) => ({ value: bar.close, state: null }),
+      },
+    ];
   }`;
 
   assert.deepEqual(await validateSources(indicators, validStrategy), []);
 
-  const invalidVisual = indicators.replace('kind: "step"', 'kind: "canvas"');
+  const invalidVisual = indicators.replace('kind: "area"', 'kind: "canvas"');
   const errors = await validateSources(invalidVisual, validStrategy);
   assert.ok(errors.length > 0);
   assert.match(errors.join("\n"), /BacktestIndicatorVisualKind/);

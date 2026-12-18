@@ -148,7 +148,110 @@ test("rejects unsupported declarative visual options in a revision", async () =>
 
     await assert.rejects(
       loadUserRuntimeAt(revisionId, workspace),
-      /visual kind must be line, step or dots/,
+      /visual kind must be line, step, dots, bars or area/,
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test("validates area fill references within the indicator timeframe", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "backtest-user-runtime-"));
+  const revisionId = "7".repeat(64);
+  const revisionDirectory = join(workspace, "revisions", revisionId);
+  await mkdir(revisionDirectory, { recursive: true });
+  try {
+    await Promise.all([
+      writeFile(
+        join(revisionDirectory, "indicators.mjs"),
+        `export function createIndicators() {
+          return [{
+            name: "upper",
+            timeframe: "5m",
+            visual: { kind: "area", fillBetween: "lower", paneId: "bands" },
+            update: (bar) => ({ value: bar.high, state: null }),
+          }, {
+            name: "lower",
+            timeframe: "5m",
+            visual: { kind: "line", paneId: "bands" },
+            update: (bar) => ({ value: bar.low, state: null }),
+          }];
+        }`,
+      ),
+      writeFile(
+        join(revisionDirectory, "strategy.mjs"),
+        `export function createStrategy() {
+          return { update: () => [], applyOldState: () => {}, getOldState: () => ({}) };
+        }`,
+      ),
+    ]);
+
+    const runtime = await loadUserRuntimeAt(revisionId, workspace);
+    assert.equal(runtime?.indicatorVisuals[0]?.visual.fillBetween, "lower");
+
+    const invalidRevisionId = "6".repeat(64);
+    const invalidRevisionDirectory = join(
+      workspace,
+      "revisions",
+      invalidRevisionId,
+    );
+    await mkdir(invalidRevisionDirectory, { recursive: true });
+    await writeFile(
+      join(invalidRevisionDirectory, "indicators.mjs"),
+      `export function createIndicators() {
+        return [{
+          name: "upper",
+          timeframe: "5m",
+          visual: { kind: "area", fillBetween: "missing", paneId: "bands" },
+          update: (bar) => ({ value: bar.high, state: null }),
+        }];
+      }`,
+    );
+    await writeFile(
+      join(invalidRevisionDirectory, "strategy.mjs"),
+      `export function createStrategy() {
+        return { update: () => [], applyOldState: () => {}, getOldState: () => ({}) };
+      }`,
+    );
+    await assert.rejects(
+      loadUserRuntimeAt(invalidRevisionId, workspace),
+      /fills against unknown indicator 'missing' for timeframe '5m'/,
+    );
+
+    const mismatchedPaneRevisionId = "5".repeat(64);
+    const mismatchedPaneDirectory = join(
+      workspace,
+      "revisions",
+      mismatchedPaneRevisionId,
+    );
+    await mkdir(mismatchedPaneDirectory, { recursive: true });
+    await Promise.all([
+      writeFile(
+        join(mismatchedPaneDirectory, "indicators.mjs"),
+        `export function createIndicators() {
+          return [{
+            name: "upper",
+            timeframe: "5m",
+            visual: { kind: "area", fillBetween: "lower", paneId: "bands" },
+            update: (bar) => ({ value: bar.high, state: null }),
+          }, {
+            name: "lower",
+            timeframe: "5m",
+            visual: { kind: "line", paneId: "price" },
+            update: (bar) => ({ value: bar.low, state: null }),
+          }];
+        }`,
+      ),
+      writeFile(
+        join(mismatchedPaneDirectory, "strategy.mjs"),
+        `export function createStrategy() {
+          return { update: () => [], applyOldState: () => {}, getOldState: () => ({}) };
+        }`,
+      ),
+    ]);
+    await assert.rejects(
+      loadUserRuntimeAt(mismatchedPaneRevisionId, workspace),
+      /must use the same pane/,
     );
   } finally {
     await rm(workspace, { recursive: true, force: true });

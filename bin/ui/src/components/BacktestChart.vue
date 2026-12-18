@@ -487,6 +487,7 @@ function syncIndicatorSeries(): void {
         descriptor.timeframe,
         descriptor.visual,
         getIndicatorValues(descriptor.name, descriptor.timeframe),
+        (name) => getIndicatorValues(name, descriptor.timeframe),
       );
       const series = targetChart.api.addSeries(definition);
       registeredSeries.set(key, series);
@@ -528,6 +529,9 @@ function createIndicatorSeries(
   timeframe: string,
   visual: IndicatorVisual | undefined,
   valueByTime: ReadonlyMap<number, number | null>,
+  getValuesByName: (
+    name: string,
+  ) => ReadonlyMap<number, number | null>,
 ): AnySeriesDefinition {
   const color = visual?.color ?? colorFor(name);
   const kind = visual?.kind ?? "line";
@@ -583,6 +587,116 @@ function createIndicatorSeries(
       ctx.lineWidth = params.lineWidth;
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
+      const baseValue = visual?.baseValue ?? 0;
+
+      if (kind === "bars") {
+        const width = Math.max(1, engine.barWidth * 0.8);
+        const baselineY = engine.utils.yOf(baseValue, pane, priceMin, priceMax);
+        for (let index = start; index < end; index++) {
+          const point = values[index];
+          if (!point || point.value === null || !Number.isFinite(point.value)) {
+            continue;
+          }
+          const x = engine.utils.xOf(index);
+          const y = engine.utils.yOf(point.value, pane, priceMin, priceMax);
+          ctx.fillStyle =
+            point.value < baseValue
+              ? (visual?.negativeColor ?? color)
+              : color;
+          ctx.fillRect(
+            x - width / 2,
+            Math.min(y, baselineY),
+            width,
+            Math.max(1, Math.abs(baselineY - y)),
+          );
+        }
+        ctx.restore();
+        return;
+      }
+
+      if (kind === "area") {
+        const referenceValues = visual?.fillBetween
+          ? getValuesByName(visual.fillBetween)
+          : null;
+        const fillOpacity = visual?.fillOpacity ?? 0.2;
+        const baselineY = engine.utils.yOf(baseValue, pane, priceMin, priceMax);
+        const segment: Array<{
+          x: number;
+          y: number;
+          referenceY: number | null;
+        }> = [];
+        const drawSegment = () => {
+          if (segment.length === 0) return;
+          const first = segment[0]!;
+          const last = segment[segment.length - 1]!;
+
+          ctx.beginPath();
+          ctx.moveTo(first.x, first.y);
+          for (let index = 1; index < segment.length; index++) {
+            const point = segment[index]!;
+            ctx.lineTo(point.x, point.y);
+          }
+          if (referenceValues) {
+            for (let index = segment.length - 1; index >= 0; index--) {
+              const point = segment[index]!;
+              ctx.lineTo(point.x, point.referenceY!);
+            }
+          } else {
+            ctx.lineTo(last.x, baselineY);
+            ctx.lineTo(first.x, baselineY);
+          }
+          ctx.closePath();
+          ctx.globalAlpha = fillOpacity;
+          ctx.fillStyle = color;
+          ctx.fill();
+
+          // Keep the indicator boundary crisp without outlining the filled
+          // baseline/reference edge.
+          ctx.globalAlpha = 1;
+          ctx.beginPath();
+          ctx.moveTo(first.x, first.y);
+          for (let index = 1; index < segment.length; index++) {
+            const point = segment[index]!;
+            ctx.lineTo(point.x, point.y);
+          }
+          ctx.stroke();
+          segment.length = 0;
+        };
+
+        for (let index = start; index < end; index++) {
+          const point = values[index];
+          const referenceValue = referenceValues?.get(point?.time ?? -1);
+          if (
+            !point ||
+            point.value === null ||
+            !Number.isFinite(point.value) ||
+            (referenceValues !== null &&
+              (referenceValue === null ||
+                referenceValue === undefined ||
+                !Number.isFinite(referenceValue)))
+          ) {
+            drawSegment();
+            continue;
+          }
+          segment.push({
+            x: engine.utils.xOf(index),
+            y: engine.utils.yOf(point.value, pane, priceMin, priceMax),
+            referenceY:
+              referenceValues === null
+                ? null
+                : engine.utils.yOf(
+                    referenceValue!,
+                    pane,
+                    priceMin,
+                    priceMax,
+                  ),
+          });
+        }
+        drawSegment();
+        ctx.restore();
+        return;
+      }
+
       ctx.beginPath();
       let started = false;
       let previousY = 0;
@@ -655,6 +769,13 @@ function createIndicatorSeries(
         hi = Math.max(hi, value);
       }
       if (lo === Infinity) return null;
+      if (
+        kind === "bars" ||
+        (kind === "area" && visual?.fillBetween === undefined)
+      ) {
+        lo = Math.min(lo, visual?.baseValue ?? 0);
+        hi = Math.max(hi, visual?.baseValue ?? 0);
+      }
       return { lo, hi };
     },
     legend(_data, values, index): readonly IndicatorTooltip[] {
