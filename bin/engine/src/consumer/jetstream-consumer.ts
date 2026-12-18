@@ -50,9 +50,9 @@ async function consumeEvents(): Promise<void> {
   const recovery = await fetchMasterRecoveryState();
   const revisionId = recovery.engine_state?.revision_id ?? "builtin";
   const onEvent = createOnEventHandler(await loadUserRuntime(revisionId));
-  if (recovery.engine_state !== null) {
-    onEvent.applyOldState(recovery.engine_state);
-  }
+  // Cursor operations restore or reset their base state. Defer compatibility
+  // checks to that path so an unsupported snapshot is reported as an Engine
+  // failure instead of preventing the consumer from starting.
   const runtime = { revisionId, onEvent };
 
   const nc = await connect({ servers: NATS_URL });

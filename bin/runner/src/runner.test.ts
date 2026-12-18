@@ -7,7 +7,11 @@ import type { Candle } from "../../engine/src/aggregator/candle-aggregator.js";
 import { Executor } from "../../engine/src/executor/executor.js";
 import { Indicators } from "../../engine/src/indicators/indicators.js";
 import { createOnEventHandler } from "../../engine/src/pipeline/on-event.js";
-import type { EngineState } from "../../engine/src/state/engine-state.js";
+import {
+  ENGINE_SEMANTICS_VERSION,
+  ENGINE_STATE_SCHEMA_VERSION,
+  type EngineState,
+} from "../../engine/src/state/engine-state.js";
 import type { UserRuntime } from "../../engine/src/workspace/runtime.js";
 import { makeAdvanceEvent, nextRunnerBatchSize } from "./runner.js";
 
@@ -17,7 +21,8 @@ test("Runner advance events preserve ordered indexes and active backtest identit
     candle: candle(index),
   }));
   const engineState = {
-    schema_version: 1,
+    schema_version: ENGINE_STATE_SCHEMA_VERSION,
+    engine_semantics_version: ENGINE_SEMANTICS_VERSION,
     backtest_id: "backtest-1",
     revision_id: "builtin",
     cursor_index: 3,
@@ -126,13 +131,15 @@ test("Runner recalculates a user-defined indicator through the previous cursor",
   const indicatorState = new Indicators(runtime.indicators).getOldState();
   const backtestId = "backtest-custom-indicator";
   const baseState: EngineState = {
-    schema_version: 1,
+    schema_version: ENGINE_STATE_SCHEMA_VERSION,
+    engine_semantics_version: ENGINE_SEMANTICS_VERSION,
     backtest_id: backtestId,
     revision_id: revisionId,
     cursor_index: null,
     dataset_sha256: "dataset-hash",
     config_hash: createHash("sha256")
       .update(JSON.stringify(aggregatorState.timeframes))
+      .update(`engine-semantics-v${ENGINE_SEMANTICS_VERSION}\0`)
       .update(revisionId)
       .digest("hex"),
     aggregator: aggregatorState,

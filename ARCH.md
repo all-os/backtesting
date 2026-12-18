@@ -85,7 +85,12 @@ The UI reads them through:
   then pushes each confirmed cursor update and terminal rollback. The UI sends
   no application messages over this connection.
 
-Snapshots remain keyed by `(backtest_id, cursor_index)`.
+Snapshots remain keyed by `(backtest_id, cursor_index)`. Engine snapshots use
+schema version 2 and carry an `engine_semantics_version`; bump that version
+whenever calculation behavior changes. Engine and Master reject incompatible
+snapshots/results rather than restoring state from another implementation.
+There is no cross-version migration: after the bounded cursor-operation failure,
+the backtest must be started again with the active Engine version.
 
 ### Engine
 

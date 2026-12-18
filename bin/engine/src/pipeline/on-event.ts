@@ -22,7 +22,13 @@ import type {
   StrategyOrderIntent,
   StrategySignalRecord,
 } from "../strategy/strategy.js";
-import { parseEngineState, type EngineState } from "../state/engine-state.js";
+import {
+  assertCurrentEngineSemantics,
+  ENGINE_SEMANTICS_VERSION,
+  ENGINE_STATE_SCHEMA_VERSION,
+  parseEngineState,
+  type EngineState,
+} from "../state/engine-state.js";
 import { toOhlcvBar } from "../utils/to-ohlcv-bar.js";
 import type { UserRuntime } from "../workspace/runtime.js";
 
@@ -97,9 +103,11 @@ export function createOnEventHandler(userRuntime: UserRuntime | null = null): On
     }
 
     const oldState = parseEngineState(state);
+    assertCurrentEngineSemantics(oldState);
     aggregator.applyOldState(oldState.aggregator);
     const activeConfigHash = createHash("sha256")
       .update(JSON.stringify(aggregator.getOldState().timeframes))
+      .update(`engine-semantics-v${ENGINE_SEMANTICS_VERSION}\0`)
       .update(userRuntime?.revisionId === "builtin" ? "" : userRuntime?.revisionId ?? "")
       .digest("hex");
     if (oldState.config_hash !== activeConfigHash) {
@@ -485,6 +493,7 @@ function makeEngineState(
   const aggregatorState = processors.aggregator.getOldState();
   const configHash = createHash("sha256")
     .update(JSON.stringify(aggregatorState.timeframes))
+    .update(`engine-semantics-v${ENGINE_SEMANTICS_VERSION}\0`)
     .update(
       event.state.revision_id === undefined || event.state.revision_id === "builtin"
         ? ""
@@ -492,7 +501,8 @@ function makeEngineState(
     )
     .digest("hex");
   return {
-    schema_version: 1,
+    schema_version: ENGINE_STATE_SCHEMA_VERSION,
+    engine_semantics_version: ENGINE_SEMANTICS_VERSION,
     backtest_id: event.state.backtest_id,
     revision_id: event.state.revision_id ?? "builtin",
     cursor_index: event.state.index,

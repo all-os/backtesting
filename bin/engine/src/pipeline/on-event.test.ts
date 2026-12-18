@@ -8,7 +8,12 @@ import type { CursorEvent } from "../events/cursor-event.js";
 import { Executor } from "../executor/executor.js";
 import { Indicators, type IndicatorUpdater } from "../indicators/indicators.js";
 import type { OhlcvBar } from "../indicators/series/types.js";
-import { parseEngineState, type EngineState } from "../state/engine-state.js";
+import {
+  ENGINE_SEMANTICS_VERSION,
+  ENGINE_STATE_SCHEMA_VERSION,
+  parseEngineState,
+  type EngineState,
+} from "../state/engine-state.js";
 import type { UserRuntime } from "../workspace/runtime.js";
 import { createOnEventHandler } from "./on-event.js";
 
@@ -18,13 +23,15 @@ const datasetHash = "dataset-hash";
 function initialState(revisionId = "builtin"): EngineState {
   const aggregator = new Aggregator().getOldState();
   return {
-    schema_version: 1,
+    schema_version: ENGINE_STATE_SCHEMA_VERSION,
+    engine_semantics_version: ENGINE_SEMANTICS_VERSION,
     backtest_id: backtestId,
     revision_id: revisionId,
     cursor_index: null,
     dataset_sha256: datasetHash,
     config_hash: createHash("sha256")
       .update(JSON.stringify(aggregator.timeframes))
+      .update(`engine-semantics-v${ENGINE_SEMANTICS_VERSION}\0`)
       .update(revisionId === "builtin" ? "" : revisionId)
       .digest("hex"),
     aggregator,
@@ -70,6 +77,11 @@ test("preserves reusable processor instances and produces a recoverable engine_s
   const handler = createOnEventHandler();
   const first = await handler(nextEvent());
 
+  assert.equal(first.engine_state.schema_version, ENGINE_STATE_SCHEMA_VERSION);
+  assert.equal(
+    first.engine_state.engine_semantics_version,
+    ENGINE_SEMANTICS_VERSION,
+  );
   assert.equal(first.engine_state.cursor_index, 0);
   assert.equal(first.engine_state.backtest_id, backtestId);
   assert.equal(first.engine_state.aggregator.lastIndex, 0);
@@ -103,6 +115,19 @@ test("preserves reusable processor instances and produces a recoverable engine_s
 
   assert.deepEqual(restored.engine_state, first.engine_state);
   assert.deepEqual(restored.completedBars, []);
+});
+
+test("rejects snapshots from an older engine implementation", () => {
+  const legacyState: EngineState = {
+    ...initialState(),
+    schema_version: 1,
+    engine_semantics_version: undefined,
+  };
+
+  assert.throws(
+    () => createOnEventHandler().applyOldState(legacyState),
+    /Unsupported engine state version/,
+  );
 });
 
 test("indicator markers are emitted with stable indicator and candle identity", async () => {
@@ -861,6 +886,7 @@ test("one strategy consumes indicator updates from multiple timeframes", async (
     aggregator,
     config_hash: createHash("sha256")
       .update(JSON.stringify(aggregator.timeframes))
+      .update(`engine-semantics-v${ENGINE_SEMANTICS_VERSION}\0`)
       .update(revisionId)
       .digest("hex"),
   };

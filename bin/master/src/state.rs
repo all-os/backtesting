@@ -25,6 +25,9 @@ use crate::storage::{
 const ENGINE_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 const PUBLISH_RETRY_SECONDS: i64 = 5;
 const MAX_ENGINE_RESULT_ATTEMPTS: i64 = 5;
+const ENGINE_STATE_SCHEMA_VERSION: u64 = 2;
+// Keep in sync with ENGINE_SEMANTICS_VERSION in bin/engine/src/state/engine-state.ts.
+const ENGINE_SEMANTICS_VERSION: u64 = 1;
 const DEFAULT_ADVANCE_BATCH_SIZE: usize = 1;
 const MIN_ADVANCE_BATCH_SIZE: usize = 1;
 const MAX_ADVANCE_BATCH_SIZE: usize = 1_000;
@@ -1237,10 +1240,10 @@ impl AppState {
             "Runner progress is not contiguous with the confirmed cursor"
         );
         let engine_state = &request.engine_state;
+        ensure_supported_engine_state_version(engine_state)?;
         ensure!(
-            engine_state.get("schema_version").and_then(Value::as_u64) == Some(1)
-                && engine_state.get("backtest_id").and_then(Value::as_str)
-                    == Some(backtest_id.to_string().as_str())
+            engine_state.get("backtest_id").and_then(Value::as_str)
+                == Some(backtest_id.to_string().as_str())
                 && engine_state.get("revision_id").and_then(Value::as_str)
                     == Some(job_revision_id.as_str())
                 && engine_state.get("dataset_sha256").and_then(Value::as_str)
@@ -1791,17 +1794,13 @@ impl AppState {
                 && request.through_index < dataset_size,
             "cursor replay progress is not contiguous or exceeds its target"
         );
+        ensure_supported_engine_state_version(&request.engine_state)?;
         ensure!(
             request
                 .engine_state
-                .get("schema_version")
-                .and_then(Value::as_u64)
-                == Some(1)
-                && request
-                    .engine_state
-                    .get("backtest_id")
-                    .and_then(Value::as_str)
-                    == Some(backtest_id.to_string().as_str())
+                .get("backtest_id")
+                .and_then(Value::as_str)
+                == Some(backtest_id.to_string().as_str())
                 && request
                     .engine_state
                     .get("revision_id")
@@ -2660,6 +2659,7 @@ impl AppState {
             .engine_state
             .as_ref()
             .context("engine result is missing engine_state")?;
+        ensure_supported_engine_state_version(engine_state)?;
         ensure!(
             event.state.revision_id
                 == engine_state
@@ -2796,11 +2796,10 @@ impl AppState {
             "engine_state backtest_id does not match engine result"
         );
         ensure!(
-            engine_state.get("schema_version").and_then(Value::as_u64) == Some(1)
-                && engine_state
-                    .get("config_hash")
-                    .and_then(Value::as_str)
-                    .is_some_and(|hash| !hash.is_empty())
+            engine_state
+                .get("config_hash")
+                .and_then(Value::as_str)
+                .is_some_and(|hash| !hash.is_empty())
                 && engine_state.get("aggregator").is_some_and(Value::is_object)
                 && engine_state.get("indicator").is_some_and(Value::is_object)
                 && engine_state.get("executor").is_some_and(Value::is_object),
@@ -3303,6 +3302,21 @@ fn engine_state_matches(
 ) -> bool {
     engine_state_matches_identity(state, backtest_id, dataset_sha256)
         && engine_state_index(state) == Some(index)
+}
+
+fn ensure_supported_engine_state_version(state: &Value) -> Result<()> {
+    ensure!(
+        state.get("schema_version").and_then(Value::as_u64) == Some(ENGINE_STATE_SCHEMA_VERSION),
+        "unsupported engine_state schema_version"
+    );
+    ensure!(
+        state
+            .get("engine_semantics_version")
+            .and_then(Value::as_u64)
+            == Some(ENGINE_SEMANTICS_VERSION),
+        "unsupported engine semantics version"
+    );
+    Ok(())
 }
 
 fn engine_state_matches_identity(state: &Value, backtest_id: &str, dataset_sha256: &str) -> bool {
@@ -3855,7 +3869,8 @@ mod tests {
 
     fn fake_engine_state(backtest_id: Option<String>, cursor_index: Option<usize>) -> Value {
         serde_json::json!({
-            "schema_version": 1,
+            "schema_version": ENGINE_STATE_SCHEMA_VERSION,
+            "engine_semantics_version": ENGINE_SEMANTICS_VERSION,
             "backtest_id": backtest_id,
             "revision_id": "builtin",
             "cursor_index": cursor_index,
@@ -4721,7 +4736,8 @@ mod tests {
         assert!(state.set_playing(true).await.is_err());
 
         let engine_state = serde_json::json!({
-            "schema_version": 1,
+            "schema_version": ENGINE_STATE_SCHEMA_VERSION,
+            "engine_semantics_version": ENGINE_SEMANTICS_VERSION,
             "backtest_id": backtest_id,
             "revision_id": "builtin",
             "cursor_index": 1,
@@ -5491,6 +5507,29 @@ mod tests {
             "cursor_index": parsed.state.index,
             "engine_state": fake_engine_state(parsed.state.backtest_id.map(|id| id.to_string()), parsed.state.index)
         });
+        let mut obsolete_schema_result = result.clone();
+        obsolete_schema_result["engine_state"]["schema_version"] = serde_json::json!(1);
+        assert!(
+            activation_state
+                .apply_engine_result(&serde_json::to_vec(&obsolete_schema_result).unwrap())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported engine_state schema_version")
+        );
+        let mut legacy_result = result.clone();
+        legacy_result["engine_state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("engine_semantics_version");
+        assert!(
+            activation_state
+                .apply_engine_result(&serde_json::to_vec(&legacy_result).unwrap())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported engine semantics version")
+        );
         let encoded = serde_json::to_vec(&result).unwrap();
         assert!(
             activation_state
