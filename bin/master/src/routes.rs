@@ -57,6 +57,10 @@ pub fn app(state: Arc<AppState>) -> Router {
             get(handlers::engine_state::indicator_values),
         )
         .route(
+            "/master/indicator-markers",
+            get(handlers::engine_state::indicator_markers),
+        )
+        .route(
             "/master/strategy-signals",
             get(handlers::engine_state::strategy_signals),
         )

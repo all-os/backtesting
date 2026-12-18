@@ -11,6 +11,7 @@ import {
   Indicators,
   type IndicatorValue,
 } from "../indicators/indicators.js";
+import type { IndicatorMarker } from "../indicators/series/types.js";
 import type { StrategySignal } from "../strategy/strategy.js";
 import { parseEngineState, type EngineState } from "../state/engine-state.js";
 import { toOhlcvBar } from "../utils/to-ohlcv-bar.js";
@@ -20,6 +21,7 @@ export interface OnEventResult {
   engine_state: EngineState;
   completedBars: CompletedBar[];
   indicatorValues: IndicatorValue[];
+  indicatorMarkers: IndicatorMarker[];
   strategySignals: StrategySignal[];
   executionIntents: ExecutionIntent[];
 }
@@ -47,7 +49,11 @@ interface StrategyProcessor {
 
 type ProcessorResult = Pick<
   OnEventResult,
-  "completedBars" | "indicatorValues" | "strategySignals" | "executionIntents"
+  | "completedBars"
+  | "indicatorValues"
+  | "indicatorMarkers"
+  | "strategySignals"
+  | "executionIntents"
 >;
 
 /**
@@ -185,6 +191,7 @@ function emptyResult(): ProcessorResult {
   return {
     completedBars: [],
     indicatorValues: [],
+    indicatorMarkers: [],
     strategySignals: [],
     executionIntents: [],
   };
@@ -210,15 +217,20 @@ async function processAdvance(
   }
 
   const indicatorValues: IndicatorValue[] = [];
+  const indicatorMarkers: IndicatorMarker[] = [];
   const strategySignals: StrategySignal[] = [];
   const executionIntents: ExecutionIntent[] = [];
   for (const [offset, { index, candle }] of event.candles.entries()) {
-    const currentValues = processors.indicators.updateSourceBar(
+    const currentUpdates = processors.indicators.updateSourceBarWithMarkers(
       toOhlcvBar(candle),
       index,
     );
+    const currentValues = currentUpdates.values;
+    indicatorMarkers.push(...currentUpdates.markers);
     for (const bar of completedBarsByIndex.get(index) ?? []) {
-      currentValues.push(...processors.indicators.update([bar]));
+      const updates = processors.indicators.updateWithMarkers([bar]);
+      currentValues.push(...updates.values);
+      indicatorMarkers.push(...updates.markers);
     }
     indicatorValues.push(...currentValues);
     const currentSignals = updateStrategy(processors.strategy, currentValues);
@@ -237,6 +249,7 @@ async function processAdvance(
   return {
     completedBars,
     indicatorValues,
+    indicatorMarkers,
     strategySignals,
     executionIntents,
   };
@@ -302,6 +315,7 @@ async function replayThroughCursor(
   return {
     completedBars: [],
     indicatorValues: [],
+    indicatorMarkers: [],
     strategySignals: [],
     executionIntents: [],
   };
@@ -328,12 +342,15 @@ async function processReplayPage(
   }
 
   for (const [offset, { index, candle }] of candles.entries()) {
-    const indicatorValues = processors.indicators.updateSourceBar(
+    const sourceUpdates = processors.indicators.updateSourceBarWithMarkers(
       toOhlcvBar(candle),
       index,
     );
+    const indicatorValues = sourceUpdates.values;
     for (const bar of barsByIndex.get(index) ?? []) {
-      indicatorValues.push(...processors.indicators.update([bar]));
+      indicatorValues.push(
+        ...processors.indicators.updateWithMarkers([bar]).values,
+      );
     }
     const strategySignals = updateStrategy(processors.strategy, indicatorValues);
     processors.executor.updateAtIndex(

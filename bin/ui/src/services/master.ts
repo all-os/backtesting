@@ -1,5 +1,6 @@
 import type { OhlcvBar } from "@/types/market";
 import type { AggregatedOhlcvBar } from "@/services/aggregateOhlcv";
+import type { ChartMarker } from "open-charts";
 
 export interface MasterCandle {
   timestamp: number;
@@ -38,6 +39,12 @@ export interface IndicatorValue {
 }
 
 export interface IndicatorValuePoint extends IndicatorValue {}
+
+export interface IndicatorMarker extends Omit<ChartMarker, "time" | "group"> {
+  name: string;
+  timeframe: string;
+  completedAtIndex: number;
+}
 
 export interface StrategySignal {
   id: string;
@@ -131,6 +138,7 @@ export interface MasterUpdate {
   status: MasterView;
   engine_state: EngineState | null;
   indicator_values: IndicatorValuePoint[];
+  indicator_markers: IndicatorMarker[];
   strategy_signals: StrategySignal[];
   finish_progress: FinishProgress | null;
 }
@@ -668,6 +676,62 @@ export async function loadIndicatorValues(
   return points;
 }
 
+export async function loadIndicatorMarkers(
+  backtestId: string,
+  from: number,
+  count: number,
+  onProgress?: (completedPages: number, totalPages: number) => void,
+): Promise<IndicatorMarker[]> {
+  if (
+    !Number.isSafeInteger(from) ||
+    from < 0 ||
+    !Number.isSafeInteger(count) ||
+    count < 0
+  ) {
+    throw new RangeError("Invalid indicator marker range");
+  }
+  const end = from + count;
+  const pageStarts: number[] = [];
+  for (let pageFrom = from; pageFrom < end; pageFrom += CANDLE_PAGE_SIZE) {
+    pageStarts.push(pageFrom);
+  }
+  const markers: IndicatorMarker[] = [];
+  for (
+    let batchFrom = 0;
+    batchFrom < pageStarts.length;
+    batchFrom += MAX_CONCURRENT_DATA_PAGES
+  ) {
+    const batch = pageStarts.slice(
+      batchFrom,
+      batchFrom + MAX_CONCURRENT_DATA_PAGES,
+    );
+    const pages = await Promise.all(
+      batch.map(async (pageFrom) => {
+        const limit = Math.min(CANDLE_PAGE_SIZE, end - pageFrom);
+        const query = new URLSearchParams({
+          backtest_id: backtestId,
+          from: String(pageFrom),
+          limit: String(limit),
+        });
+        const response = await requestJson(
+          `/master/indicator-markers?${query.toString()}`,
+        );
+        if (!Array.isArray(response)) {
+          throw new Error("Invalid indicator-markers response");
+        }
+        return response.map((entry) =>
+          parseIndicatorMarker(entry, pageFrom, pageFrom + limit),
+        );
+      }),
+    );
+    for (const [pageIndex, page] of pages.entries()) {
+      markers.push(...page);
+      onProgress?.(batchFrom + pageIndex + 1, pageStarts.length);
+    }
+  }
+  return markers.sort(compareIndicatorMarkers);
+}
+
 export async function loadStrategySignals(
   backtestId: string,
   from: number,
@@ -998,6 +1062,72 @@ function parseExecutionIntent(value: unknown): ExecutionIntent {
   return value as unknown as ExecutionIntent;
 }
 
+function parseIndicatorMarker(
+  value: unknown,
+  fromIndex?: number,
+  toIndex?: number,
+): IndicatorMarker {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    value.id.trim().length === 0 ||
+    value.id.length > 512 ||
+    typeof value.name !== "string" ||
+    value.name.trim().length === 0 ||
+    typeof value.timeframe !== "string" ||
+    value.timeframe.trim().length === 0 ||
+    !Number.isSafeInteger(value.completedAtIndex) ||
+    (fromIndex !== undefined && (value.completedAtIndex as number) < fromIndex) ||
+    (toIndex !== undefined && (value.completedAtIndex as number) >= toIndex) ||
+    (value.position !== "aboveBar" &&
+      value.position !== "belowBar" &&
+      value.position !== "atPrice") ||
+    (value.shape !== "arrowUp" &&
+      value.shape !== "arrowDown" &&
+      value.shape !== "circle" &&
+      value.shape !== "diamond") ||
+    typeof value.color !== "string" ||
+    value.color.trim().length === 0 ||
+    value.color.length > 128 ||
+    (value.price !== undefined && !isFiniteNumber(value.price)) ||
+    (value.position === "atPrice" && !isFiniteNumber(value.price)) ||
+    (value.label !== undefined &&
+      (typeof value.label !== "string" || value.label.length > 128)) ||
+    (value.variant !== undefined &&
+      value.variant !== "filled" &&
+      value.variant !== "outline") ||
+    (value.offset !== undefined &&
+      (!isFiniteNumber(value.offset) || Math.abs(value.offset) > 1_000))
+  ) {
+    throw new Error("Invalid indicator marker");
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    timeframe: value.timeframe,
+    completedAtIndex: value.completedAtIndex as number,
+    position: value.position,
+    shape: value.shape,
+    color: value.color,
+    ...(value.price === undefined ? {} : { price: value.price }),
+    ...(value.label === undefined ? {} : { label: value.label }),
+    ...(value.variant === undefined ? {} : { variant: value.variant }),
+    ...(value.offset === undefined ? {} : { offset: value.offset }),
+  };
+}
+
+function compareIndicatorMarkers(
+  left: IndicatorMarker,
+  right: IndicatorMarker,
+): number {
+  return (
+    left.completedAtIndex - right.completedAtIndex ||
+    left.timeframe.localeCompare(right.timeframe) ||
+    left.name.localeCompare(right.name) ||
+    left.id.localeCompare(right.id)
+  );
+}
+
 function parseMasterUpdate(value: unknown): MasterUpdate {
   if (
     !isRecord(value) ||
@@ -1044,6 +1174,9 @@ function parseMasterUpdate(value: unknown): MasterUpdate {
     }
     return entry as unknown as StrategySignal;
   });
+  const indicatorMarkers = Array.isArray(value.indicator_markers)
+    ? value.indicator_markers.map((entry) => parseIndicatorMarker(entry))
+    : [];
 
   return {
     type: "update",
@@ -1053,6 +1186,7 @@ function parseMasterUpdate(value: unknown): MasterUpdate {
     status: parseMasterView(value.status),
     engine_state: engineState,
     indicator_values: indicatorValues,
+    indicator_markers: indicatorMarkers,
     strategy_signals: strategySignals,
     finish_progress:
       value.finish_progress === null || value.finish_progress === undefined

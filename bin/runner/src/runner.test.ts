@@ -57,11 +57,16 @@ test("Runner advance events preserve ordered indexes and active backtest identit
 test("Runner halves chunks until outputs fit Master limits", () => {
   const outputs = (counts: {
     indicators?: number;
+    indicatorMarkers?: number;
     signals?: number;
     executions?: number;
   }) => ({
     indicatorValues: Array.from(
       { length: counts.indicators ?? 0 },
+      () => ({} as never),
+    ),
+    indicatorMarkers: Array.from(
+      { length: counts.indicatorMarkers ?? 0 },
       () => ({} as never),
     ),
     strategySignals: Array.from(
@@ -78,6 +83,9 @@ test("Runner halves chunks until outputs fit Master limits", () => {
   assert.equal(nextRunnerBatchSize(5_000, outputs({ indicators: 120_001 })), 2_500);
   assert.equal(nextRunnerBatchSize(5_000, outputs({ executions: 25_001 })), 2_500);
   assert.equal(nextRunnerBatchSize(2_500, outputs({ signals: 10_000 })), 2_500);
+  const markerOverflow = outputs({});
+  markerOverflow.indicatorMarkers.length = 5_000 * 24 * 16 + 1;
+  assert.equal(nextRunnerBatchSize(5_000, markerOverflow), 2_500);
   assert.throws(
     () => nextRunnerBatchSize(1, outputs({ signals: 20_001 })),
     /single candle exceeds Master Runner output limits/,

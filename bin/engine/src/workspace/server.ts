@@ -437,11 +437,35 @@ interface BacktestBar {
 interface BacktestIndicatorValue {
   name: string; timeframe: BacktestTimeframe; value: number | null; completedAtIndex: number;
 }
+type BacktestIndicatorMarkerShape =
+  | "arrowUp"
+  | "arrowDown"
+  | "circle"
+  | "diamond";
+type BacktestIndicatorMarkerVariant = "filled" | "outline";
+interface BacktestIndicatorMarkerOptions {
+  shape: BacktestIndicatorMarkerShape;
+  color: string;
+  label?: string;
+  variant?: BacktestIndicatorMarkerVariant;
+  offset?: number;
+}
+type BacktestIndicatorMarker =
+  | (BacktestIndicatorMarkerOptions & {
+      position: "atPrice";
+      price: number;
+    })
+  | (BacktestIndicatorMarkerOptions & {
+      position: "aboveBar" | "belowBar";
+      price?: number;
+    });
 interface BacktestIndicatorCalculator {
   name: string;
   timeframe: BacktestTimeframe;
   visual?: BacktestIndicatorVisual;
-  update(bar: BacktestBar, previousState: unknown): { value: number | null; state: unknown };
+  update(bar: BacktestBar, previousState: unknown): {
+    value: number | null; state: unknown; markers?: readonly BacktestIndicatorMarker[];
+  };
 }
 ${INDICATOR_VISUAL_TYPE_DECLARATIONS}
 interface BacktestSignal {

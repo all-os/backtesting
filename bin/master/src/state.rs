@@ -18,8 +18,8 @@ use uuid::Uuid;
 use crate::chart::{self, ChartAggregationCache, ChartBarsPage};
 use crate::dataset::{self, Candle};
 use crate::storage::{
-    AppStateRecord, CursorRequestRecord, EngineFailureRecord, ExecutionRecord, IndicatorRecord,
-    OutboxRecord, RedisStore, SignalRecord, execute_atomic,
+    AppStateRecord, CursorRequestRecord, EngineFailureRecord, ExecutionRecord,
+    IndicatorMarkerRecord, IndicatorRecord, OutboxRecord, RedisStore, SignalRecord, execute_atomic,
 };
 
 const ENGINE_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -30,9 +30,13 @@ const MIN_ADVANCE_BATCH_SIZE: usize = 1;
 const MAX_ADVANCE_BATCH_SIZE: usize = 1_000;
 const MAX_FINISH_BATCH_SIZE: usize = MAX_ADVANCE_BATCH_SIZE * 100;
 const MAX_ENGINE_INDICATOR_VALUES: usize = MAX_FINISH_BATCH_SIZE * 24;
+const MAX_INDICATOR_MARKERS_PER_UPDATE: usize = 16;
+const MAX_ENGINE_INDICATOR_MARKERS: usize =
+    MAX_FINISH_BATCH_SIZE * 24 * MAX_INDICATOR_MARKERS_PER_UPDATE;
 const MAX_ENGINE_STRATEGY_SIGNALS: usize = MAX_FINISH_BATCH_SIZE * 4;
 const MAX_ENGINE_EXECUTION_INTENTS: usize = MAX_FINISH_BATCH_SIZE * 5;
 const PROCESSING_CHUNK_INDICATOR_LIMIT: usize = 5_000 * 24;
+const PROCESSING_CHUNK_MARKER_LIMIT: usize = 5_000 * 24 * MAX_INDICATOR_MARKERS_PER_UPDATE;
 const PROCESSING_CHUNK_SIGNAL_LIMIT: usize = 5_000 * 4;
 const PROCESSING_CHUNK_EXECUTION_LIMIT: usize = 5_000 * 5;
 const RUNNER_LEASE_DURATION: Duration = Duration::from_secs(60);
@@ -80,6 +84,8 @@ pub(crate) struct EngineResult {
     pub error: Option<String>,
     #[serde(default)]
     pub indicator_values: Vec<Value>,
+    #[serde(default)]
+    pub indicator_markers: Vec<Value>,
     #[serde(default)]
     pub strategy_signals: Vec<Value>,
     #[serde(default)]
@@ -241,6 +247,8 @@ pub struct RunnerProgressRequest {
     #[serde(default)]
     pub indicator_values: Vec<Value>,
     #[serde(default)]
+    pub indicator_markers: Vec<Value>,
+    #[serde(default)]
     pub strategy_signals: Vec<Value>,
     #[serde(default)]
     pub execution_intents: Vec<Value>,
@@ -255,6 +263,8 @@ pub struct ReplayRunnerProgressRequest {
     pub engine_state: Value,
     #[serde(default)]
     pub indicator_values: Vec<Value>,
+    #[serde(default)]
+    pub indicator_markers: Vec<Value>,
     #[serde(default)]
     pub strategy_signals: Vec<Value>,
     #[serde(default)]
@@ -336,6 +346,7 @@ pub struct MasterUpdate {
     pub status: BacktestView,
     pub engine_state: Option<Value>,
     pub indicator_values: Vec<IndicatorValuePoint>,
+    pub indicator_markers: Vec<Value>,
     pub strategy_signals: Vec<Value>,
     pub finish_progress: Option<FinishProgress>,
 }
@@ -1239,6 +1250,10 @@ impl AppState {
             "Runner chunk contains too many indicator values"
         );
         ensure!(
+            request.indicator_markers.len() <= PROCESSING_CHUNK_MARKER_LIMIT,
+            "Runner chunk contains too many indicator markers"
+        );
+        ensure!(
             request.strategy_signals.len() <= PROCESSING_CHUNK_SIGNAL_LIMIT,
             "Runner chunk contains too many strategy signals"
         );
@@ -1288,6 +1303,11 @@ impl AppState {
                 completed_at_index,
             });
         }
+        let indicator_markers = parse_indicator_marker_records(
+            &request.indicator_markers,
+            Some(request.from_index),
+            request.through_index,
+        )?;
 
         let mut signal_records = Vec::with_capacity(request.strategy_signals.len());
         for signal in &request.strategy_signals {
@@ -1377,6 +1397,9 @@ impl AppState {
             pipe.atomic();
             for record in &indicator_records {
                 store.queue_indicator_value(&mut pipe, backtest_id, record)?;
+            }
+            for record in &indicator_markers {
+                store.queue_indicator_marker(&mut pipe, backtest_id, record)?;
             }
             for record in &signal_records {
                 store.queue_strategy_signal(&mut pipe, backtest_id, record)?;
@@ -1798,6 +1821,7 @@ impl AppState {
             request.from_index,
             request.through_index,
             &request.indicator_values,
+            &request.indicator_markers,
             &request.strategy_signals,
             &request.execution_intents,
         )?;
@@ -1825,6 +1849,9 @@ impl AppState {
             pipe.atomic();
             for record in &output.indicators {
                 store.queue_indicator_value(&mut pipe, backtest_id, record)?;
+            }
+            for record in &output.indicator_markers {
+                store.queue_indicator_marker(&mut pipe, backtest_id, record)?;
             }
             for record in &output.signals {
                 store.queue_strategy_signal(&mut pipe, backtest_id, record)?;
@@ -2244,6 +2271,29 @@ impl AppState {
             .collect()
     }
 
+    pub async fn indicator_markers_page(
+        &self,
+        backtest_id: Uuid,
+        from: usize,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        ensure!(
+            limit > 0 && limit <= 5_000,
+            "limit must be between 1 and 5000"
+        );
+        let snapshot = self.snapshot.lock().await;
+        ensure!(
+            snapshot.backtest_id == Some(backtest_id),
+            "requested backtest is not active"
+        );
+        ensure!(
+            from <= snapshot.candles.len(),
+            "start index is outside the dataset"
+        );
+        let to = from.saturating_add(limit).min(snapshot.candles.len());
+        self.store_lock()?.indicator_markers(backtest_id, from, to)
+    }
+
     pub async fn strategy_signals_page(
         &self,
         backtest_id: Uuid,
@@ -2602,6 +2652,10 @@ impl AppState {
             "engine result contains too many indicator values"
         );
         ensure!(
+            result.indicator_markers.len() <= MAX_ENGINE_INDICATOR_MARKERS,
+            "engine result contains too many indicator markers"
+        );
+        ensure!(
             result.strategy_signals.len() <= MAX_ENGINE_STRATEGY_SIGNALS,
             "engine result contains too many strategy signals"
         );
@@ -2650,6 +2704,11 @@ impl AppState {
                 completed_at_index: usize::try_from(completed_at_index)?,
             });
         }
+        let indicator_markers = parse_indicator_marker_records(
+            &result.indicator_markers,
+            None,
+            result.cursor_index.unwrap_or(0),
+        )?;
         let mut signal_records = Vec::new();
         for signal in &result.strategy_signals {
             let signal_id = signal
@@ -2782,6 +2841,9 @@ impl AppState {
         {
             for record in &indicator_records {
                 store.queue_indicator_value(&mut pipe, backtest_id, record)?;
+            }
+            for record in &indicator_markers {
+                store.queue_indicator_marker(&mut pipe, backtest_id, record)?;
             }
             for record in &signal_records {
                 store.queue_strategy_signal(&mut pipe, backtest_id, record)?;
@@ -2995,6 +3057,7 @@ impl AppState {
     fn build_update(&self, snapshot: &Snapshot, sequence: u64) -> Result<MasterUpdate> {
         let status = snapshot.view();
         let mut indicator_values = Vec::new();
+        let mut indicator_markers = Vec::new();
         let mut strategy_signals = Vec::new();
 
         if let (Some(backtest_id), Some(index)) = (snapshot.backtest_id, snapshot.index) {
@@ -3011,6 +3074,7 @@ impl AppState {
                 })
                 .collect();
             strategy_signals = store.strategy_signals(backtest_id, index, to)?;
+            indicator_markers = store.indicator_markers(backtest_id, index, to)?;
         }
 
         Ok(MasterUpdate {
@@ -3020,6 +3084,7 @@ impl AppState {
             status,
             engine_state: snapshot.engine_state.clone(),
             indicator_values,
+            indicator_markers,
             strategy_signals,
             finish_progress: snapshot.finish_job.as_ref().map(|job| job.progress.clone()),
         })
@@ -3422,20 +3487,137 @@ fn app_state_record(snapshot: &Snapshot, engine_state: Option<String>) -> Result
 
 struct RunnerOutputRecords {
     indicators: Vec<IndicatorRecord>,
+    indicator_markers: Vec<IndicatorMarkerRecord>,
     signals: Vec<SignalRecord>,
     executions: Vec<ExecutionRecord>,
+}
+
+fn parse_indicator_marker_records(
+    markers: &[Value],
+    from_index: Option<usize>,
+    through_index: usize,
+) -> Result<Vec<IndicatorMarkerRecord>> {
+    let mut ids = HashSet::with_capacity(markers.len());
+    let mut records = Vec::with_capacity(markers.len());
+    for marker in markers {
+        let id = marker
+            .get("id")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its id")?;
+        let name = marker
+            .get("name")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its name")?;
+        let timeframe = marker
+            .get("timeframe")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its timeframe")?;
+        let completed_at_index = marker
+            .get("completedAtIndex")
+            .and_then(Value::as_u64)
+            .context("indicator marker has an invalid completedAtIndex")?;
+        let position = marker
+            .get("position")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its position")?;
+        let shape = marker
+            .get("shape")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its shape")?;
+        let color = marker
+            .get("color")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its color")?;
+        ensure!(
+            !id.trim().is_empty() && id.len() <= 512,
+            "indicator marker id is empty or too long"
+        );
+        ensure!(
+            !name.trim().is_empty() && name.len() <= 128,
+            "indicator marker name is empty or too long"
+        );
+        ensure!(
+            !timeframe.trim().is_empty() && timeframe.len() <= 32,
+            "indicator marker timeframe is empty or too long"
+        );
+        ensure!(ids.insert(id), "indicator marker ids must be unique");
+        let completed_at_index = usize::try_from(completed_at_index)?;
+        ensure!(
+            completed_at_index <= through_index
+                && from_index.is_none_or(|from| completed_at_index >= from),
+            "indicator marker points outside the current chunk"
+        );
+        ensure!(
+            matches!(position, "aboveBar" | "belowBar" | "atPrice"),
+            "indicator marker has an invalid position"
+        );
+        ensure!(
+            matches!(shape, "arrowUp" | "arrowDown" | "circle" | "diamond"),
+            "indicator marker has an invalid shape"
+        );
+        ensure!(
+            !color.trim().is_empty() && color.len() <= 128,
+            "indicator marker color is empty or too long"
+        );
+        if let Some(label) = marker.get("label") {
+            ensure!(
+                label.as_str().is_some_and(|label| label.len() <= 128),
+                "indicator marker label is invalid"
+            );
+        }
+        if let Some(variant) = marker.get("variant") {
+            ensure!(
+                matches!(variant.as_str(), Some("filled" | "outline")),
+                "indicator marker has an invalid variant"
+            );
+        }
+        let price = marker.get("price");
+        if let Some(price) = price {
+            let price = price
+                .as_f64()
+                .context("indicator marker price must be finite")?;
+            ensure!(price.is_finite(), "indicator marker price must be finite");
+        }
+        ensure!(
+            position != "atPrice" || price.and_then(Value::as_f64).is_some_and(f64::is_finite),
+            "price-positioned indicator markers require a finite price"
+        );
+        if let Some(offset) = marker.get("offset") {
+            let offset = offset
+                .as_f64()
+                .context("indicator marker offset must be finite")?;
+            ensure!(
+                offset.is_finite() && offset.abs() <= 1_000.0,
+                "indicator marker offset is outside the allowed range"
+            );
+        }
+
+        records.push(IndicatorMarkerRecord {
+            id: id.to_string(),
+            name: name.to_string(),
+            timeframe: timeframe.to_string(),
+            completed_at_index,
+            payload: marker.clone(),
+        });
+    }
+    Ok(records)
 }
 
 fn parse_runner_output_records(
     from_index: usize,
     through_index: usize,
     indicator_values: &[Value],
+    indicator_markers: &[Value],
     strategy_signals: &[Value],
     execution_intents: &[Value],
 ) -> Result<RunnerOutputRecords> {
     ensure!(
         indicator_values.len() <= PROCESSING_CHUNK_INDICATOR_LIMIT,
         "Runner chunk contains too many indicator values"
+    );
+    ensure!(
+        indicator_markers.len() <= PROCESSING_CHUNK_MARKER_LIMIT,
+        "Runner chunk contains too many indicator markers"
     );
     ensure!(
         strategy_signals.len() <= PROCESSING_CHUNK_SIGNAL_LIMIT,
@@ -3488,6 +3670,8 @@ fn parse_runner_output_records(
             completed_at_index,
         });
     }
+    let indicator_markers =
+        parse_indicator_marker_records(indicator_markers, Some(from_index), through_index)?;
 
     let mut signals = Vec::with_capacity(strategy_signals.len());
     for signal in strategy_signals {
@@ -3549,6 +3733,7 @@ fn parse_runner_output_records(
     let executions = parse_execution_records(execution_intents, Some(from_index), through_index)?;
     Ok(RunnerOutputRecords {
         indicators,
+        indicator_markers,
         signals,
         executions,
     })
@@ -3598,6 +3783,35 @@ mod tests {
             "indicator": {},
             "executor": {}
         })
+    }
+
+    #[test]
+    fn indicator_marker_records_require_valid_chart_anchors() {
+        let marker = serde_json::json!({
+            "id": "indicator:entry:1m:2:0",
+            "name": "entry",
+            "timeframe": "1m",
+            "completedAtIndex": 2,
+            "position": "atPrice",
+            "price": 100.5,
+            "shape": "arrowUp",
+            "color": "#089981"
+        });
+        let parsed = parse_indicator_marker_records(&[marker.clone()], Some(1), 3).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].payload, marker);
+
+        let invalid = serde_json::json!({
+            "id": "indicator:entry:1m:2:0",
+            "name": "entry",
+            "timeframe": "1m",
+            "completedAtIndex": 2,
+            "position": "atPrice",
+            "shape": "arrowUp",
+            "color": "#089981"
+        });
+        assert!(parse_indicator_marker_records(&[invalid], None, 3).is_err());
+        assert!(parse_indicator_marker_records(&[marker], Some(3), 4).is_err());
     }
 
     #[tokio::test]
@@ -3686,6 +3900,7 @@ mod tests {
             through_index: 2,
             engine_state: final_engine_state,
             indicator_values: Vec::new(),
+            indicator_markers: Vec::new(),
             strategy_signals: Vec::new(),
             execution_intents: Vec::new(),
         };
@@ -3719,6 +3934,7 @@ mod tests {
                     through_index: 3,
                     engine_state: fake_engine_state(Some(backtest_id.to_string()), Some(3)),
                     indicator_values: Vec::new(),
+                    indicator_markers: Vec::new(),
                     strategy_signals: Vec::new(),
                     execution_intents: Vec::new(),
                 })
@@ -4208,6 +4424,17 @@ mod tests {
                     "completedAtIndex": 1
                 }),
             ],
+            indicator_markers: vec![serde_json::json!({
+                "id": "indicator:runner-test:1m:0:0",
+                "name": "runner-test",
+                "timeframe": "1m",
+                "completedAtIndex": 0,
+                "position": "atPrice",
+                "price": 100.0,
+                "shape": "arrowUp",
+                "color": "#089981",
+                "label": "Entry"
+            })],
             strategy_signals: Vec::new(),
             execution_intents: vec![serde_json::json!({
                     "eventId": "runner-fill-0",
@@ -4260,6 +4487,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(points.len(), 2);
+        let markers = state
+            .indicator_markers_page(backtest_id, 0, 2)
+            .await
+            .unwrap();
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0]["id"], "indicator:runner-test:1m:0:0");
         let executions = state
             .execution_intents_page(backtest_id, 0, 2)
             .await

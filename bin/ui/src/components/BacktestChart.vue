@@ -27,6 +27,7 @@ import type { IndicatorVisual } from "@open-charts/visual";
 import type { AggregatedOhlcvBar } from "@/services/aggregateOhlcv";
 import type {
   ExecutionIntent,
+  IndicatorMarker,
   IndicatorValuePoint,
   StrategySignal,
 } from "@/services/master";
@@ -169,6 +170,29 @@ const chartMarkers = computed<ChartMarker[]>(() => {
   }
 
   for (
+    let index = lowerBoundIndicatorMarkerIndex(
+      store.indicatorMarkers,
+      firstRelevantEventIndex,
+    );
+    index < store.indicatorMarkers.length;
+    index++
+  ) {
+    const marker = store.indicatorMarkers[index]!;
+    if (marker.completedAtIndex > store.cursor) break;
+    const bar = chartBarForEventIndex(
+      source,
+      visibleSourceCount,
+      marker.completedAtIndex,
+    );
+    if (!bar) continue;
+    markers.push({
+      ...marker,
+      time: bar.time,
+      group: `indicator:${marker.name}`,
+    });
+  }
+
+  for (
     let index = lowerBoundExecutionIndex(
       store.executionIntents,
       firstRelevantEventIndex,
@@ -224,6 +248,20 @@ function lowerBoundExecutionIndex(
   while (low < high) {
     const middle = low + Math.floor((high - low) / 2);
     if (intents[middle]!.payload.index < eventIndex) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function lowerBoundIndicatorMarkerIndex(
+  markers: readonly IndicatorMarker[],
+  eventIndex: number,
+): number {
+  let low = 0;
+  let high = markers.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (markers[middle]!.completedAtIndex < eventIndex) low = middle + 1;
     else high = middle;
   }
   return low;

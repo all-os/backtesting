@@ -293,8 +293,8 @@ function agentReply(question: string): string {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "");
 
-  if (/indicador|indicator|ema|media movil/.test(normalized)) {
-    return "En indicators.ts, createIndicators() devuelve una lista de calculadores. Cada uno define un name, un timeframe configurado para el backtest y un update(bar, previousState) que devuelve { value, state }. Usa null para value cuando todavía no haya un dato válido. Después puedes pulsar Validate para revisar la configuración.";
+  if (/indicador|indicator|ema|media movil|marca|marcador/.test(normalized)) {
+    return "En indicators.ts, createIndicators() devuelve una lista de calculadores. Cada uno define un name, un timeframe configurado para el backtest y un update(bar, previousState) que devuelve { value, state }. Si quieres anotar un evento, añade markers: [{ position: 'aboveBar', shape: 'circle', color: '#089981' }]. Usa position 'atPrice' junto con price para anclarlo a un precio exacto. Se permiten hasta 16 marcas por actualización.";
   }
   if (/estrategia|strategy|senal|signal/.test(normalized)) {
     return "En strategy.ts, createStrategy() devuelve un objeto con update(values), applyOldState(state) y getOldState(). update recibe los valores de los indicadores y devuelve señales buy o sell; el estado debe poder serializarse como JSON para restaurar el backtest.";
@@ -409,11 +409,27 @@ function refreshSdkTypes() {
       type BacktestTimeframe = ${timeframeType};
       interface BacktestBar { time: number; open: number; high: number; low: number; close: number; volume: number; }
       interface BacktestIndicatorValue { name: string; timeframe: BacktestTimeframe; value: number | null; completedAtIndex: number; }
+      type BacktestIndicatorMarkerShape = "arrowUp" | "arrowDown" | "circle" | "diamond";
+      type BacktestIndicatorMarkerVariant = "filled" | "outline";
+      interface BacktestIndicatorMarkerOptions {
+        shape: BacktestIndicatorMarkerShape;
+        color: string;
+        label?: string;
+        variant?: BacktestIndicatorMarkerVariant;
+        offset?: number;
+      }
+      type BacktestIndicatorMarker =
+        | (BacktestIndicatorMarkerOptions & { position: "atPrice"; price: number })
+        | (BacktestIndicatorMarkerOptions & {
+            position: "aboveBar" | "belowBar"; price?: number;
+          });
       interface BacktestIndicatorCalculator {
         name: string;
         timeframe: BacktestTimeframe;
         visual?: BacktestIndicatorVisual;
-        update(bar: BacktestBar, previousState: unknown): { value: number | null; state: unknown };
+        update(bar: BacktestBar, previousState: unknown): {
+          value: number | null; state: unknown; markers?: readonly BacktestIndicatorMarker[];
+        };
       }
       ${INDICATOR_VISUAL_TYPE_DECLARATIONS}
       interface BacktestSignal {

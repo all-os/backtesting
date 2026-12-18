@@ -105,6 +105,52 @@ test("preserves reusable processor instances and produces a recoverable engine_s
   assert.deepEqual(restored.completedBars, []);
 });
 
+test("indicator markers are emitted with stable indicator and candle identity", async () => {
+  const handler = createOnEventHandler({
+    revisionId: "a".repeat(64),
+    indicators: [
+      {
+        name: "entry-marker",
+        timeframe: "1m",
+        update: (bar) => ({
+          value: bar.close,
+          state: null,
+          markers: [
+            {
+              position: "atPrice",
+              price: bar.close,
+              shape: "arrowUp",
+              color: "#089981",
+              label: "Entry",
+            },
+          ],
+        }),
+      },
+    ],
+    indicatorVisuals: [],
+    strategy: {
+      update: () => [],
+      applyOldState: () => {},
+      getOldState: () => null,
+    },
+  });
+  const result = await handler(nextEvent(initialState("a".repeat(64))));
+
+  assert.deepEqual(result.indicatorMarkers, [
+    {
+      id: "indicator:entry-marker:1m:0:0",
+      name: "entry-marker",
+      timeframe: "1m",
+      completedAtIndex: 0,
+      position: "atPrice",
+      shape: "arrowUp",
+      color: "#089981",
+      price: 101,
+      label: "Entry",
+    },
+  ]);
+});
+
 test("processes every candle in an advance batch in order", async () => {
   const strategyIndexes: number[] = [];
   const handler = createOnEventHandler({

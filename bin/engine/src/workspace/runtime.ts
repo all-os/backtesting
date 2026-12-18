@@ -288,8 +288,57 @@ function smokeTestIndicators(
         `User indicator '${indicator.name}' returned an invalid value`,
       );
     }
+    if (
+      result.markers !== undefined &&
+      (!Array.isArray(result.markers) ||
+        result.markers.length > 16 ||
+        result.markers.some((marker) => !isValidIndicatorMarker(marker)))
+    ) {
+      throw new Error(
+        `User indicator '${indicator.name}' returned invalid markers`,
+      );
+    }
     jsonRoundTrip(result.state, `User indicator '${indicator.name}' state`);
   }
+}
+
+function isValidIndicatorMarker(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const validPosition =
+    value.position === "aboveBar" ||
+    value.position === "belowBar" ||
+    value.position === "atPrice";
+  const validShape =
+    value.shape === "arrowUp" ||
+    value.shape === "arrowDown" ||
+    value.shape === "circle" ||
+    value.shape === "diamond";
+  const validVariant =
+    value.variant === undefined ||
+    value.variant === "filled" ||
+    value.variant === "outline";
+  const validPrice =
+    value.price === undefined ||
+    (typeof value.price === "number" && Number.isFinite(value.price));
+  const validOffset =
+    value.offset === undefined ||
+    (typeof value.offset === "number" &&
+      Number.isFinite(value.offset) &&
+      Math.abs(value.offset) <= 1_000);
+  return (
+    validPosition &&
+    validShape &&
+    typeof value.color === "string" &&
+    value.color.trim().length > 0 &&
+    value.color.length <= 128 &&
+    (value.label === undefined ||
+      (typeof value.label === "string" && value.label.length <= 128)) &&
+    validVariant &&
+    validPrice &&
+    validOffset &&
+    (value.position !== "atPrice" ||
+      (typeof value.price === "number" && Number.isFinite(value.price)))
+  );
 }
 
 function jsonRoundTrip(value: unknown, label: string): unknown {

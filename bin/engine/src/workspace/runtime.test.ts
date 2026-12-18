@@ -49,7 +49,17 @@ test("loads immutable user modules by revision and checks their contract", async
               lineWidth: 3,
               paneId: "macd",
             },
-            update: (bar) => ({ value: bar.close, state: bar.close }),
+            update: (bar) => ({
+              value: bar.close,
+              state: bar.close,
+              markers: [{
+                position: "atPrice",
+                price: bar.close,
+                shape: "diamond",
+                color: "#f59e0b",
+                label: "Peak",
+              }],
+            }),
           }];
         }`,
       ),
@@ -70,6 +80,19 @@ test("loads immutable user modules by revision and checks their contract", async
     assert.equal(runtime.revisionId, revisionId);
     assert.deepEqual(runtime.indicators.map(({ name }) => name), ["custom"]);
     assert.equal(runtime.indicators[0]?.timeframe, "5m");
+    assert.deepEqual(
+      runtime.indicators[0]?.update(
+        { time: 0, open: 100, high: 101, low: 99, close: 100, volume: 1 },
+        null,
+      ).markers,
+      [{
+        position: "atPrice",
+        price: 100,
+        shape: "diamond",
+        color: "#f59e0b",
+        label: "Peak",
+      }],
+    );
     assert.deepEqual(runtime.indicatorVisuals, [{
       name: "custom",
       timeframe: "5m",

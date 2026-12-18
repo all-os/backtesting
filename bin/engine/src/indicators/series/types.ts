@@ -11,6 +11,44 @@ export interface OhlcvBar {
   volume: number;
 }
 
+export type IndicatorMarkerPosition = "aboveBar" | "belowBar" | "atPrice";
+export type IndicatorMarkerShape =
+  | "arrowUp"
+  | "arrowDown"
+  | "circle"
+  | "diamond";
+export type IndicatorMarkerVariant = "filled" | "outline";
+
+/** JSON-serializable marker properties emitted by an indicator update. */
+export interface IndicatorMarkerDefinition {
+  position: IndicatorMarkerPosition;
+  shape: IndicatorMarkerShape;
+  color: string;
+  price?: number;
+  label?: string;
+  variant?: IndicatorMarkerVariant;
+  offset?: number;
+}
+
+export interface IndicatorMarker extends IndicatorMarkerDefinition {
+  id: string;
+  name: string;
+  timeframe: string;
+  completedAtIndex: number;
+}
+
+export interface IndicatorUpdateResult {
+  values: IndicatorValueOutput[];
+  markers: IndicatorMarker[];
+}
+
+export interface IndicatorValueOutput {
+  name: string;
+  timeframe: string;
+  value: number | null;
+  completedAtIndex: number;
+}
+
 /**
  * Stateful OHLCV calculation used by the backtest engine.
  *
@@ -25,5 +63,9 @@ export interface OhlcvIndicatorCalculator {
   update(
     bar: OhlcvBar,
     previousState: unknown,
-  ): { value: number | null; state: unknown };
+  ): {
+    value: number | null;
+    state: unknown;
+    markers?: readonly IndicatorMarkerDefinition[];
+  };
 }

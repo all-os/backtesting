@@ -70,6 +70,15 @@ pub struct IndicatorRecord {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct IndicatorMarkerRecord {
+    pub id: String,
+    pub name: String,
+    pub timeframe: String,
+    pub completed_at_index: usize,
+    pub payload: Value,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SignalRecord {
     pub id: String,
     pub completed_at_index: usize,
@@ -443,6 +452,69 @@ impl RedisStore {
         pipe.cmd("HSET")
             .arg(data_key)
             .arg(member)
+            .arg(serde_json::to_string(record)?)
+            .ignore();
+        Ok(())
+    }
+
+    pub fn indicator_markers(
+        &mut self,
+        backtest_id: Uuid,
+        from: usize,
+        to: usize,
+    ) -> Result<Vec<Value>> {
+        let index_key = self.key(&format!("indicator_markers:{backtest_id}"));
+        let ids: Vec<String> = self.connection.zrangebyscore(
+            &index_key,
+            i64::try_from(from)?,
+            format!("({}", i64::try_from(to)?),
+        )?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let data_key = self.key(&format!("indicator_markers:data:{backtest_id}"));
+        let mut pipe = redis::pipe();
+        for id in &ids {
+            pipe.cmd("HGET").arg(&data_key).arg(id);
+        }
+        let serialized: Vec<Option<String>> = pipe.query(&mut self.connection)?;
+        let mut records = serialized
+            .into_iter()
+            .map(|value| {
+                serde_json::from_str::<IndicatorMarkerRecord>(
+                    value
+                        .as_deref()
+                        .context("indicator marker index points to a missing Redis value")?,
+                )
+                .context("invalid indicator marker record in Redis")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        records.sort_by(|left, right| {
+            left.completed_at_index
+                .cmp(&right.completed_at_index)
+                .then_with(|| left.timeframe.cmp(&right.timeframe))
+                .then_with(|| left.name.cmp(&right.name))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(records.into_iter().map(|record| record.payload).collect())
+    }
+
+    pub fn queue_indicator_marker(
+        &self,
+        pipe: &mut Pipeline,
+        backtest_id: Uuid,
+        record: &IndicatorMarkerRecord,
+    ) -> Result<()> {
+        let index_key = self.key(&format!("indicator_markers:{backtest_id}"));
+        let data_key = self.key(&format!("indicator_markers:data:{backtest_id}"));
+        pipe.cmd("ZADD")
+            .arg(index_key)
+            .arg(i64::try_from(record.completed_at_index)?)
+            .arg(&record.id)
+            .ignore();
+        pipe.cmd("HSET")
+            .arg(data_key)
+            .arg(&record.id)
             .arg(serde_json::to_string(record)?)
             .ignore();
         Ok(())

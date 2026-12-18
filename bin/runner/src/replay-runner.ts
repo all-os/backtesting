@@ -160,6 +160,7 @@ async function processJob(job: ReplayJob): Promise<void> {
             through_index: last.index,
             engine_state: result.engine_state,
             indicator_values: result.indicatorValues,
+            indicator_markers: result.indicatorMarkers,
             strategy_signals: result.strategySignals,
             execution_intents: result.executionIntents,
           },

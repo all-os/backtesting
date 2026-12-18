@@ -1,6 +1,9 @@
 import type { CompletedBar } from "../aggregator/candle-aggregator.js";
 import { toOhlcvBar } from "../utils/to-ohlcv-bar.js";
 import type {
+  IndicatorMarker,
+  IndicatorMarkerDefinition,
+  IndicatorUpdateResult,
   OhlcvBar,
   OhlcvIndicatorCalculator,
 } from "./series/types.js";
@@ -126,32 +129,47 @@ export class Indicators {
   }
 
   updateSourceBar(bar: OhlcvBar, completedAtIndex: number): IndicatorValue[] {
+    return this.updateSourceBarWithMarkers(bar, completedAtIndex).values;
+  }
+
+  updateSourceBarWithMarkers(
+    bar: OhlcvBar,
+    completedAtIndex: number,
+  ): IndicatorUpdateResult {
     return this.updateBar(bar, "1m", completedAtIndex);
   }
 
   update(completedBars: readonly CompletedBar[]): IndicatorValue[] {
+    return this.updateWithMarkers(completedBars).values;
+  }
+
+  updateWithMarkers(
+    completedBars: readonly CompletedBar[],
+  ): IndicatorUpdateResult {
     const values: IndicatorValue[] = [];
+    const markers: IndicatorMarker[] = [];
     for (const completedBar of completedBars) {
-      values.push(
-        ...this.updateBar(
-          toOhlcvBar(completedBar.candle),
-          completedBar.timeframe,
-          completedBar.completedAtIndex,
-        ),
+      const update = this.updateBar(
+        toOhlcvBar(completedBar.candle),
+        completedBar.timeframe,
+        completedBar.completedAtIndex,
       );
+      values.push(...update.values);
+      markers.push(...update.markers);
     }
-    return values;
+    return { values, markers };
   }
 
   private updateBar(
     bar: OhlcvBar,
     timeframe: string,
     completedAtIndex: number,
-  ): IndicatorValue[] {
+  ): IndicatorUpdateResult {
     const values: IndicatorValue[] = [];
+    const markers: IndicatorMarker[] = [];
     for (const updater of this.updatersByTimeframe.get(timeframe) ?? []) {
       const statesByTimeframe = (this.updaterStates[updater.name] ??= {});
-      const { value, state } = updater.update(
+      const { value, state, markers: definitions } = updater.update(
         bar,
         statesByTimeframe[timeframe] ?? null,
       );
@@ -167,8 +185,16 @@ export class Indicators {
         (this.latestByIndicatorAndTimeframe[updater.name] ??= {});
       latestForIndicator[timeframe] = indicatorValue;
       values.push(indicatorValue);
+      markers.push(
+        ...normalizeIndicatorMarkers(
+          definitions,
+          updater.name,
+          timeframe,
+          completedAtIndex,
+        ),
+      );
     }
-    return values;
+    return { values, markers };
   }
 
   private restoreUpdaterStates(savedStates: Record<string, unknown>): void {
@@ -197,6 +223,94 @@ export class Indicators {
       [...this.timeframesByIndicator.keys()].map((name) => [name, null]),
     );
   }
+}
+
+const MAX_MARKERS_PER_INDICATOR_UPDATE = 16;
+const MAX_MARKER_TEXT_LENGTH = 128;
+
+function normalizeIndicatorMarkers(
+  definitions: readonly IndicatorMarkerDefinition[] | undefined,
+  name: string,
+  timeframe: string,
+  completedAtIndex: number,
+): IndicatorMarker[] {
+  if (definitions === undefined) return [];
+  if (
+    !Array.isArray(definitions) ||
+    definitions.length > MAX_MARKERS_PER_INDICATOR_UPDATE
+  ) {
+    throw new Error(
+      `Indicator '${name}' must return at most ${MAX_MARKERS_PER_INDICATOR_UPDATE} markers per update`,
+    );
+  }
+
+  return definitions.map((definition, index) => {
+    if (
+      !isRecord(definition) ||
+      !isMarkerPosition(definition.position) ||
+      !isMarkerShape(definition.shape) ||
+      typeof definition.color !== "string" ||
+      definition.color.trim().length === 0 ||
+      definition.color.length > MAX_MARKER_TEXT_LENGTH ||
+      (definition.label !== undefined &&
+        (typeof definition.label !== "string" ||
+          definition.label.length > MAX_MARKER_TEXT_LENGTH)) ||
+      (definition.variant !== undefined &&
+        !isMarkerVariant(definition.variant)) ||
+      (definition.price !== undefined &&
+        !isFiniteNumber(definition.price)) ||
+      (definition.position === "atPrice" &&
+        !isFiniteNumber(definition.price)) ||
+      (definition.offset !== undefined &&
+        (!isFiniteNumber(definition.offset) ||
+          Math.abs(definition.offset) > 1_000))
+    ) {
+      throw new Error(`Indicator '${name}' returned an invalid marker`);
+    }
+
+    return {
+      id: `indicator:${name}:${timeframe}:${completedAtIndex}:${index}`,
+      name,
+      timeframe,
+      completedAtIndex,
+      position: definition.position,
+      shape: definition.shape,
+      color: definition.color,
+      ...(definition.price === undefined ? {} : { price: definition.price }),
+      ...(definition.label === undefined ? {} : { label: definition.label }),
+      ...(definition.variant === undefined
+        ? {}
+        : { variant: definition.variant }),
+      ...(definition.offset === undefined ? {} : { offset: definition.offset }),
+    };
+  });
+}
+
+function isMarkerPosition(
+  value: unknown,
+): value is IndicatorMarkerDefinition["position"] {
+  return value === "aboveBar" || value === "belowBar" || value === "atPrice";
+}
+
+function isMarkerShape(
+  value: unknown,
+): value is IndicatorMarkerDefinition["shape"] {
+  return (
+    value === "arrowUp" ||
+    value === "arrowDown" ||
+    value === "circle" ||
+    value === "diamond"
+  );
+}
+
+function isMarkerVariant(
+  value: unknown,
+): value is NonNullable<IndicatorMarkerDefinition["variant"]> {
+  return value === "filled" || value === "outline";
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

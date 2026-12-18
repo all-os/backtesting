@@ -8,7 +8,22 @@ import {
 } from "./server.js";
 
 const validIndicators = `export function createIndicators(): BacktestIndicatorCalculator[] {
-  return [];
+  return [{
+    name: "marker-example",
+    timeframe: "1m",
+    update: (bar) => ({
+      value: bar.close,
+      state: null,
+      markers: [{
+        position: "atPrice",
+        price: bar.close,
+        shape: "arrowUp",
+        color: "#089981",
+        label: "Entry",
+        variant: "outline",
+      }],
+    }),
+  }];
 }`;
 
 const validStrategy = `export function createStrategy(): BacktestStrategy {
