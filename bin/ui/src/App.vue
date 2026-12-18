@@ -1809,14 +1809,6 @@ watch(timeframeRemovalOpen, (open) => {
       </template>
 
       <template v-else>
-        <UProgress
-          :model-value="Math.max(store.cursor + 1, 0)"
-          :max="store.barCount || 1"
-          color="warning"
-          size="xs"
-          aria-label="Backtest progress"
-        />
-
         <header class="app-header">
         <div
           class="market-summary"
@@ -2734,7 +2726,6 @@ watch(timeframeRemovalOpen, (open) => {
   box-sizing: border-box;
   display: grid;
   grid-template-rows:
-    2px
     var(--app-header-height)
     minmax(0, 1fr)
     42px;
