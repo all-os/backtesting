@@ -3002,7 +3002,7 @@ watch(timeframeRemovalOpen, (open) => {
   flex: 1;
   min-width: 0;
   align-items: center;
-  gap: clamp(10px, 2vw, 24px);
+  gap: clamp(12px, 1.5vw, 20px);
 }
 
 .header-stat {
@@ -3071,7 +3071,7 @@ watch(timeframeRemovalOpen, (open) => {
 .app-toolbar {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
 }
 
 .header-status-slot {
@@ -3079,7 +3079,7 @@ watch(timeframeRemovalOpen, (open) => {
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .header-status-badge {
@@ -3570,7 +3570,7 @@ watch(timeframeRemovalOpen, (open) => {
 
   .app-toolbar {
     flex: 0 0 auto;
-    gap: 6px;
+    gap: 8px;
   }
 
   .header-action-label {
