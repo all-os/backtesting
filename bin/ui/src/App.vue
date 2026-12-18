@@ -2015,6 +2015,11 @@ watch(timeframeRemovalOpen, (open) => {
               </div>
             </div>
           </div>
+          <USeparator
+            orientation="vertical"
+            decorative
+            class="header-bars-separator h-7"
+          />
           <UButton
             type="button"
             size="xs"
@@ -3511,6 +3516,10 @@ watch(timeframeRemovalOpen, (open) => {
 
 @media (max-width: 720px) {
   .header-stat-bars {
+    display: none;
+  }
+
+  .header-bars-separator {
     display: none;
   }
 
