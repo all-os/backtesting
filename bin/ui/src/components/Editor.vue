@@ -58,9 +58,13 @@ const emit = defineEmits<{
 const isOpen = computed({
   get: () => props.open,
   set: (value: boolean) => {
-    if (!value && props.deferApply && dirty.value) {
+    if (!value && busy.value) {
       statusKind.value = "info";
-      statusMessage.value = "Save your changes before closing the editor.";
+      statusMessage.value = "Wait for the current operation to finish.";
+      return;
+    }
+    if (!value && dirty.value) {
+      closeConfirmationOpen.value = true;
       return;
     }
     emit("update:open", value);
@@ -106,6 +110,7 @@ const dirty = computed(
     !sameTimeframes(aggregatorTimeframes.value, savedAggregatorTimeframes.value),
 );
 const busy = ref(false);
+const closeConfirmationOpen = ref(false);
 const statusMessage = ref("");
 const diagnostics = ref<string[]>([]);
 const statusKind = ref<"success" | "error" | "info">("info");
@@ -238,6 +243,37 @@ async function saveDraft() {
   } finally {
     busy.value = false;
   }
+}
+
+async function saveAndClose() {
+  if (busy.value) return;
+  busy.value = true;
+  diagnostics.value = [];
+  try {
+    await persistDraft();
+    statusKind.value = "success";
+    statusMessage.value = "Draft saved to your workspace.";
+    closeConfirmationOpen.value = false;
+    emit("update:open", false);
+  } catch (error) {
+    showError(error);
+  } finally {
+    busy.value = false;
+  }
+}
+
+function discardAndClose() {
+  if (busy.value) return;
+  sources.indicators = savedSources.indicators;
+  sources.strategy = savedSources.strategy;
+  aggregatorTimeframes.value = [...savedAggregatorTimeframes.value];
+  for (const [id, model] of models) {
+    model.setValue(sources[id]);
+  }
+  diagnostics.value = [];
+  statusMessage.value = "";
+  closeConfirmationOpen.value = false;
+  emit("update:open", false);
 }
 
 async function validateDraft() {
@@ -831,6 +867,44 @@ onUnmounted(() => {
       </div>
     </template>
   </USlideover>
+  <UModal
+    v-model:open="closeConfirmationOpen"
+    title="Unsaved changes"
+    description="Save your changes before closing, or discard them."
+    :dismissible="!busy"
+    :close="false"
+    :ui="{ footer: 'justify-end' }"
+  >
+    <template #footer>
+      <UButton
+        type="button"
+        color="neutral"
+        variant="outline"
+        :disabled="busy"
+        @click="closeConfirmationOpen = false"
+      >
+        Keep editing
+      </UButton>
+      <UButton
+        type="button"
+        color="error"
+        variant="outline"
+        :disabled="busy"
+        @click="discardAndClose"
+      >
+        Discard changes
+      </UButton>
+      <UButton
+        type="button"
+        color="primary"
+        :loading="busy"
+        :disabled="busy"
+        @click="saveAndClose"
+      >
+        Save and close
+      </UButton>
+    </template>
+  </UModal>
 </template>
 
 <style scoped>
