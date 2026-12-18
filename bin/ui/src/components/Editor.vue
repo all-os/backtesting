@@ -62,10 +62,13 @@ const isOpen = computed({
   },
 });
 const editorHost = ref<HTMLDivElement | null>(null);
-const activeTab = ref<"agent" | WorkspaceFileId>("agent");
+const activeTab = ref<"agent" | "code">("agent");
 const activeFile = ref<WorkspaceFileId>("indicators");
 const editorTabs = computed(() => [
-  { label: "agent", value: "agent" },
+  { label: "Agent", icon: "i-lucide-bot", value: "agent" },
+  { label: "Code", icon: "i-lucide-code-xml", value: "code" },
+]);
+const fileTabs = computed(() => [
   {
     label: `indicators.ts${sources.indicators !== savedSources.indicators ? " •" : ""}`,
     value: "indicators",
@@ -485,6 +488,7 @@ onMounted(async () => {
       fontSize: 13,
       minimap: { enabled: false },
       scrollBeyondLastLine: false,
+      stickyScroll: { enabled: false },
       theme: "backtest-dark",
       wordWrap: "on",
     });
@@ -497,9 +501,13 @@ onMounted(async () => {
 watch(panelWidth, updatePanelWidthStyle);
 watch(busy, (readOnly) => editorInstance?.updateOptions({ readOnly }));
 watch(aggregatorTimeframes, refreshSdkTypes, { deep: true });
+watch(activeFile, async (file) => {
+  selectFile(file);
+  await nextTick();
+  requestAnimationFrame(() => editorInstance?.layout());
+});
 watch(activeTab, async (tab) => {
   if (tab === "agent") return;
-  selectFile(tab);
   await nextTick();
   requestAnimationFrame(() => editorInstance?.layout());
 });
@@ -533,7 +541,7 @@ onUnmounted(() => {
     side="right"
     :overlay="false"
     :modal="false"
-    :dismissible="false"
+    :dismissible="true"
     :unmount-on-hide="false"
     :ui="{
       content: 'editor-overlay-panel overflow-visible !max-w-none',
@@ -572,7 +580,7 @@ onUnmounted(() => {
               }"
               aria-label="Editor workspace tabs"
             />
-            <div v-if="activeTab !== 'agent'" class="editor-actions">
+            <div v-if="activeTab === 'code'" class="editor-actions">
               <UButton
                 size="xs"
                 color="neutral"
@@ -669,7 +677,23 @@ onUnmounted(() => {
               </template>
             </UChatMessages>
           </div>
-          <div v-show="activeTab !== 'agent'" class="code-pane">
+          <div v-show="activeTab === 'code'" class="code-pane">
+            <div class="editor-file-tabbar">
+              <UTabs
+                v-model="activeFile"
+                :items="fileTabs"
+                :content="false"
+                color="neutral"
+                variant="link"
+                size="sm"
+                :ui="{
+                  root: 'editor-file-tabs',
+                  list: 'editor-tabs-list',
+                  trigger: 'editor-tab-trigger',
+                }"
+                aria-label="Code files"
+              />
+            </div>
             <div ref="editorHost" class="monaco-host" />
             <div v-if="statusMessage || diagnostics.length" class="editor-status">
               <UAlert
@@ -760,7 +784,7 @@ onUnmounted(() => {
 
 .editor-tabbar {
   display: flex;
-  min-height: 44px;
+  min-height: 36px;
   min-width: 0;
   align-items: stretch;
   justify-content: space-between;
@@ -784,8 +808,55 @@ onUnmounted(() => {
 }
 
 .editor-tabs :deep([data-slot="trigger"]) {
-  min-height: 44px;
+  min-height: 36px;
   border-radius: 0;
+}
+
+.editor-file-tabbar {
+  display: flex;
+  min-height: 24px;
+  align-items: stretch;
+  margin-bottom: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-featured-surface);
+}
+
+.editor-file-tabs {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.editor-file-tabs :deep([data-slot="list"]) {
+  width: 100%;
+  height: 100%;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+  border-bottom: 0;
+}
+
+.editor-file-tabs :deep([data-slot="indicator"]) {
+  display: none;
+}
+
+.editor-file-tabs :deep([data-slot="trigger"]) {
+  height: 24px;
+  min-height: 24px;
+  padding-block: 0;
+}
+
+.editor-file-tabs :deep([data-slot="trigger"][data-state="active"]) {
+  background: color-mix(
+    in srgb,
+    var(--color-fast) 12%,
+    var(--color-featured-surface)
+  );
+  color: var(--color-text);
+}
+
+.editor-file-tabs :deep([data-slot="trigger"][data-state="active"]::after) {
+  display: none;
 }
 
 .agent-pane {
