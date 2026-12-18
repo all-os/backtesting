@@ -81,6 +81,7 @@ const reportLoading = ref(false);
 const reportError = ref<string | null>(null);
 type ConfirmedReport = Awaited<ReturnType<typeof store.loadConfirmedReport>>;
 const confirmedReport = shallowRef<ConfirmedReport | null>(null);
+let reportLoadSequence = 0;
 const setupSymbol = ref("");
 const availableSymbols = ref<string[]>([]);
 const datasetsLoading = ref(true);
@@ -224,15 +225,20 @@ function updatePlayGuideOpen(open: boolean) {
 }
 
 async function openReport() {
+  const sequence = ++reportLoadSequence;
   tradesOpen.value = true;
   reportLoading.value = true;
   reportError.value = null;
+  confirmedReport.value = null;
   try {
-    confirmedReport.value = await store.loadConfirmedReport();
+    const report = await store.loadConfirmedReport();
+    if (sequence === reportLoadSequence) confirmedReport.value = report;
   } catch (error) {
-    reportError.value = messageFrom(error);
+    if (sequence === reportLoadSequence) {
+      reportError.value = messageFrom(error);
+    }
   } finally {
-    reportLoading.value = false;
+    if (sequence === reportLoadSequence) reportLoading.value = false;
   }
 }
 
@@ -905,6 +911,15 @@ watch(
     if (chartGridElement.value) void nextTick(synchronizeChartGrid);
   },
   { flush: "post" },
+);
+
+watch(
+  () => store.view?.index,
+  (index, previousIndex) => {
+    if (!tradesOpen.value || previousIndex == null || index === undefined) return;
+    if (index !== null && index >= previousIndex) return;
+    void openReport();
+  },
 );
 
 function addCustomTimeframe() {

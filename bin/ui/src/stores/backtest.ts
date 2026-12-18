@@ -697,6 +697,39 @@ export const useBacktestStore = defineStore("backtest", {
           return;
         }
 
+        const cursorMovedBackward =
+          previousIndex !== null &&
+          (update.status.index === null ||
+            update.status.index < previousIndex);
+        if (cursorMovedBackward) {
+          const throughIndex = update.status.index ?? -1;
+          const retainedIndicatorPoints = this.indicatorPoints.filter(
+            (point) => point.completedAtIndex <= throughIndex,
+          );
+          if (retainedIndicatorPoints.length !== this.indicatorPoints.length) {
+            this.indicatorPoints = markRaw(retainedIndicatorPoints);
+            this.indicatorPointsVersion++;
+          }
+          this.indicatorPointKeys = markRaw(
+            indicatorPointKeysFrom(retainedIndicatorPoints),
+          );
+          this.strategySignals = markRaw(
+            this.strategySignals.filter(
+              (signal) => signal.completedAtIndex <= throughIndex,
+            ),
+          );
+          this.indicatorMarkers = markRaw(
+            this.indicatorMarkers.filter(
+              (marker) => marker.completedAtIndex <= throughIndex,
+            ),
+          );
+          this.executionIntents = markRaw(
+            this.executionIntents.filter(
+              (intent) => intent.payload.index <= throughIndex,
+            ),
+          );
+        }
+
         if (candles !== this.ohlcv) {
           this.ohlcv = markRaw(candles);
           this.chartBars = markRaw(chartBars);

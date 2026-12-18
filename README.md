@@ -28,7 +28,7 @@ Si Master no puede validar un resultado del engine tras cinco entregas, registra
 
 ## Snapshots y recuperación
 
-Los snapshots guardados por Master contienen el estado recuperable de `Aggregator`, `Indicator` y `Executor`. El engine conserva una instancia de cada clase y usa `applyOldState()` para restaurarlas. `prev()` carga el snapshot del índice objetivo; al volver a un índice ya visitado también puede restaurarlo directamente.
+Los snapshots guardados por Master contienen el estado recuperable de `Aggregator`, `Indicator`, `Strategy` y `Executor`. El engine conserva una instancia de cada clase y usa `applyOldState()` para restaurarlas. `prev()` carga el snapshot del índice objetivo; al confirmarse el retroceso, Master elimina atómicamente los resultados derivados y snapshots posteriores al cursor. Si se avanza de nuevo, se recalculan desde ese estado y se reemplazan por índice, sin conservar fills futuros ni duplicarlos.
 
 Al iniciar, el engine consulta `GET /master/engine-state`. Si Master conserva un cursor previo a esta versión y aún no hay snapshot, genera una operación de replay; el engine lee las velas en páginas desde `GET /master/candles` y publica el estado reconstruido.
 

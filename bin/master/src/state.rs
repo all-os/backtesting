@@ -557,6 +557,17 @@ impl AppState {
         // The previous version persisted the cursor but not its engine result. Bootstrap it
         // through the same durable event path, replaying the source prefix when necessary.
         let pending = store.first_outbox()?;
+        if pending.is_none() {
+            if let (Some(backtest_id), Some(engine_state)) =
+                (snapshot.backtest_id, snapshot.engine_state.as_ref())
+                && engine_state_index(engine_state) == Some(snapshot.index)
+            {
+                let mut pipe = redis::pipe();
+                pipe.atomic();
+                store.queue_truncate_backtest_after(&mut pipe, backtest_id, snapshot.index)?;
+                execute_atomic(&mut store, pipe)?;
+            }
+        }
         let pending_request_id = if let Some(row) = pending.as_ref() {
             let request_id = match row.request_id.as_deref() {
                 Some(request_id) => Some(request_id.to_string()),
@@ -1395,6 +1406,11 @@ impl AppState {
             persisted.finish_job = Some(serialized_job);
             let mut pipe = redis::pipe();
             pipe.atomic();
+            store.queue_truncate_backtest_after(
+                &mut pipe,
+                backtest_id,
+                Some(request.through_index),
+            )?;
             for record in &indicator_records {
                 store.queue_indicator_value(&mut pipe, backtest_id, record)?;
             }
@@ -1847,6 +1863,11 @@ impl AppState {
             persisted.replay_job = Some(serde_json::to_string(&next_job)?);
             let mut pipe = redis::pipe();
             pipe.atomic();
+            store.queue_truncate_backtest_after(
+                &mut pipe,
+                backtest_id,
+                Some(request.through_index),
+            )?;
             for record in &output.indicators {
                 store.queue_indicator_value(&mut pipe, backtest_id, record)?;
             }
@@ -2839,6 +2860,7 @@ impl AppState {
             .transpose()
             .context("engine result contains an invalid backtest_id")?
         {
+            store.queue_truncate_backtest_after(&mut pipe, backtest_id, result.cursor_index)?;
             for record in &indicator_records {
                 store.queue_indicator_value(&mut pipe, backtest_id, record)?;
             }
@@ -4199,6 +4221,47 @@ mod tests {
         } else {
             Vec::new()
         };
+        let has_test_fill = matches!(parsed.operation, CursorOperation::Advance)
+            && parsed.candles.iter().any(|item| item.index == 1);
+        let indicator_markers = if has_test_fill {
+            vec![serde_json::json!({
+                "id": "test-indicator-marker:1",
+                "name": "test-indicator",
+                "timeframe": "1m",
+                "completedAtIndex": 1,
+                "position": "aboveBar",
+                "shape": "circle",
+                "color": "#089981",
+            })]
+        } else {
+            Vec::new()
+        };
+        let execution_intents = if has_test_fill {
+            vec![serde_json::json!({
+                "eventId": format!("{}:1:0:test-strategy:1:buy", parsed.event_id),
+                "type": "fill",
+                "payload": {
+                    "signalId": "test-strategy:1:buy",
+                    "strategy": "test-strategy",
+                    "action": "buy",
+                    "timeframe": "1m",
+                    "symbol": parsed.state.symbol,
+                    "index": 1,
+                    "timestamp": 60_000,
+                    "price": 100.0,
+                    "quantity": 1.0,
+                    "cash": 9_900.0,
+                    "equity": 10_000.0,
+                    "realizedPnl": 0.0,
+                    "tradePnl": null,
+                    "unrealizedPnl": 0.0,
+                    "positionQuantity": 1.0,
+                    "entryPrice": 100.0,
+                }
+            })]
+        } else {
+            Vec::new()
+        };
         let result = serde_json::json!({
             "schema_version": 1,
             "event_id": parsed.event_id,
@@ -4207,7 +4270,9 @@ mod tests {
             "cursor_index": parsed.state.index,
             "engine_state": engine_state,
             "indicator_values": indicator_values,
+            "indicator_markers": indicator_markers,
             "strategy_signals": strategy_signals,
+            "execution_intents": execution_intents,
         });
         assert!(
             state
@@ -4713,6 +4778,181 @@ mod tests {
             Some(1)
         );
         assert_eq!(state.view().await.index, Some(0));
+
+        drop(state);
+        clear_test_prefix(&prefix);
+    }
+
+    #[tokio::test]
+    async fn rewinding_truncates_future_outputs_and_readvance_replaces_them() {
+        let prefix = temporary_redis_prefix();
+        let state = std::sync::Arc::new(open_test_state(prefix.clone()));
+        let activation_state = std::sync::Arc::clone(&state);
+        let activation = tokio::spawn(async move {
+            activation_state
+                .activate(
+                    Uuid::new_v4(),
+                    "TEST".to_string(),
+                    dataset::LoadedDataset {
+                        candles: (0..2)
+                            .map(|index| Candle {
+                                timestamp: index * 60_000,
+                                open: 100.0,
+                                high: 101.0,
+                                low: 99.0,
+                                close: 100.0,
+                                volume: 1.0,
+                            })
+                            .collect(),
+                        sha256: "test-dataset".to_string(),
+                    },
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        process_pending(&state).await;
+        let active = activation.await.unwrap().unwrap();
+        let backtest_id = active.backtest_id.unwrap();
+
+        for expected_index in [0, 1] {
+            let next_state = std::sync::Arc::clone(&state);
+            let next = tokio::spawn(async move { next_state.navigate_next(Uuid::new_v4()).await });
+            tokio::task::yield_now().await;
+            process_pending(&state).await;
+            assert_eq!(next.await.unwrap().unwrap().index, Some(expected_index));
+        }
+
+        let old_fill = state
+            .execution_intents_page(backtest_id, 0, 2)
+            .await
+            .unwrap();
+        assert_eq!(old_fill.len(), 1);
+        let old_event_id = old_fill[0]["eventId"].as_str().unwrap().to_string();
+        assert_eq!(
+            state
+                .indicator_values_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            state
+                .indicator_markers_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            state
+                .strategy_signals_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            state
+                .store_lock()
+                .unwrap()
+                .engine_snapshot(backtest_id, 1)
+                .unwrap()
+                .is_some()
+        );
+
+        let previous_state = std::sync::Arc::clone(&state);
+        let previous =
+            tokio::spawn(async move { previous_state.navigate_prev(Uuid::new_v4()).await });
+        tokio::task::yield_now().await;
+        let previous_event: CursorEvent =
+            serde_json::from_slice(&state.next_cursor_event().unwrap().unwrap().payload).unwrap();
+        assert!(matches!(previous_event.operation, CursorOperation::Restore));
+        process_pending(&state).await;
+        assert_eq!(previous.await.unwrap().unwrap().index, Some(0));
+
+        assert_eq!(
+            state
+                .indicator_values_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            state
+                .indicator_markers_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            state
+                .strategy_signals_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            state
+                .execution_intents_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            state
+                .store_lock()
+                .unwrap()
+                .engine_snapshot(backtest_id, 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            state
+                .store_lock()
+                .unwrap()
+                .engine_snapshot(backtest_id, 0)
+                .unwrap()
+                .is_some()
+        );
+
+        let next_state = std::sync::Arc::clone(&state);
+        let next = tokio::spawn(async move { next_state.navigate_next(Uuid::new_v4()).await });
+        tokio::task::yield_now().await;
+        process_pending(&state).await;
+        assert_eq!(next.await.unwrap().unwrap().index, Some(1));
+
+        let replayed_fills = state
+            .execution_intents_page(backtest_id, 0, 2)
+            .await
+            .unwrap();
+        assert_eq!(replayed_fills.len(), 1);
+        assert_ne!(replayed_fills[0]["eventId"].as_str().unwrap(), old_event_id);
+        assert_eq!(
+            state
+                .indicator_values_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            state
+                .indicator_markers_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            state
+                .strategy_signals_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
 
         drop(state);
         clear_test_prefix(&prefix);

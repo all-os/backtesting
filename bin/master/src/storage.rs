@@ -6,6 +6,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+const TRUNCATE_INDEXED_RECORDS_LUA: &str = r#"
+local upper_bound = '(' .. ARGV[1]
+local members = redis.call('ZRANGEBYSCORE', KEYS[1], upper_bound, '+inf')
+for _, member in ipairs(members) do
+  redis.call('HDEL', KEYS[2], member)
+end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], upper_bound, '+inf')
+return #members
+"#;
+
+const TRUNCATE_SNAPSHOTS_LUA: &str = r#"
+local upper_bound = tonumber(ARGV[1])
+local removed = 0
+for _, field in ipairs(redis.call('HKEYS', KEYS[1])) do
+  local index = tonumber(field)
+  if index and index > upper_bound then
+    removed = removed + redis.call('HDEL', KEYS[1], field)
+  end
+end
+return removed
+"#;
+
 #[derive(Clone, Debug)]
 pub struct AppStateRecord {
     pub status: String,
@@ -345,6 +367,39 @@ impl RedisStore {
             .arg(self.key(&format!("engine_snapshots:{backtest_id}")))
             .arg(index)
             .arg(serde_json::to_string(state)?)
+            .ignore();
+        Ok(())
+    }
+
+    /// Removes cursor-derived records and snapshots beyond the active cursor.
+    /// The caller includes this in the same Redis transaction as the cursor
+    /// state update so readers never observe a partially rewound timeline.
+    pub fn queue_truncate_backtest_after(
+        &self,
+        pipe: &mut Pipeline,
+        backtest_id: Uuid,
+        through_index: Option<usize>,
+    ) -> Result<()> {
+        let upper_bound = through_index.map(i64::try_from).transpose()?.unwrap_or(-1);
+        for collection in [
+            "indicator_values",
+            "indicator_markers",
+            "strategy_signals",
+            "execution_intents",
+        ] {
+            pipe.cmd("EVAL")
+                .arg(TRUNCATE_INDEXED_RECORDS_LUA)
+                .arg(2)
+                .arg(self.key(&format!("{collection}:{backtest_id}")))
+                .arg(self.key(&format!("{collection}:data:{backtest_id}")))
+                .arg(upper_bound)
+                .ignore();
+        }
+        pipe.cmd("EVAL")
+            .arg(TRUNCATE_SNAPSHOTS_LUA)
+            .arg(1)
+            .arg(self.key(&format!("engine_snapshots:{backtest_id}")))
+            .arg(upper_bound)
             .ignore();
         Ok(())
     }
