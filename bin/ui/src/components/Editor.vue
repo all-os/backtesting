@@ -562,6 +562,8 @@ function refreshSdkTypes() {
 }
 
 onMounted(async () => {
+  updatePanelWidthStyle(panelWidth.value);
+
   const workerScope = globalThis as typeof globalThis & {
     MonacoEnvironment?: {
       getWorker: (_workerId: string, label: string) => Worker;
@@ -623,7 +625,6 @@ onMounted(async () => {
     editorInstance.setModel(modelForFile(activeFile.value));
   }
   window.addEventListener("resize", onWindowResize);
-  updatePanelWidthStyle(panelWidth.value);
 });
 
 watch(panelWidth, updatePanelWidthStyle);
