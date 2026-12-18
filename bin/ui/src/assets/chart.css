@@ -1,6 +1,6 @@
 /*
  * Minimal layout required by open-charts.
- * The engine injects these elements inside the host element.
+ * The engine creates an instance-scoped root inside the host element.
  */
 
 .backtest-chart {
@@ -16,13 +16,27 @@
   font-family: var(--fontFamily, Inter, sans-serif);
 }
 
+.backtest-chart > .open-charts-root {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  font-family: var(--fontFamily, Inter, sans-serif);
+}
+
 .backtest-chart .pane {
   position: relative;
   overflow: hidden;
   flex-shrink: 0;
 }
 
-.backtest-chart #pane-main {
+.backtest-chart .open-charts-pane-main {
   flex: 1 1 auto;
   min-height: 0;
 }
@@ -51,42 +65,42 @@
   pointer-events: none;
 }
 
-.backtest-chart #time-axis {
+.backtest-chart .open-charts-time-axis {
   position: relative;
   height: 24px;
   flex-shrink: 0;
   border-top: 1px solid var(--color-border);
 }
 
-.backtest-chart #time-axis canvas {
+.backtest-chart .open-charts-time-axis canvas {
   position: absolute;
   top: 0;
   left: 0;
 }
 
-.backtest-chart #scrollbar {
+.backtest-chart .open-charts-scrollbar {
   position: relative;
   height: 1px;
   flex-shrink: 0;
   background: color-mix(in srgb, var(--color-border) 45%, transparent);
 }
 
-.backtest-chart #scrollthumb {
+.backtest-chart .open-charts-scrollthumb {
   position: absolute;
   height: 1px;
   border-radius: 2px;
   background: color-mix(in srgb, var(--color-text) 18%, transparent);
 }
 
-.backtest-chart:not(.backtest-chart--time-axis-visible) #time-axis {
+.backtest-chart:not(.backtest-chart--time-axis-visible) .open-charts-time-axis {
   display: none;
 }
 
-.backtest-chart:not(.backtest-chart--scrollbar-visible) #scrollbar {
+.backtest-chart:not(.backtest-chart--scrollbar-visible) .open-charts-scrollbar {
   display: none;
 }
 
-.backtest-chart #chart-legend {
+.backtest-chart .open-charts-legend {
   position: absolute;
   top: 8px;
   left: 12px;
@@ -97,7 +111,7 @@
   pointer-events: none;
 }
 
-.backtest-chart #chart-legend-content,
+.backtest-chart .open-charts-legend-content,
 .backtest-chart .chart-legend-item {
   display: flex;
   align-items: center;
@@ -111,7 +125,7 @@
   white-space: nowrap;
 }
 
-.backtest-chart #chart-indicators {
+.backtest-chart .open-charts-indicators {
   position: absolute;
   top: 32px;
   left: 12px;
@@ -123,7 +137,9 @@
   pointer-events: none;
 }
 
-.backtest-chart.open-charts--legend-hidden #chart-indicators {
+.backtest-chart
+  .open-charts-root.open-charts--legend-hidden
+  .open-charts-indicators {
   top: 8px;
 }
 
@@ -159,6 +175,6 @@
   pointer-events: none;
 }
 
-.backtest-chart #crosshair-plus-btn {
+.backtest-chart .open-charts-crosshair-plus-btn {
   display: none;
 }
