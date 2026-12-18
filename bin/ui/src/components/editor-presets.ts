@@ -15,7 +15,7 @@ export const EDITOR_PRESETS: Record<EditorPresetId, EditorPreset> = {
     id: "example",
     label: "Example",
     description:
-      "RSI 14 on 30m; buy at RSI ≤ 30 and close at +1%. Adds 30m without removing existing timeframes.",
+      "RSI 14 on 30m; buy at RSI ≤ 30 with a -1% stop-loss and close at +1%. Enables up to 4 pyramid entries (extra entries require add orders). Adds 30m without removing existing timeframes.",
     timeframes: [30],
     indicators: `interface RsiState {
   previousClose: number | null;
@@ -144,12 +144,21 @@ export function createIndicators(): BacktestIndicatorCalculator[] {
     strategy: `const RSI_TIMEFRAME = "30m";
 const RSI_BUY_LEVEL = 30;
 const TAKE_PROFIT_PERCENT = 1;
+const STOP_LOSS_PERCENT = -1;
 
 export function createStrategy(): BacktestStrategy {
   let armed = true;
   let entryPrice: number | null = null;
 
   return {
+    execution: {
+      pyramiding: {
+        enabled: true,
+        maxEntries: 4,
+        entryCashFraction: 0.25,
+      },
+    },
+
     update(values) {
       const priceValue = values.find(
         (value) => value.name === "Price 1m" && value.timeframe === "1m",
@@ -202,6 +211,7 @@ export function createStrategy(): BacktestStrategy {
         type: "market",
         timeframe: RSI_TIMEFRAME,
         completedAtIndex: rsi.completedAtIndex,
+        stopLossPercent: STOP_LOSS_PERCENT,
         fastValue: rsi.value,
         slowValue: RSI_BUY_LEVEL,
       }];
