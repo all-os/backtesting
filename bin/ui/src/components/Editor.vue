@@ -616,19 +616,14 @@ onUnmounted(() => {
             </div>
           </div>
           <div v-show="activeTab === 'agent'" class="agent-pane">
-            <header class="agent-header">
-              <UAvatar icon="i-lucide-bot" size="md" />
-              <div class="agent-heading">
-                <h2>Asistente del editor</h2>
-                <p>Ayuda con indicadores, estrategias y configuración</p>
-              </div>
-              <UBadge color="neutral" variant="subtle">Local</UBadge>
-            </header>
             <UChatMessages
               class="agent-messages"
               :messages="agentMessages"
               :status="agentStatus"
-              :assistant="{ avatar: { icon: 'i-lucide-bot' } }"
+              :assistant="{
+                avatar: { icon: 'i-lucide-bot' },
+                variant: 'soft',
+              }"
               should-auto-scroll
             >
               <template #footer>
@@ -645,6 +640,7 @@ onUnmounted(() => {
                       size="xs"
                       color="neutral"
                       variant="outline"
+                      class="agent-suggestion"
                       @click="sendAgentSuggestion(suggestion)"
                     >
                       {{ suggestion }}
@@ -802,43 +798,20 @@ onUnmounted(() => {
   background: var(--color-background);
 }
 
-.agent-header {
-  display: flex;
-  min-height: 76px;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 20px;
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
-}
-
-.agent-heading {
-  min-width: 0;
-}
-
-.agent-heading h2 {
-  margin: 0;
-  color: var(--color-text);
-  font-size: var(--text-body);
-  font-weight: 600;
-}
-
-.agent-heading p {
-  margin: 3px 0 0;
-  color: var(--color-muted);
-  font-size: var(--text-small);
-}
-
-.agent-header :deep([data-slot="base"].rounded-full) {
-  margin-left: auto;
-}
-
 .agent-messages {
   width: 100%;
   min-height: 0;
   flex: 1;
   overflow-y: auto;
   overscroll-behavior: contain;
+  padding: 16px;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
+}
+
+.agent-messages :deep([data-slot="content"]) {
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 
 .agent-chat-footer {
@@ -847,7 +820,6 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 10px;
   margin: 0 auto;
-  padding: 10px 12px 14px;
   background: color-mix(in srgb, var(--color-background) 94%, transparent);
   backdrop-filter: blur(12px);
 }
@@ -858,27 +830,24 @@ onUnmounted(() => {
   gap: 6px;
 }
 
+.agent-suggestion {
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
+}
+
 .agent-prompt {
   width: 100%;
+}
+
+.agent-prompt :deep(textarea) {
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 
 .agent-prompt-hint {
   color: var(--color-muted);
   font-size: var(--text-chart-legend);
-}
-
-@media (max-width: 640px) {
-  .agent-header {
-    padding-inline: 12px;
-  }
-
-  .agent-heading p {
-    font-size: var(--text-chart-legend);
-  }
-
-  .agent-chat-footer {
-    padding-inline: 8px;
-  }
+  line-height: var(--text-chart-legend--line-height);
 }
 
 .editor-surface .code-pane {
