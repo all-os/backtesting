@@ -82,15 +82,62 @@ El Engine no usa SQLite ni Redis: solo mantiene estado en memoria; los reinicios
 
 La API del workspace guarda borradores fuera de `src/`, valida los módulos de indicadores y estrategia, y persiste la configuración del agregador. Código y timeframes forman parte de la revisión SHA-256 inmutable. El consumer carga tanto la revisión como sus timeframes al procesar el evento de reset; los cambios nunca modifican módulos del engine en ejecución ni los archivos de la UI. Mantén el puerto `WORKSPACE_PORT` accesible solo desde el proxy privado del sandbox.
 
+## Worker de validación aislado
+
+`Dockerfile.user-code-validator` construye la imagen de ejecución. El Engine se
+comunica por un socket Unix con `sandbox-launcher.ts`, que debe correr como
+proceso privilegiado del host (fuera de Engine y del contenedor gVisor). Ese
+proceso acepta solo hashes de revisión, ejecuta la imagen fija con Docker y no
+carga ni evalúa código del usuario. **No montes `/var/run/docker.sock` dentro
+del Engine.**
+
+```sh
+# Desde la raíz del repositorio. Usa SUDO_USER como usuario de Engine;
+# ENGINE_USER se puede definir explícitamente para systemd.
+sudo -E env \
+  ENGINE_USER=backtest \
+  BACKTEST_WORKSPACE_DIR="/ruta/persistente/al/workspace" \
+  NATS_URL="nats://127.0.0.1:4222" \
+  MASTER_URL="http://127.0.0.1:3000" \
+  bin/engine/run-engine.sh
+```
+
+`run-engine.sh` construye la imagen si falta, inicia el launcher y ejecuta
+Engine como usuario no root. Requiere root, Docker con el runtime `runsc`
+configurado y Bun instalado para el usuario de Engine. Master y NATS deben
+estar activos por separado. El launcher acepta una revisión a la vez; cada
+ejecución usa red deshabilitada, filesystem raíz de solo lectura, sin
+capabilities y límites de memoria, CPU, procesos y tiempo. Monta el directorio
+de revisiones en solo lectura.
+
+El worker devuelve una línea marcada con
+`@@BACKTEST_VALIDATOR_RESULT@@`; el código del usuario puede emitir otros logs.
+El control de acceso depende de los permisos y el grupo del socket Unix:
+concédelo solo al proceso Engine. El UID/GID del worker debe poder leer los
+archivos de revisión.
+
+Los logs de stdout/stderr del worker se reenvían con el prefijo
+`[validator <revision> stdout|stderr]`. Se ven en la terminal de
+`run-engine.sh` o, si se ejecuta con systemd, en `journalctl -u <unidad> -f`.
+El contenedor usa `--rm`, así que no quedan disponibles mediante `docker logs`
+después de terminar.
+
+Esta fase aísla la comprobación al aplicar y la lectura del manifiesto visual.
+El procesamiento interactivo y los runners todavía cargan módulos dentro de
+sus propios procesos; falta migrar esas rutas antes de considerar aislada toda
+la ejecución del backtest.
+
 ## Desarrollo y ejecución
 
-Desde `bin/backtest/engine`:
+Desde `bin/engine`, con Master y NATS ya iniciados:
 
 ```sh
 bun install --frozen-lockfile
-bun run dev
+sudo -E ./run-engine.sh
 ```
 
+El script combinado inicia tanto el launcher aislado como Engine; al cerrarse,
+detiene ambos procesos.
 `bun run start` ejecuta directamente `src/index.ts`; no requiere compilar antes.
 Para verificar cambios, usa `bun run typecheck` y `bun run test`. Las pruebas
 se limitan a `src/` para no ejecutar artefactos antiguos que pudieran quedar en

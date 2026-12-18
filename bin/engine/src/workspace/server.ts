@@ -16,9 +16,9 @@ import { INDICATOR_VISUAL_TYPE_DECLARATIONS } from "@open-charts/visual";
 
 import {
   hashUserSources,
-  loadUserRuntime,
   normalizeAggregatorTimeframes,
 } from "./runtime.js";
+import { validateRevisionInSandbox } from "./validator-client.js";
 import { parseTimeframes } from "../aggregator/candle-aggregator.js";
 import { DEFAULT_CHART_TIMEFRAME } from "../indicators/catalog.js";
 
@@ -88,10 +88,13 @@ async function route(
   if (visualsMatch && request.method === "GET") {
     const revisionId = visualsMatch[1]!;
     try {
-      const runtime = await loadUserRuntime(revisionId);
+      const validation = await validateRevisionInSandbox(revisionId);
+      if (!validation.ok) {
+        throw new Error(validation.error ?? "Could not load revision visuals");
+      }
       sendJson(response, 200, {
         revision_id: revisionId,
-        indicators: runtime?.indicatorVisuals ?? [],
+        indicators: validation.indicators,
       });
     } catch (error) {
       sendJson(response, 422, {
@@ -196,9 +199,12 @@ async function route(
     await writeRevision(revisionId, draft);
 
     try {
-      // Loading the candidate catches incorrect exports before Master changes
-      // the active backtest. The runtime itself is tenant-sandboxed.
-      await loadUserRuntime(revisionId);
+      // Execute the revision smoke test in the isolated validator before
+      // Master changes the active backtest.
+      const validation = await validateRevisionInSandbox(revisionId);
+      if (!validation.ok) {
+        throw new Error(validation.error ?? "User code validation failed");
+      }
       const backtest = await createBacktest(
         symbol,
         revisionId,
