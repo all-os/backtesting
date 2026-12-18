@@ -3375,6 +3375,52 @@ fn parse_execution_records(
                 action == "buy" || action == "sell",
                 "execution payload action must be buy or sell"
             );
+            if let Some(position_side) = payload.get("positionSide") {
+                let position_side = position_side
+                    .as_str()
+                    .context("execution payload has an invalid positionSide")?;
+                let effect = payload
+                    .get("effect")
+                    .and_then(Value::as_str)
+                    .context("execution payload is missing effect")?;
+                ensure!(
+                    position_side == "long" || position_side == "short",
+                    "execution payload positionSide must be long or short"
+                );
+                ensure!(
+                    matches!(effect, "open" | "add" | "reduce" | "close"),
+                    "execution payload effect is invalid"
+                );
+                let expected_action = match (position_side, effect) {
+                    ("long", "open" | "add") | ("short", "reduce" | "close") => "buy",
+                    ("short", "open" | "add") | ("long", "reduce" | "close") => "sell",
+                    _ => unreachable!("position side and effect were validated"),
+                };
+                ensure!(
+                    action == expected_action,
+                    "execution payload action conflicts with its position action"
+                );
+            } else {
+                ensure!(
+                    payload.get("effect").is_none(),
+                    "execution payload effect requires positionSide"
+                );
+            }
+            if let Some(order_id) = payload.get("orderId") {
+                let order_id = order_id
+                    .as_str()
+                    .context("execution payload has an invalid orderId")?;
+                ensure!(
+                    !order_id.trim().is_empty() && order_id.len() <= 512,
+                    "execution payload orderId is empty or too long"
+                );
+            }
+            if let Some(reason) = payload.get("reason") {
+                ensure!(
+                    matches!(reason.as_str(), Some("stop-loss" | "margin-liquidation")),
+                    "execution payload reason is invalid"
+                );
+            }
             let index = payload
                 .get("index")
                 .and_then(Value::as_u64)
@@ -3404,6 +3450,20 @@ fn parse_execution_records(
                     .and_then(Value::as_f64)
                     .with_context(|| format!("execution payload has an invalid {field}"))?;
                 ensure!(value.is_finite(), "execution payload {field} is not finite");
+            }
+            for field in ["availableCash", "reservedCollateral"] {
+                if let Some(value) = payload.get(field) {
+                    let value = value
+                        .as_f64()
+                        .with_context(|| format!("execution payload has an invalid {field}"))?;
+                    ensure!(value.is_finite(), "execution payload {field} is not finite");
+                    if field == "reservedCollateral" {
+                        ensure!(
+                            value >= 0.0,
+                            "execution payload reservedCollateral cannot be negative"
+                        );
+                    }
+                }
             }
             for field in ["tradePnl", "positionQuantity", "entryPrice"] {
                 let value = payload
@@ -3935,6 +3995,74 @@ mod tests {
         });
         assert!(parse_indicator_marker_records(&[invalid], None, 3).is_err());
         assert!(parse_indicator_marker_records(&[marker], Some(3), 4).is_err());
+    }
+
+    #[test]
+    fn execution_records_preserve_and_validate_short_fill_context() {
+        let short_entry = serde_json::json!({
+            "eventId": "short-entry",
+            "type": "fill",
+            "payload": {
+                "orderId": "order:0:short-test:entry",
+                "signalId": "entry",
+                "strategy": "short-test",
+                "action": "sell",
+                "positionSide": "short",
+                "effect": "open",
+                "timeframe": "1m",
+                "symbol": "TEST",
+                "index": 0,
+                "timestamp": 1_700_000_000_000_i64,
+                "price": 100.0,
+                "quantity": 10.0,
+                "cash": 11_000.0,
+                "availableCash": 9_500.0,
+                "reservedCollateral": 1_500.0,
+                "equity": 10_000.0,
+                "realizedPnl": 0.0,
+                "tradePnl": null,
+                "unrealizedPnl": 0.0,
+                "positionQuantity": -10.0,
+                "entryPrice": 100.0
+            }
+        });
+        let short_cover = serde_json::json!({
+            "eventId": "short-cover",
+            "type": "fill",
+            "payload": {
+                "orderId": "order:1:short-test:cover",
+                "signalId": "cover",
+                "strategy": "short-test",
+                "action": "buy",
+                "positionSide": "short",
+                "effect": "close",
+                "timeframe": "1m",
+                "symbol": "TEST",
+                "index": 1,
+                "timestamp": 1_700_000_060_000_i64,
+                "price": 90.0,
+                "quantity": 10.0,
+                "cash": 10_100.0,
+                "availableCash": 10_100.0,
+                "reservedCollateral": 0.0,
+                "equity": 10_100.0,
+                "realizedPnl": 100.0,
+                "tradePnl": 100.0,
+                "unrealizedPnl": 0.0,
+                "positionQuantity": null,
+                "entryPrice": null
+            }
+        });
+        let parsed =
+            parse_execution_records(&[short_entry.clone(), short_cover.clone()], Some(0), 1)
+                .unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].payload, short_entry);
+        assert_eq!(parsed[1].payload, short_cover);
+
+        let mut inconsistent = short_entry;
+        inconsistent["payload"]["action"] = serde_json::json!("buy");
+        assert!(parse_execution_records(&[inconsistent], Some(0), 0).is_err());
     }
 
     #[tokio::test]
@@ -4632,9 +4760,12 @@ mod tests {
                     "eventId": "runner-fill-0",
                     "type": "fill",
                     "payload": {
+                        "orderId": "order:0:runner-test:runner-buy",
                         "signalId": "runner-buy",
                         "strategy": "runner-test",
                         "action": "buy",
+                        "positionSide": "long",
+                        "effect": "open",
                         "timeframe": "1m",
                         "symbol": "TEST",
                         "index": 0,
@@ -4642,6 +4773,8 @@ mod tests {
                         "price": 100.0,
                         "quantity": 100.0,
                         "cash": 0.0,
+                        "availableCash": 0.0,
+                        "reservedCollateral": 0.0,
                         "equity": 10_000.0,
                         "realizedPnl": 0.0,
                         "tradePnl": null,

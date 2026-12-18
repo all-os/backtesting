@@ -437,6 +437,30 @@ interface BacktestBar {
 interface BacktestIndicatorValue {
   name: string; timeframe: BacktestTimeframe; value: number | null; completedAtIndex: number;
 }
+type BacktestPositionSide = "long" | "short";
+type BacktestPositionAction = "open" | "add" | "reduce" | "close";
+interface BacktestPortfolioPosition {
+  quantity: number; averageEntryPrice: number | null; lotCount: number;
+  notional: number; unrealizedPnl: number; stopLossPrices: number[];
+}
+interface BacktestPortfolioSnapshot {
+  initialCash: number; cash: number; availableCash: number;
+  reservedCollateral: number; equity: number; realizedPnl: number;
+  unrealizedPnl: number; grossExposure: number; netExposure: number;
+  closedTrades: number; long: BacktestPortfolioPosition;
+  short: BacktestPortfolioPosition;
+}
+interface BacktestStrategyFill {
+  orderId: string; signalId: string; positionSide: BacktestPositionSide;
+  action: "buy" | "sell"; effect: BacktestPositionAction; index: number;
+  price: number; quantity: number; tradePnl: number | null;
+  reason?: "stop-loss" | "margin-liquidation";
+}
+interface BacktestStrategyContext {
+  index: number; symbol: string; candle: BacktestBar;
+  portfolio: Readonly<BacktestPortfolioSnapshot>;
+  fills: readonly BacktestStrategyFill[];
+}
 type BacktestIndicatorMarkerShape =
   | "arrowUp"
   | "arrowDown"
@@ -468,20 +492,37 @@ interface BacktestIndicatorCalculator {
   };
 }
 ${INDICATOR_VISUAL_TYPE_DECLARATIONS}
-interface BacktestOrderIntent {
-  kind: "order"; id: string; strategy: string; side: "buy" | "sell";
-  effect: "open" | "add" | "reduce" | "close";
+interface BacktestOrderIntentBase {
+  kind: "order"; id: string; strategy: string;
   type: "market" | "limit" | "stop"; timeframe: BacktestTimeframe;
   completedAtIndex: number; quantity?: number; cashFraction?: number;
-  price?: number; stopLossPercent?: number; fastValue?: number; slowValue?: number;
+  notionalFraction?: number; price?: number; stopLossPercent?: number;
+  fastValue?: number; slowValue?: number;
 }
+type BacktestOrderIntent = BacktestOrderIntentBase & (
+  | {
+      positionSide: BacktestPositionSide; action: BacktestPositionAction;
+      side?: never; effect?: never;
+    }
+  | {
+      side: "buy" | "sell"; effect: BacktestPositionAction;
+      positionSide?: never; action?: never;
+    }
+);
 interface BacktestStrategyExecutionConfig {
   pyramiding?: {
     enabled?: boolean; maxEntries?: number; entryCashFraction?: number;
+    entryNotionalFraction?: number;
+  };
+  margin?: {
+    initialMarginFraction?: number; maintenanceMarginFraction?: number;
   };
 }
 interface BacktestStrategy {
-  update(values: readonly BacktestIndicatorValue[]): BacktestOrderIntent[];
+  update(
+    values: readonly BacktestIndicatorValue[],
+    context: BacktestStrategyContext,
+  ): BacktestOrderIntent[];
   applyOldState(state: unknown): void;
   getOldState(): unknown;
   execution?: BacktestStrategyExecutionConfig;

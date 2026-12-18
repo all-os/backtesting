@@ -50,6 +50,8 @@ export interface StrategySignal {
   id: string;
   strategy: string;
   action: "buy" | "sell";
+  positionSide?: "long" | "short";
+  effect?: "open" | "add" | "reduce" | "close";
   timeframe: string;
   completedAtIndex: number;
   fastValue: number;
@@ -81,9 +83,11 @@ export interface EngineState {
 
 export interface ExecutorLot {
   id: string;
+  side?: "long" | "short";
   quantity: number;
   entryPrice: number;
   stopLossPrice: number | null;
+  reservedCollateral: number;
   entryIndex: number;
   entryTimestamp: number;
   signalId: string;
@@ -97,6 +101,7 @@ export interface PendingExecutorOrder {
   strategy: string;
   side: "buy" | "sell";
   effect: "open" | "add" | "reduce" | "close";
+  positionSide: "long" | "short";
   type: "limit" | "stop";
   timeframe: string;
   price: number;
@@ -104,17 +109,39 @@ export interface PendingExecutorOrder {
   createdTimestamp: number;
   quantity?: number;
   cashFraction?: number;
+  notionalFraction?: number;
   stopLossPercent?: number;
 }
 
-export interface ExecutorState {
-  version: 2;
+export interface PortfolioState {
+  version: 1;
   initialCash: number;
   cash: number;
-  lots: ExecutorLot[];
-  pendingOrders: PendingExecutorOrder[];
+  reservedCollateral: number;
+  longLots: ExecutorLot[];
+  shortLots: ExecutorLot[];
   realizedPnl: number;
   closedTrades: number;
+}
+
+export interface ExecutorState {
+  version: 3;
+  portfolio: PortfolioState;
+  pendingOrders: PendingExecutorOrder[];
+  unreportedFills: StrategyFillUpdate[];
+}
+
+export interface StrategyFillUpdate {
+  orderId: string;
+  signalId: string;
+  positionSide: "long" | "short";
+  action: "buy" | "sell";
+  effect: "open" | "add" | "reduce" | "close";
+  index: number;
+  price: number;
+  quantity: number;
+  tradePnl: number | null;
+  reason?: "stop-loss" | "margin-liquidation";
 }
 
 export interface ExecutionIntent {
@@ -125,6 +152,9 @@ export interface ExecutionIntent {
     signalId: string;
     strategy: string;
     action: "buy" | "sell";
+    positionSide: "long" | "short";
+    effect: "open" | "add" | "reduce" | "close";
+    reason?: "stop-loss" | "margin-liquidation";
     timeframe: string;
     symbol: string;
     index: number;
@@ -132,6 +162,8 @@ export interface ExecutionIntent {
     price: number;
     quantity: number;
     cash: number;
+    availableCash: number;
+    reservedCollateral: number;
     equity: number;
     realizedPnl: number;
     tradePnl: number | null;
@@ -997,6 +1029,26 @@ function parseEngineState(value: unknown): EngineState {
 }
 
 function parseExecutorState(value: Record<string, unknown>): ExecutorState {
+  if (value.version === 3) {
+    if (
+      !isRecord(value.portfolio) ||
+      !Array.isArray(value.pendingOrders) ||
+      value.pendingOrders.length > 1_000
+    ) {
+      throw new Error("Invalid executor state");
+    }
+    return {
+      version: 3,
+      portfolio: parsePortfolioState(value.portfolio),
+      pendingOrders: value.pendingOrders.map((order) =>
+        parsePendingExecutorOrder(order, true),
+      ),
+      unreportedFills: Array.isArray(value.unreportedFills)
+        ? value.unreportedFills.map(parseStrategyFillUpdate)
+        : [],
+    };
+  }
+
   if (
     (value.version !== 1 && value.version !== 2) ||
     !isFiniteNumber(value.initialCash) ||
@@ -1008,47 +1060,93 @@ function parseExecutorState(value: Record<string, unknown>): ExecutorState {
     throw new Error("Invalid executor state");
   }
 
+  let longLots: ExecutorLot[] = [];
+  let pendingOrders: PendingExecutorOrder[] = [];
   if (value.version === 1) {
-    const position = value.position === null
-      ? null
-      : parseExecutorLot(value.position, false);
-    return {
-      version: 2,
-      initialCash: value.initialCash,
-      cash: value.cash,
-      lots:
-        position === null
-          ? []
-          : [{ ...position, id: `legacy:${position.signalId}` }],
-      pendingOrders: [],
-      realizedPnl: value.realizedPnl,
-      closedTrades: value.closedTrades as number,
-    };
+    if (value.position !== null && value.position !== undefined) {
+      const position = parseExecutorLot(value.position, false, "long");
+      longLots = [{ ...position, id: `legacy:${position.signalId}` }];
+    }
+  } else {
+    if (
+      !Array.isArray(value.lots) ||
+      !Array.isArray(value.pendingOrders) ||
+      value.lots.length > 100 ||
+      value.pendingOrders.length > 1_000
+    ) {
+      throw new Error("Invalid executor collections");
+    }
+    longLots = value.lots.map(
+      (lot) => parseExecutorLot(lot, true, "long") as ExecutorLot,
+    );
+    pendingOrders = value.pendingOrders.map((order) =>
+      parsePendingExecutorOrder(order, false),
+    );
   }
-
-  if (
-    !Array.isArray(value.lots) ||
-    !Array.isArray(value.pendingOrders) ||
-    value.lots.length > 100 ||
-    value.pendingOrders.length > 1_000
-  ) {
-    throw new Error("Invalid executor collections");
-  }
-  const lots = value.lots.map((lot) => parseExecutorLot(lot, true) as ExecutorLot);
-  const pendingOrders = value.pendingOrders.map(parsePendingExecutorOrder);
 
   return {
-    version: 2,
+    version: 3,
+    portfolio: {
+      version: 1,
+      initialCash: value.initialCash,
+      cash: value.cash,
+      reservedCollateral: 0,
+      longLots,
+      shortLots: [],
+      realizedPnl: value.realizedPnl,
+      closedTrades: value.closedTrades as number,
+    },
+    pendingOrders,
+    unreportedFills: [],
+  };
+}
+
+function parsePortfolioState(value: Record<string, unknown>): PortfolioState {
+  if (
+    value.version !== 1 ||
+    !isFiniteNumber(value.initialCash) ||
+    !isFiniteNumber(value.cash) ||
+    !isFiniteNumber(value.reservedCollateral) ||
+    value.reservedCollateral < 0 ||
+    !isFiniteNumber(value.realizedPnl) ||
+    !Number.isSafeInteger(value.closedTrades) ||
+    (value.closedTrades as number) < 0 ||
+    !Array.isArray(value.longLots) ||
+    !Array.isArray(value.shortLots) ||
+    value.longLots.length + value.shortLots.length > 200
+  ) {
+    throw new Error("Invalid portfolio state");
+  }
+  const longLots = value.longLots.map(
+    (lot) => parseExecutorLot(lot, true, "long") as ExecutorLot,
+  );
+  const shortLots = value.shortLots.map(
+    (lot) => parseExecutorLot(lot, true, "short") as ExecutorLot,
+  );
+  const reservedCollateral = shortLots.reduce(
+    (total, lot) => total + lot.reservedCollateral,
+    0,
+  );
+  if (Math.abs(reservedCollateral - value.reservedCollateral) > 1e-6) {
+    throw new Error("Portfolio collateral does not match short positions");
+  }
+  return {
+    version: 1,
     initialCash: value.initialCash,
     cash: value.cash,
-    lots,
-    pendingOrders,
+    reservedCollateral: value.reservedCollateral,
+    longLots,
+    shortLots,
     realizedPnl: value.realizedPnl,
     closedTrades: value.closedTrades as number,
   };
 }
 
-function parseExecutorLot(value: unknown, requiresId: boolean): Omit<ExecutorLot, "id"> | ExecutorLot {
+function parseExecutorLot(
+  value: unknown,
+  requiresId: boolean,
+  side: "long" | "short",
+): Omit<ExecutorLot, "id"> | ExecutorLot {
   if (
     !isRecord(value) ||
     (requiresId && (typeof value.id !== "string" || !value.id.trim())) ||
@@ -1058,6 +1156,10 @@ function parseExecutorLot(value: unknown, requiresId: boolean): Omit<ExecutorLot
     value.entryPrice <= 0 ||
     (value.stopLossPrice !== null &&
       !isFiniteNumber(value.stopLossPrice)) ||
+    (value.stopLossPrice !== null &&
+      (side === "long"
+        ? value.stopLossPrice >= value.entryPrice
+        : value.stopLossPrice <= value.entryPrice)) ||
     !Number.isSafeInteger(value.entryIndex) ||
     (value.entryIndex as number) < 0 ||
     !Number.isSafeInteger(value.entryTimestamp) ||
@@ -1066,7 +1168,13 @@ function parseExecutorLot(value: unknown, requiresId: boolean): Omit<ExecutorLot
     typeof value.strategy !== "string" ||
     !value.strategy.trim() ||
     typeof value.timeframe !== "string" ||
-    !value.timeframe.trim()
+    !value.timeframe.trim() ||
+    (value.reservedCollateral !== undefined &&
+      (!isFiniteNumber(value.reservedCollateral) ||
+        value.reservedCollateral < 0)) ||
+    (side === "short" &&
+      (!isFiniteNumber(value.reservedCollateral) ||
+        value.reservedCollateral <= 0))
   ) {
     throw new Error("Invalid executor lot");
   }
@@ -1075,6 +1183,8 @@ function parseExecutorLot(value: unknown, requiresId: boolean): Omit<ExecutorLot
     quantity: value.quantity,
     entryPrice: value.entryPrice,
     stopLossPrice: value.stopLossPrice as number | null,
+    reservedCollateral:
+      isFiniteNumber(value.reservedCollateral) ? value.reservedCollateral : 0,
     entryIndex: value.entryIndex as number,
     entryTimestamp: value.entryTimestamp as number,
     signalId: value.signalId,
@@ -1083,7 +1193,10 @@ function parseExecutorLot(value: unknown, requiresId: boolean): Omit<ExecutorLot
   };
 }
 
-function parsePendingExecutorOrder(value: unknown): PendingExecutorOrder {
+function parsePendingExecutorOrder(
+  value: unknown,
+  requiresPositionSide: boolean,
+): PendingExecutorOrder {
   if (
     !isRecord(value) ||
     typeof value.id !== "string" ||
@@ -1108,6 +1221,22 @@ function parsePendingExecutorOrder(value: unknown): PendingExecutorOrder {
   ) {
     throw new Error("Invalid pending executor order");
   }
+  const positionSide = requiresPositionSide
+    ? value.positionSide
+    : "long";
+  if (
+    (positionSide !== "long" && positionSide !== "short") ||
+    (positionSide === "long" &&
+      ((value.effect === "open" || value.effect === "add")
+        ? value.side !== "buy"
+        : value.side !== "sell")) ||
+    (positionSide === "short" &&
+      ((value.effect === "open" || value.effect === "add")
+        ? value.side !== "sell"
+        : value.side !== "buy"))
+  ) {
+    throw new Error("Invalid pending order position direction");
+  }
   if (
     (value.quantity !== undefined &&
       (!isFiniteNumber(value.quantity) || value.quantity <= 0)) ||
@@ -1115,11 +1244,18 @@ function parsePendingExecutorOrder(value: unknown): PendingExecutorOrder {
       (!isFiniteNumber(value.cashFraction) ||
         value.cashFraction <= 0 ||
         value.cashFraction > 1)) ||
-    (value.quantity !== undefined && value.cashFraction !== undefined) ||
+    (value.notionalFraction !== undefined &&
+      (!isFiniteNumber(value.notionalFraction) ||
+        value.notionalFraction <= 0 ||
+        value.notionalFraction > 1)) ||
+    [value.quantity, value.cashFraction, value.notionalFraction].filter(
+      (item) => item !== undefined,
+    ).length > 1 ||
     (value.stopLossPercent !== undefined &&
       (!isFiniteNumber(value.stopLossPercent) ||
-        value.stopLossPercent <= -100 ||
-        value.stopLossPercent >= 0))
+        (positionSide === "long"
+          ? value.stopLossPercent <= -100 || value.stopLossPercent >= 0
+          : value.stopLossPercent <= 0 || value.stopLossPercent >= 100)))
   ) {
     throw new Error("Invalid pending executor order sizing");
   }
@@ -1129,6 +1265,7 @@ function parsePendingExecutorOrder(value: unknown): PendingExecutorOrder {
     strategy: value.strategy,
     side: value.side,
     effect: value.effect,
+    positionSide,
     type: value.type,
     timeframe: value.timeframe,
     price: value.price,
@@ -1138,6 +1275,9 @@ function parsePendingExecutorOrder(value: unknown): PendingExecutorOrder {
     ...(value.cashFraction === undefined
       ? {}
       : { cashFraction: value.cashFraction }),
+    ...(value.notionalFraction === undefined
+      ? {}
+      : { notionalFraction: value.notionalFraction }),
     ...(value.stopLossPercent === undefined
       ? {}
       : { stopLossPercent: value.stopLossPercent }),
@@ -1154,17 +1294,56 @@ function parseExecutionIntent(value: unknown): ExecutionIntent {
     throw new Error("Invalid execution");
   }
   const payload = value.payload;
+  const legacyFill =
+    payload.positionSide === undefined && payload.effect === undefined;
+  const positionSide = legacyFill ? "long" : payload.positionSide;
+  const effect = legacyFill
+    ? payload.action === "buy"
+      ? "open"
+      : "close"
+    : payload.effect;
+  const reason = payload.reason;
+  const expectedAction =
+    positionSide === "long"
+      ? effect === "open" || effect === "add"
+        ? "buy"
+        : "sell"
+      : effect === "open" || effect === "add"
+        ? "sell"
+        : "buy";
   if (
+    (payload.orderId !== undefined &&
+      (typeof payload.orderId !== "string" ||
+        payload.orderId.trim().length === 0 ||
+        payload.orderId.length > 512)) ||
     typeof payload.signalId !== "string" ||
     typeof payload.strategy !== "string" ||
     (payload.action !== "buy" && payload.action !== "sell") ||
+    (positionSide !== "long" && positionSide !== "short") ||
+    (effect !== "open" &&
+      effect !== "add" &&
+      effect !== "reduce" &&
+      effect !== "close") ||
+    payload.action !== expectedAction ||
+    (!legacyFill &&
+      (payload.positionSide === undefined || payload.effect === undefined)) ||
+    (reason !== undefined &&
+      reason !== "stop-loss" &&
+      reason !== "margin-liquidation") ||
     typeof payload.timeframe !== "string" ||
     typeof payload.symbol !== "string" ||
     !Number.isSafeInteger(payload.index) ||
     !isFiniteNumber(payload.timestamp) ||
     !isFiniteNumber(payload.price) ||
+    payload.price <= 0 ||
     !isFiniteNumber(payload.quantity) ||
+    payload.quantity <= 0 ||
     !isFiniteNumber(payload.cash) ||
+    (payload.availableCash !== undefined &&
+      !isFiniteNumber(payload.availableCash)) ||
+    (payload.reservedCollateral !== undefined &&
+      (!isFiniteNumber(payload.reservedCollateral) ||
+        payload.reservedCollateral < 0)) ||
     !isFiniteNumber(payload.equity) ||
     !isFiniteNumber(payload.realizedPnl) ||
     (payload.tradePnl !== null && !isFiniteNumber(payload.tradePnl)) ||
@@ -1175,7 +1354,87 @@ function parseExecutionIntent(value: unknown): ExecutionIntent {
   ) {
     throw new Error("Invalid execution");
   }
-  return value as unknown as ExecutionIntent;
+  return {
+    eventId: value.eventId,
+    type: "fill",
+    payload: {
+      ...(typeof payload.orderId === "string" ? { orderId: payload.orderId } : {}),
+      signalId: payload.signalId,
+      strategy: payload.strategy,
+      action: payload.action,
+      positionSide: positionSide as "long" | "short",
+      effect: effect as "open" | "add" | "reduce" | "close",
+      ...(reason === undefined
+        ? {}
+        : { reason: reason as "stop-loss" | "margin-liquidation" }),
+      timeframe: payload.timeframe,
+      symbol: payload.symbol,
+      index: payload.index as number,
+      timestamp: payload.timestamp,
+      price: payload.price,
+      quantity: payload.quantity,
+      cash: payload.cash,
+      availableCash: isFiniteNumber(payload.availableCash)
+        ? payload.availableCash
+        : payload.cash,
+      reservedCollateral: isFiniteNumber(payload.reservedCollateral)
+        ? payload.reservedCollateral
+        : 0,
+      equity: payload.equity,
+      realizedPnl: payload.realizedPnl,
+      tradePnl: payload.tradePnl as number | null,
+      unrealizedPnl: payload.unrealizedPnl,
+      positionQuantity: payload.positionQuantity as number | null,
+      entryPrice: payload.entryPrice as number | null,
+    },
+  };
+}
+
+function parseStrategyFillUpdate(value: unknown): StrategyFillUpdate {
+  const expectedAction = isRecord(value)
+    ? value.positionSide === "long"
+      ? value.effect === "open" || value.effect === "add"
+        ? "buy"
+        : "sell"
+      : value.effect === "open" || value.effect === "add"
+        ? "sell"
+        : "buy"
+    : null;
+  if (
+    !isRecord(value) ||
+    typeof value.orderId !== "string" ||
+    typeof value.signalId !== "string" ||
+    (value.positionSide !== "long" && value.positionSide !== "short") ||
+    (value.action !== "buy" && value.action !== "sell") ||
+    (value.effect !== "open" &&
+      value.effect !== "add" &&
+      value.effect !== "reduce" &&
+      value.effect !== "close") ||
+    value.action !== expectedAction ||
+    !Number.isSafeInteger(value.index) ||
+    !isFiniteNumber(value.price) ||
+    value.price <= 0 ||
+    !isFiniteNumber(value.quantity) ||
+    value.quantity <= 0 ||
+    (value.tradePnl !== null && !isFiniteNumber(value.tradePnl)) ||
+    (value.reason !== undefined &&
+      value.reason !== "stop-loss" &&
+      value.reason !== "margin-liquidation")
+  ) {
+    throw new Error("Invalid strategy fill update");
+  }
+  return {
+    orderId: value.orderId,
+    signalId: value.signalId,
+    positionSide: value.positionSide,
+    action: value.action,
+    effect: value.effect,
+    index: value.index as number,
+    price: value.price,
+    quantity: value.quantity,
+    tradePnl: value.tradePnl as number | null,
+    ...(value.reason === undefined ? {} : { reason: value.reason }),
+  };
 }
 
 function parseIndicatorMarker(

@@ -12,7 +12,7 @@ El motor no mantiene persistencia local. Master es la fuente de verdad y guarda 
 
 Los mensajes y resultados son idempotentes por `event_id`; `op_seq` permite comprobar que la respuesta corresponde a la transición pendiente. Si el engine se reinicia antes de publicar, JetStream vuelve a entregar el evento. Si se reinicia después, Master conserva el resultado o el evento de salida para completar la operación.
 
-Cada evento `advance` contiene hasta 1000 velas fuente contiguas (el tamaño predeterminado en Master es 1000). El engine procesa indicadores, estrategia y ejecución por cada vela en orden; el snapshot resultante queda en el índice final del batch.
+Cada evento `advance` contiene hasta 1000 velas fuente contiguas (el tamaño predeterminado en Master es 1000). El engine procesa indicadores, eventos automáticos de cuenta y órdenes pendientes antes de evaluar la estrategia en cada vela; el snapshot resultante queda en el índice final del batch.
 
 ## Estado y retrocesos
 
@@ -32,9 +32,13 @@ Las EMA integradas permanecen en el catálogo y están desactivadas por defecto.
 
 ## Ejecución
 
-`Executor` simula posiciones long-only con capital inicial de 10 000. Las estrategias deben devolver `StrategyOrderIntent` con `side`, `effect` (`open`, `add`, `reduce` o `close`) y `type` (`market`, `limit` o `stop`). El formato anterior de señales `buy`/`sell` ya no se acepta.
+`Executor` administra una `Portfolio` con capital inicial de 10 000. No permite mantener una posición long y otra short simultáneamente. Las órdenes nuevas especifican `positionSide` (`long` o `short`), `action` (`open`, `add`, `reduce` o `close`) y `type` (`market`, `limit` o `stop`). El par anterior `side`/`effect` sigue aceptado como formato long-only para revisiones guardadas; las antiguas señales sin `kind: "order"` no se aceptan.
 
-Las órdenes market se ejecutan al cierre de la vela actual; limit y stop se activan desde la vela siguiente. Las salidas son reduce-only y las reducciones parciales cierran tramos FIFO; las salidas pendientes se descartan al quedar flat. Las órdenes que coinciden en una vela se procesan por índice de creación e ID; los stop-loss de los tramos se procesan primero.
+Las órdenes market se ejecutan al cierre de la vela actual; limit y stop se activan desde la vela siguiente. Las salidas son reduce-only y las reducciones parciales cierran tramos FIFO; las salidas pendientes se descartan al quedar flat. Las órdenes que coinciden en una vela se procesan por índice de creación e ID. Los stop-loss por tramo y las liquidaciones de margen se procesan antes de órdenes pendientes y de la estrategia.
+
+Los cortos reciben el precio de venta en efectivo, pero ese efectivo y el margen inicial quedan restringidos como colateral. El patrimonio marca las posiciones long y short al precio actual. Si cae por debajo del margen de mantenimiento, el Executor liquida los cortos al máximo intravela (o al precio de apertura si el déficit ya existe al abrir). No se modelan comisiones, slippage ni costes de préstamo.
+
+`Strategy.update(values, context)` recibe el contexto de la vela, el símbolo, una copia de solo lectura del resumen de cartera y los fills recientes procesados antes de esa evaluación. El segundo argumento es opcional para mantener compatibilidad con estrategias que solo reciben indicadores.
 
 El pyramiding se configura desde `createStrategy()`:
 
@@ -44,17 +48,22 @@ execution: {
     enabled: true,
     maxEntries: 4,
     entryCashFraction: 0.25,
+    entryNotionalFraction: 0.25,
+  },
+  margin: {
+    initialMarginFraction: 0.5,
+    maintenanceMarginFraction: 0.25,
   },
 }
 ```
 
-Está desactivado por defecto. `entryCashFraction` es una fracción del capital inicial por entrada y el Executor la limita al efectivo disponible; no hay apalancamiento. `maxEntries` cuenta tramos abiertos y órdenes de entrada pendientes. Las posiciones se guardan por tramos, junto con órdenes pendientes, saldo y PnL en el snapshot del executor. Los snapshots de executor v1 se migran al formato actual al restaurarse. Cada fill se publica en `execution_intents`.
+Está desactivado por defecto. `entryCashFraction` asigna una fracción del capital inicial a cada entrada long y se limita al efectivo disponible. `entryNotionalFraction` define el nocional de cada entrada short como fracción del capital inicial. El margen inicial por defecto es 50% y el de mantenimiento 25%; el segundo debe ser menor que el primero. `maxEntries` cuenta tramos abiertos y órdenes de entrada pendientes por dirección. Portfolio guarda lotes, colateral, saldo y PnL dentro del snapshot del executor; los snapshots v1 y v2 se migran al formato actual al restaurarse. Cada fill incluye dirección, acción, efectivo disponible, colateral, equity y PnL en `execution_intents`.
 
 ## Estructura
 
 - `src/consumer/`: conexión JetStream, ACKs y reintentos.
 - `src/aggregator/`: OHLCV y snapshots del agregador.
-- `src/indicators/`, `src/strategy/` y `src/executor/`: indicadores, señales por estrategia y ejecución.
+- `src/indicators/`, `src/strategy/`, `src/portfolio/` y `src/executor/`: indicadores, contratos de estrategia, contabilidad de cartera y ejecución.
 - `src/events/`: validación de los eventos publicados por Master.
 - `src/state/`: formato versionado de `engine_state`.
 - `src/pipeline/on-event.ts`: coordina agregador, indicadores, estrategia y executor.

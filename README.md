@@ -69,12 +69,11 @@ El usuario solo ve la UI. Monaco edita dos módulos permitidos, guardados como b
 - `indicators.ts`: exporta `createIndicators(): BacktestIndicatorCalculator[]`.
 - `strategy.ts`: exporta `createStrategy(): BacktestStrategy`.
 
-El borrador inicial de `indicators.ts` no declara indicadores. El archivo de
-estrategia conserva el ejemplo EMA Cross 55/200 con stop-loss del 1%, que solo
-puede producir señales si se configura la estrategia y sus indicadores
-correspondientes.
+El borrador inicial de `indicators.ts` no declara indicadores. El preset
+Example usa RSI 14 en 30m, toma de ganancias del 1%, stop-loss long del 1% y
+pyramiding de hasta cuatro entradas; puede adaptarse para enviar órdenes short.
 
-El contrato TypeScript completo se incluye como tipos globales en Monaco y se valida en el servidor antes de aplicar. Cada indicador declara un único timeframe configurado (`timeframe: "2m"`); varios indicadores pueden pertenecer al mismo timeframe. Una sola estrategia consume las actualizaciones de todos los timeframes. Los módulos deben ser autocontenidos; no se aceptan imports ni re-exports. Las EMA integradas permanecen en el catálogo, pero están desactivadas por defecto: una ejecución nueva muestra solo OHLC. La revisión activa solo ejecuta los indicadores que declara el usuario; su estrategia reemplaza la estrategia integrada. Los estados de indicadores y estrategia deben poder serializarse como JSON para permitir snapshots/restauración.
+El contrato TypeScript completo se incluye como tipos globales en Monaco y se valida en el servidor antes de aplicar. Cada indicador declara un único timeframe configurado (`timeframe: "2m"`); varios indicadores pueden pertenecer al mismo timeframe. Una sola estrategia consume las actualizaciones de todos los timeframes y recibe contexto de cartera, vela y fills previos. Las órdenes nuevas indican dirección (`positionSide`) y acción (`action`); se conserva compatibilidad con el formato long-only anterior. Los cortos reservan colateral y pueden liquidarse al incumplir el margen de mantenimiento. Los módulos deben ser autocontenidos; no se aceptan imports ni re-exports. Las EMA integradas permanecen en el catálogo, pero están desactivadas por defecto: una ejecución nueva muestra solo OHLC. La revisión activa solo ejecuta los indicadores que declara el usuario; su estrategia reemplaza la estrategia integrada. Los estados de indicadores y estrategia deben poder serializarse como JSON para permitir snapshots/restauración.
 
 El flujo es **Guardar → Validar → Aplicar y reiniciar**. Aplicar calcula un SHA-256 del código, guarda una revisión inmutable en `BACKTEST_WORKSPACE_DIR/revisions/<hash>` y activa un nuevo `backtest_id` desde el principio del mismo dataset. El hash viaja en el evento y el snapshot del engine. Los resultados de indicadores y señales se guardan por backtest para que la UI los consulte y dibuje sin ejecutar código del usuario en el navegador.
 

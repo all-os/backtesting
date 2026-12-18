@@ -70,6 +70,41 @@ test("workspace validates explicit order intents and pyramiding config", async (
   assert.deepEqual(await validateSources(validIndicators, strategy), []);
 });
 
+test("workspace exposes portfolio context and accepts explicit short orders", async () => {
+  const strategy = `export function createStrategy(): BacktestStrategy {
+    return {
+      execution: {
+        margin: {
+          initialMarginFraction: 0.5,
+          maintenanceMarginFraction: 0.25,
+        },
+      },
+      update: (_values, context) => {
+        const equity: number = context.portfolio.equity;
+        const symbol: string = context.symbol;
+        const fills = context.fills;
+        if (equity <= 0 || symbol.length === 0 || fills.length > 10) return [];
+        return [{
+          kind: "order",
+          id: "short-entry",
+          strategy: "example",
+          positionSide: "short",
+          action: "open",
+          type: "market",
+          timeframe: "1m",
+          completedAtIndex: context.index,
+          notionalFraction: 0.25,
+          stopLossPercent: 1,
+        }];
+      },
+      applyOldState: () => {},
+      getOldState: () => null,
+    };
+  }`;
+
+  assert.deepEqual(await validateSources(validIndicators, strategy), []);
+});
+
 test("workspace rejects legacy buy/sell strategy signal outputs", async () => {
   const strategy = `export function createStrategy(): BacktestStrategy {
     return {

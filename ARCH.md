@@ -185,21 +185,32 @@ rendering code.
 
 `strategy.ts` exports one `createStrategy()`, returning an object with:
 
-- `update(values)`: returns explicit order intents.
+- `update(values, context)`: returns explicit order intents. The context includes
+  the current index, symbol and candle, a portfolio snapshot, and fills processed
+  before the strategy update. The context argument is optional for compatibility
+  with strategies that only accept indicator values.
 - `getOldState()`: returns snapshot state.
 - `applyOldState(state)`: restores snapshot state, including `null` on reset.
 
 The single strategy receives the combined indicator updates from all
 timeframes, so it can implement multi-timeframe logic. State must be
-JSON-serializable. Every output must be a `BacktestOrderIntent` using `side`,
-`effect` (`open`, `add`, `reduce`, `close`), and `type` (`market`, `limit`,
-`stop`). Market orders fill at the current close, while limit and stop orders
-become active on the next candle. Sell orders are reduce-only.
-`execution.pyramiding` is disabled by default; when enabled,
-`maxEntries` limits open lots plus pending entry orders, and
-`entryCashFraction` allocates a fraction of initial cash per entry, capped by
-available cash. The executor snapshots open lots, pending orders, balance and
-PnL so cursor restore and replay preserve the same execution state.
+JSON-serializable. New `BacktestOrderIntent` values use `positionSide`
+(`long`/`short`), `action` (`open`, `add`, `reduce`, `close`), and `type`
+(`market`, `limit`, `stop`). Legacy `side`/`effect` intents remain supported as
+long-only. Market orders fill at the current close, while limit and stop orders
+become active on the next candle. Long and short positions cannot be held at the
+same time. Exits are reduce-only.
+
+Short sale proceeds and initial margin are restricted as collateral. The
+portfolio snapshot reports cash, available cash, reserved collateral, equity,
+exposure and realized/unrealized PnL. Short positions are liquidated when
+equity breaches maintenance margin. Fees, slippage and borrow costs are not
+modeled. `execution.pyramiding` is disabled by default; when enabled,
+`maxEntries` limits open lots plus pending entry orders per direction.
+`entryCashFraction` allocates initial cash to long entries, while
+`entryNotionalFraction` controls short notional. The executor snapshots both
+position sides, collateral, pending orders, balances and pending strategy fills
+so cursor restore and replay preserve the same execution state.
 
 ## Revision and apply lifecycle
 

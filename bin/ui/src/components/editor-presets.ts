@@ -148,7 +148,6 @@ const STOP_LOSS_PERCENT = -1;
 
 export function createStrategy(): BacktestStrategy {
   let armed = true;
-  let entryPrice: number | null = null;
 
   return {
     execution: {
@@ -159,32 +158,33 @@ export function createStrategy(): BacktestStrategy {
       },
     },
 
-    update(values) {
+    update(values, context) {
       const priceValue = values.find(
         (value) => value.name === "Price 1m" && value.timeframe === "1m",
       );
       const price = priceValue?.value ?? null;
+      const position = context.portfolio.long;
 
       if (
-        entryPrice !== null &&
+        position.quantity > 0 &&
+        position.averageEntryPrice !== null &&
         priceValue &&
         price !== null &&
-        price >= entryPrice * (1 + TAKE_PROFIT_PERCENT / 100)
+        price >= position.averageEntryPrice * (1 + TAKE_PROFIT_PERCENT / 100)
       ) {
-        const originalEntry = entryPrice;
-        const target = originalEntry * (1 + TAKE_PROFIT_PERCENT / 100);
-        entryPrice = null;
+        const averageEntry = position.averageEntryPrice;
+        const target = averageEntry * (1 + TAKE_PROFIT_PERCENT / 100);
 
         return [{
           kind: "order",
           id: \`tp1-\${priceValue.completedAtIndex}\`,
           strategy: "RSI 30 + TP1 1%",
-          side: "sell",
-          effect: "close",
+          positionSide: "long",
+          action: "close",
           type: "market",
           timeframe: "1m",
           completedAtIndex: priceValue.completedAtIndex,
-          fastValue: originalEntry,
+          fastValue: averageEntry,
           slowValue: target,
         }];
       }
@@ -201,17 +201,17 @@ export function createStrategy(): BacktestStrategy {
       if (!armed || price === null) return [];
 
       armed = false;
-      entryPrice = price;
       return [{
         kind: "order",
         id: \`rsi-30-\${rsi.completedAtIndex}\`,
         strategy: "RSI 30 + TP1 1%",
-        side: "buy",
-        effect: "open",
+        positionSide: "long",
+        action: position.quantity > 0 ? "add" : "open",
         type: "market",
         timeframe: RSI_TIMEFRAME,
         completedAtIndex: rsi.completedAtIndex,
         stopLossPercent: STOP_LOSS_PERCENT,
+        cashFraction: 0.25,
         fastValue: rsi.value,
         slowValue: RSI_BUY_LEVEL,
       }];
@@ -220,21 +220,15 @@ export function createStrategy(): BacktestStrategy {
     applyOldState(state) {
       if (typeof state !== "object" || state === null) {
         armed = true;
-        entryPrice = null;
         return;
       }
 
       const saved = state as Record<string, unknown>;
       armed = typeof saved.armed === "boolean" ? saved.armed : true;
-      entryPrice =
-        typeof saved.entryPrice === "number" &&
-        Number.isFinite(saved.entryPrice)
-          ? saved.entryPrice
-          : null;
     },
 
     getOldState() {
-      return { armed, entryPrice };
+      return { armed };
     },
   };
 }

@@ -268,7 +268,47 @@ function validateStrategy(value: unknown): asserts value is UserStrategy {
     );
   }
   value.applyOldState(null);
-  const signals = value.update([]);
+  const signals = value.update([], {
+    index: 0,
+    symbol: "TEST",
+    candle: {
+      time: 0,
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100,
+      volume: 1,
+    },
+    portfolio: {
+      initialCash: 10_000,
+      cash: 10_000,
+      availableCash: 10_000,
+      reservedCollateral: 0,
+      equity: 10_000,
+      realizedPnl: 0,
+      unrealizedPnl: 0,
+      grossExposure: 0,
+      netExposure: 0,
+      closedTrades: 0,
+      long: {
+        quantity: 0,
+        averageEntryPrice: null,
+        lotCount: 0,
+        notional: 0,
+        unrealizedPnl: 0,
+        stopLossPrices: [],
+      },
+      short: {
+        quantity: 0,
+        averageEntryPrice: null,
+        lotCount: 0,
+        notional: 0,
+        unrealizedPnl: 0,
+        stopLossPrices: [],
+      },
+    },
+    fills: [],
+  });
   if (!Array.isArray(signals)) {
     throw new Error("User strategy update() must return an array");
   }

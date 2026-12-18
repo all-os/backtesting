@@ -417,7 +417,7 @@ test("runs a user revision through indicators, strategy and snapshots", async ()
   assert.equal(result.executionIntents[0]?.payload.action, "buy");
   assert.equal(result.executionIntents[0]?.payload.price, 101);
   assert.equal(result.executionIntents[0]?.payload.equity, 10_000);
-  assert.equal(result.engine_state.executor.cash, 0);
+  assert.equal(result.engine_state.executor.portfolio.cash, 0);
   assert.equal(result.engine_state.strategy, null);
 });
 
@@ -462,8 +462,98 @@ test("runs explicit strategy orders with the configured cash-only pyramiding pol
       1e-10,
   );
   assert.equal(result.executionIntents[0]?.payload.cash, 7_500);
-  assert.equal(result.engine_state.executor.lots.length, 1);
+  assert.equal(result.engine_state.executor.portfolio.longLots.length, 1);
   assert.equal(result.engine_state.executor.pendingOrders.length, 0);
+});
+
+test("provides post-fill portfolio and recent execution context to Strategy", async () => {
+  const revisionId = "d".repeat(64);
+  const seen: Array<{
+    index: number;
+    quantity: number;
+    fills: number;
+    fillSide?: string;
+  }> = [];
+  const handler = createOnEventHandler({
+    revisionId,
+    indicators: [],
+    indicatorVisuals: [],
+    strategy: {
+      update(_values, context) {
+        seen.push({
+          index: context!.index,
+          quantity: context!.portfolio.long.quantity,
+          fills: context!.fills.length,
+          fillSide: context!.fills[0]?.positionSide,
+        });
+        if (context!.index !== 0) return [];
+        return [
+          {
+            kind: "order",
+            id: "context-limit",
+            strategy: "context-test",
+            positionSide: "long",
+            action: "open",
+            type: "limit",
+            timeframe: "1m",
+            completedAtIndex: 0,
+            price: 99,
+          },
+        ];
+      },
+      applyOldState() {},
+      getOldState: () => null,
+    },
+  });
+  const firstCandle = {
+    timestamp: 0,
+    open: 100,
+    high: 102,
+    low: 100,
+    close: 101,
+    volume: 10,
+  };
+  const secondCandle = {
+    timestamp: 60_000,
+    open: 100,
+    high: 102,
+    low: 98,
+    close: 100,
+    volume: 10,
+  };
+  const event: CursorEvent = {
+    ...nextEvent(initialState(revisionId)),
+    event_id: "context-event",
+    candles: [
+      { index: 0, candle: firstCandle },
+      { index: 1, candle: secondCandle },
+    ],
+    state: {
+      ...nextEvent(initialState(revisionId)).state,
+      index: 1,
+      size: 2,
+      can_prev: true,
+      can_next: false,
+      candle: secondCandle,
+    },
+  };
+
+  const result = await handler(event);
+
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen[0], {
+    index: 0,
+    quantity: 0,
+    fills: 0,
+    fillSide: undefined,
+  });
+  assert.equal(seen[1]?.index, 1);
+  assert.ok(Math.abs((seen[1]?.quantity ?? 0) - 10_000 / 99) < 1e-10);
+  assert.equal(seen[1]?.fills, 1);
+  assert.equal(seen[1]?.fillSide, "long");
+  assert.equal(result.executionIntents.length, 1);
+  assert.equal(result.executionIntents[0]?.payload.index, 1);
+  assert.equal(result.executionIntents[0]?.payload.positionSide, "long");
 });
 
 test("rejects legacy buy/sell signals returned by a previously compiled strategy", async () => {
@@ -512,6 +602,10 @@ test("restores pending entries and replays tranche fills deterministically after
         enabled: true,
         maxEntries: 3,
         entryCashFraction: 0.25,
+      },
+      margin: {
+        initialMarginFraction: 0.5,
+        maintenanceMarginFraction: 0.25,
       },
     },
     strategy: {
@@ -616,14 +710,14 @@ test("restores pending entries and replays tranche fills deterministically after
   const second = await handler.processSequentially(
     makeEvent(first.engine_state, 1, "bar-1"),
   );
-  assert.equal(second.engine_state.executor.lots.length, 2);
+  assert.equal(second.engine_state.executor.portfolio.longLots.length, 2);
   assert.equal(second.engine_state.executor.pendingOrders.length, 1);
   assert.equal(second.executionIntents.length, 2);
 
   const thirdEvent = makeEvent(second.engine_state, 2, "bar-2-original");
   const original = await handler.processSequentially(thirdEvent);
   assert.equal(original.executionIntents.length, 1);
-  assert.equal(original.engine_state.executor.lots.length, 3);
+  assert.equal(original.engine_state.executor.portfolio.longLots.length, 3);
   assert.equal(original.engine_state.executor.pendingOrders.length, 0);
 
   handler.rewindSequential(second.engine_state);

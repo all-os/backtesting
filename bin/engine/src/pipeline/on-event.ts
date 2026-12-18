@@ -6,13 +6,19 @@ import {
   type CompletedBar,
 } from "../aggregator/candle-aggregator.js";
 import type { CursorEvent } from "../events/cursor-event.js";
-import { Executor, type ExecutionIntent } from "../executor/executor.js";
+import {
+  createStrategyContext,
+  Executor,
+  normalizeStrategyOrderIntent,
+  type ExecutionIntent,
+} from "../executor/executor.js";
 import {
   Indicators,
   type IndicatorValue,
 } from "../indicators/indicators.js";
 import type { IndicatorMarker } from "../indicators/series/types.js";
 import type {
+  StrategyContext,
   StrategyOrderIntent,
   StrategySignalRecord,
 } from "../strategy/strategy.js";
@@ -45,7 +51,10 @@ interface Processors {
 }
 
 interface StrategyProcessor {
-  update(values: readonly IndicatorValue[]): unknown;
+  update(
+    values: readonly IndicatorValue[],
+    context: StrategyContext,
+  ): unknown;
   applyOldState(state: unknown): void;
   getOldState(): unknown;
 }
@@ -65,7 +74,8 @@ type ProcessorResult = Pick<
  * applyOldState after a restart or before each operation.
  */
 export function createOnEventHandler(userRuntime: UserRuntime | null = null): OnEventHandler {
-  // Processor order is intentional: aggregation -> indicators -> strategy -> execution.
+  // Processor order is intentional: aggregation -> indicators -> account events
+  // -> strategy -> new orders.
   const aggregator = new Aggregator(
     userRuntime?.aggregatorTimeframes?.map((minutes) => minutes * 60_000),
   );
@@ -238,10 +248,29 @@ async function processAdvance(
       indicatorMarkers.push(...updates.markers);
     }
     indicatorValues.push(...currentValues);
-    const currentOutputs = updateStrategy(processors.strategy, currentValues);
+    const beforeStrategy = processors.executor.processBeforeStrategyAtIndex(
+      event,
+      index,
+      candle,
+    );
+    executionIntents.push(...beforeStrategy.fills);
+    const symbol = event.state.symbol;
+    if (symbol === null) throw new Error("Advance event has no active symbol");
+    const context = createStrategyContext(
+      index,
+      symbol,
+      candle,
+      processors.executor.portfolioSnapshot(candle.close),
+      beforeStrategy.updates,
+    );
+    const currentOutputs = updateStrategy(
+      processors.strategy,
+      currentValues,
+      context,
+    );
     strategySignals.push(...currentOutputs.map(toStrategySignal));
     executionIntents.push(
-      ...processors.executor.updateAtIndex(
+      ...processors.executor.executeAtIndex(
         event,
         index,
         candle,
@@ -279,8 +308,9 @@ function restoreAdvanceBase(
 function updateStrategy(
   strategy: StrategyProcessor,
   values: readonly IndicatorValue[],
+  context: StrategyContext,
 ): StrategyOrderIntent[] {
-  const outputs = strategy.update(values);
+  const outputs = strategy.update(values, context);
   if (!Array.isArray(outputs)) {
     throw new Error("User strategy update() must return an array");
   }
@@ -297,10 +327,13 @@ function updateStrategy(
 }
 
 function toStrategySignal(output: StrategyOrderIntent): StrategySignalRecord {
+  const normalized = normalizeStrategyOrderIntent(output);
   return {
     id: `order:${output.completedAtIndex}:${output.id}`,
     strategy: output.strategy,
-    action: output.side,
+    action: normalized.side,
+    positionSide: normalized.positionSide,
+    effect: normalized.effect,
     timeframe: output.timeframe,
     completedAtIndex: output.completedAtIndex,
     fastValue: output.fastValue ?? 0,
@@ -381,13 +414,26 @@ async function processReplayPage(
         ...processors.indicators.updateWithMarkers([bar]).values,
       );
     }
-    const strategyOutputs = updateStrategy(processors.strategy, indicatorValues);
-    processors.executor.updateAtIndex(
+    const beforeStrategy = processors.executor.processBeforeStrategyAtIndex(
       event,
       index,
       candle,
-      strategyOutputs,
     );
+    const symbol = event.state.symbol;
+    if (symbol === null) throw new Error("Replay event has no active symbol");
+    const context = createStrategyContext(
+      index,
+      symbol,
+      candle,
+      processors.executor.portfolioSnapshot(candle.close),
+      beforeStrategy.updates,
+    );
+    const strategyOutputs = updateStrategy(
+      processors.strategy,
+      indicatorValues,
+      context,
+    );
+    processors.executor.executeAtIndex(event, index, candle, strategyOutputs);
     if ((offset + 1) % 128 === 0) await yieldToEventLoop();
   }
 }
