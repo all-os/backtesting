@@ -1,8 +1,4 @@
-/*
- * Minimal layout required by open-charts.
- * The engine creates an instance-scoped root inside the host element.
- */
-
+/* App-specific chart host sizing, theme, and visibility overrides. */
 .backtest-chart {
   position: relative;
   display: flex;
@@ -18,81 +14,15 @@
   line-height: var(--text-small--line-height);
 }
 
-.backtest-chart > .open-charts-root {
-  position: relative;
-  display: flex;
-  flex: 1 1 0%;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  box-sizing: border-box;
-  font-family: inherit;
-  font-size: inherit;
-  line-height: inherit;
-}
-
-.backtest-chart .pane {
-  position: relative;
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.backtest-chart .open-charts-pane-main {
-  flex: 1 1 auto;
-  min-height: 0;
-}
-
-.backtest-chart canvas.chart-canvas,
-.backtest-chart canvas.overlay-canvas,
-.backtest-chart canvas.drawings-canvas {
-  position: absolute;
-  top: 0;
-  left: 0;
-  display: block;
-}
-
-.backtest-chart canvas.overlay-canvas,
-.backtest-chart canvas.drawings-canvas {
-  pointer-events: none;
-}
-
-.backtest-chart canvas.pricescale-canvas {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: auto;
-  display: block;
-  width: 72px;
-  pointer-events: none;
-}
-
 .backtest-chart .open-charts-time-axis {
-  position: relative;
-  height: 24px;
-  flex-shrink: 0;
   border-top: 1px solid var(--color-border);
 }
 
-.backtest-chart .open-charts-time-axis canvas {
-  position: absolute;
-  top: 0;
-  left: 0;
-}
-
 .backtest-chart .open-charts-scrollbar {
-  position: relative;
-  height: 1px;
-  flex-shrink: 0;
   background: color-mix(in srgb, var(--color-border) 45%, transparent);
 }
 
 .backtest-chart .open-charts-scrollthumb {
-  position: absolute;
-  height: 1px;
-  border-radius: 2px;
   background: color-mix(in srgb, var(--color-text) 18%, transparent);
 }
 
@@ -105,20 +35,8 @@
 }
 
 .backtest-chart .open-charts-legend {
-  position: absolute;
   top: 8px;
   left: 12px;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  pointer-events: none;
-}
-
-.backtest-chart .open-charts-legend-content,
-.backtest-chart .chart-legend-item {
-  display: flex;
-  align-items: center;
   gap: 4px;
 }
 
@@ -126,19 +44,14 @@
   color: var(--color-text);
   font-size: var(--text-chart-legend);
   line-height: var(--text-chart-legend--line-height);
-  white-space: nowrap;
 }
 
 .backtest-chart .open-charts-indicators {
   position: absolute;
   top: 32px;
   left: 12px;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
   gap: 4px;
   opacity: 0.85;
-  pointer-events: none;
 }
 
 .backtest-chart
@@ -148,9 +61,6 @@
 }
 
 .backtest-chart .chart-indicators-item {
-  display: flex;
-  align-items: center;
-  gap: 4px;
   color: var(--color-text);
   font-size: var(--text-chart-legend);
 }
@@ -171,12 +81,6 @@
 .backtest-chart .chart-indicators-item-settings,
 .backtest-chart .chart-indicators-item-delete {
   display: none;
-}
-
-.backtest-chart .chart-overlay-ui {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
 }
 
 .backtest-chart .open-charts-crosshair-plus-btn {
