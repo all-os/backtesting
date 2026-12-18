@@ -489,25 +489,12 @@ function syncIndicatorSeries(): void {
         descriptor.timeframe,
         descriptor.visual,
         getIndicatorValues(descriptor.name, descriptor.timeframe),
-        () => getIndicatorValuesForPane(paneId),
       );
       const series = targetChart.api.addSeries(definition);
       registeredSeries.set(key, series);
       series.setData(windowBars);
     }
   });
-}
-
-function getIndicatorValuesForPane(
-  paneId: string,
-): ReadonlyMap<number, number | null>[] {
-  const values: ReadonlyMap<number, number | null>[] = [];
-  for (const [key, seriesValues] of indicatorValuesBySeries) {
-    if ((seriesPaneByKey.get(key) ?? "price") === paneId) {
-      values.push(seriesValues);
-    }
-  }
-  return values;
 }
 
 function getIndicatorValues(
@@ -543,7 +530,6 @@ function createIndicatorSeries(
   timeframe: string,
   visual: IndicatorVisual | undefined,
   valueByTime: ReadonlyMap<number, number | null>,
-  paneValues: () => readonly ReadonlyMap<number, number | null>[],
 ): AnySeriesDefinition {
   const color = visual?.color ?? colorFor(name);
   const kind = visual?.kind ?? "line";
@@ -655,27 +641,22 @@ function createIndicatorSeries(
       return [];
     },
     valueRange(
-      data: readonly OhlcvBar[],
-      _values: readonly IndicatorPoint[],
+      _data: readonly OhlcvBar[],
+      values: readonly IndicatorPoint[],
       start: number,
       end: number,
     ) {
       let lo = Infinity;
       let hi = -Infinity;
-      const from = Math.max(0, start);
-      const to = Math.min(data.length, end);
-      const groupedValues = paneValues();
+      const from = Math.max(0, Math.min(start, values.length));
+      const to = Math.max(from, Math.min(end, values.length));
       for (let index = from; index < to; index++) {
-        const time = data[index]?.time;
-        if (time === undefined) continue;
-        for (const seriesValues of groupedValues) {
-          const value = seriesValues.get(time);
-          if (value === null || value === undefined) continue;
-          lo = Math.min(lo, value);
-          hi = Math.max(hi, value);
-        }
+        const value = values[index]?.value;
+        if (typeof value !== "number" || !Number.isFinite(value)) continue;
+        lo = Math.min(lo, value);
+        hi = Math.max(hi, value);
       }
-      if (lo === Infinity) return { lo: 0, hi: 1 };
+      if (lo === Infinity) return null;
       return { lo, hi };
     },
     legend(_data, values, index): readonly IndicatorTooltip[] {
