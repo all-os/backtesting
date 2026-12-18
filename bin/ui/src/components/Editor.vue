@@ -16,6 +16,7 @@ import "monaco-editor/language/css/monaco.contribution";
 import "monaco-editor/language/html/monaco.contribution";
 import "monaco-editor/language/json/monaco.contribution";
 import "../../node_modules/monaco-editor/min/vs/editor/editor.main.css";
+import type { DropdownMenuItem } from "@nuxt/ui";
 import { COLOR_THEME } from "../../../shared/theme/colors";
 import { INDICATOR_VISUAL_TYPE_DECLARATIONS } from "@open-charts/visual";
 import {
@@ -39,6 +40,24 @@ interface AgentMessage {
   role: "user" | "assistant";
   parts: { type: "text"; text: string }[];
 }
+
+type FloatingSize = "medium" | "large";
+
+const FLOATING_SIZE_OPTIONS: {
+  value: FloatingSize;
+  label: string;
+  icon: string;
+}[] = [
+  { value: "medium", label: "Medium", icon: "i-lucide-square" },
+  { value: "large", label: "Large", icon: "i-lucide-maximize-2" },
+];
+const FLOATING_SIZE_DIMENSIONS: Record<
+  FloatingSize,
+  { width: number; height: number }
+> = {
+  medium: { width: 360, height: 640 },
+  large: { width: 450, height: 800 },
+};
 
 const props = defineProps<{
   open: boolean;
@@ -136,6 +155,74 @@ const agentSuggestions = [
 const panelWidth = ref(
   typeof window === "undefined" ? 800 : Math.round(window.innerWidth * 0.38),
 );
+const isFloating = ref(false);
+const floatingSize = ref<FloatingSize>("medium");
+const floatingPanel = reactive({
+  top: 64,
+  right: 24,
+  width: FLOATING_SIZE_DIMENSIONS.medium.width,
+  height: FLOATING_SIZE_DIMENSIONS.medium.height,
+});
+const floatingEditorMenuItems = computed<DropdownMenuItem[][]>(() => {
+  const groups: DropdownMenuItem[][] = [];
+  if (activeTab.value === "code") {
+    groups.push([
+      {
+        label: "Load preset",
+        icon: "i-lucide-list-plus",
+        disabled: busy.value,
+        children: [
+          EDITOR_PRESET_OPTIONS.map((option) => ({
+            label: option.label,
+            onSelect: () => {
+              selectedPreset.value = option.value;
+            },
+          })),
+        ],
+      },
+      {
+        label: "Save",
+        icon: "i-lucide-save",
+        disabled: busy.value || !dirty.value,
+        onSelect: () => {
+          void saveDraft();
+        },
+      },
+      {
+        label: "Validate",
+        icon: "i-lucide-list-checks",
+        disabled: busy.value,
+        onSelect: () => {
+          void validateDraft();
+        },
+      },
+      {
+        label: props.deferApply ? "Save and go back" : "Apply",
+        icon: "i-lucide-play",
+        disabled: busy.value || props.backtestBusy || !hasTimeframes.value,
+        onSelect: () => {
+          if (props.deferApply) void prepareDraft();
+          else void applyDraft();
+        },
+      },
+    ]);
+  }
+  groups.push([
+    {
+      label: "Dock editor",
+      icon: "i-lucide-panel-right",
+      onSelect: toggleFloating,
+    },
+    {
+      label: "Close editor",
+      icon: "i-lucide-x",
+      onSelect: () => {
+        isOpen.value = false;
+      },
+    },
+  ]);
+  return groups;
+});
 
 let editorInstance: monaco.editor.IStandaloneCodeEditor | undefined;
 let resizeCleanup: (() => void) | undefined;
@@ -150,6 +237,58 @@ function clampPanelWidth(width: number) {
 
 function updatePanelWidthStyle(width: number) {
   document.documentElement.style.setProperty("--editor-panel-width", `${width}px`);
+}
+
+function updateFloatingPanelStyle() {
+  if (typeof document === "undefined") return;
+  const rootStyle = document.documentElement.style;
+  rootStyle.setProperty("--editor-floating-top", `${floatingPanel.top}px`);
+  rootStyle.setProperty("--editor-floating-right", `${floatingPanel.right}px`);
+  rootStyle.setProperty("--editor-floating-width", `${floatingPanel.width}px`);
+  rootStyle.setProperty("--editor-floating-height", `${floatingPanel.height}px`);
+}
+
+function clampFloatingPanel() {
+  const viewportWidth = window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  const preset = FLOATING_SIZE_DIMENSIONS[floatingSize.value];
+  const scale = Math.min(
+    1,
+    Math.max(0, viewportWidth - 16) / preset.width,
+    Math.max(0, viewportHeight - 16) / preset.height,
+  );
+  floatingPanel.width = preset.width * scale;
+  floatingPanel.height = preset.height * scale;
+  floatingPanel.right = Math.max(
+    8,
+    Math.min(
+      floatingPanel.right,
+      Math.max(8, viewportWidth - floatingPanel.width - 8),
+    ),
+  );
+  floatingPanel.top = Math.max(
+    8,
+    Math.min(
+      floatingPanel.top,
+      Math.max(8, viewportHeight - floatingPanel.height - 8),
+    ),
+  );
+}
+
+function applyFloatingSize(size: FloatingSize) {
+  floatingSize.value = size;
+  clampFloatingPanel();
+}
+
+function setFloatingSize(size: FloatingSize) {
+  applyFloatingSize(size);
+  nextTick(() => requestAnimationFrame(() => editorInstance?.layout()));
+}
+
+function toggleFloating() {
+  isFloating.value = !isFloating.value;
+  if (isFloating.value) clampFloatingPanel();
+  nextTick(() => requestAnimationFrame(() => editorInstance?.layout()));
 }
 
 function modelForFile(file: WorkspaceFileId): monaco.editor.ITextModel {
@@ -366,7 +505,7 @@ function agentReply(question: string): string {
     return "Cada indicador debe usar exactamente uno de los timeframes configurados para el backtest (por ejemplo, 5m o 1h). Comprueba que el valor de timeframe en indicators.ts coincida con uno de ellos; la validación del workspace detecta los que no estén disponibles.";
   }
   if (/validar|validation|error|aplicar|guardar|reiniciar/.test(normalized)) {
-    return "Pulsa Validate para guardar el borrador y ver los errores de configuración. Cuando la validación pase, Apply and restart guarda una revisión y reinicia el backtest con esos cambios. Si estás preparando un backtest nuevo, usa Save and go back.";
+    return "Pulsa Validate para guardar el borrador y ver los errores de configuración. Cuando la validación pase, Apply guarda una revisión y reinicia el backtest con esos cambios. Si estás preparando un backtest nuevo, usa Save and go back.";
   }
   if (/stop.?loss|riesgo|perdida/.test(normalized)) {
     return "Las intenciones StrategyOrderIntent de compra pueden incluir stopLossPercent como porcentaje negativo respecto al precio de ejecución. Por ejemplo, -1 coloca el stop-loss un 1% por debajo. La propiedad es opcional y se guarda por tramo.";
@@ -421,16 +560,22 @@ function sameTimeframes(left: readonly number[], right: readonly number[]) {
   );
 }
 
-function beginResize(event: PointerEvent, onResize: (delta: number) => void) {
+function beginPointerGesture(
+  event: PointerEvent,
+  cursor: string,
+  onMove: (deltaX: number, deltaY: number) => void,
+) {
   if (event.button !== 0) return;
+  resizeCleanup?.();
   event.preventDefault();
   const startX = event.clientX;
+  const startY = event.clientY;
   const previousCursor = document.body.style.cursor;
   const previousUserSelect = document.body.style.userSelect;
-  document.body.style.cursor = "col-resize";
+  document.body.style.cursor = cursor;
   document.body.style.userSelect = "none";
   const onPointerMove = (moveEvent: PointerEvent) =>
-    onResize(startX - moveEvent.clientX);
+    onMove(moveEvent.clientX - startX, moveEvent.clientY - startY);
   const onPointerUp = () => {
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerup", onPointerUp);
@@ -445,6 +590,10 @@ function beginResize(event: PointerEvent, onResize: (delta: number) => void) {
   resizeCleanup = onPointerUp;
 }
 
+function beginResize(event: PointerEvent, onResize: (delta: number) => void) {
+  beginPointerGesture(event, "col-resize", (deltaX) => onResize(-deltaX));
+}
+
 function startPanelResize(event: PointerEvent) {
   const startWidth = panelWidth.value;
   beginResize(event, (delta) => {
@@ -452,8 +601,27 @@ function startPanelResize(event: PointerEvent) {
   });
 }
 
+function startFloatingMove(event: PointerEvent) {
+  if (!isFloating.value) return;
+  if (
+    event.target instanceof Element &&
+    event.target.closest("button, a, input, select, textarea, [role='tab']")
+  ) {
+    return;
+  }
+
+  const startTop = floatingPanel.top;
+  const startRight = floatingPanel.right;
+  beginPointerGesture(event, "grabbing", (deltaX, deltaY) => {
+    floatingPanel.top = startTop + deltaY;
+    floatingPanel.right = startRight - deltaX;
+    clampFloatingPanel();
+  });
+}
+
 function onWindowResize() {
   panelWidth.value = clampPanelWidth(panelWidth.value);
+  if (isFloating.value) applyFloatingSize(floatingSize.value);
   editorInstance?.layout();
 }
 
@@ -628,6 +796,7 @@ onMounted(async () => {
 });
 
 watch(panelWidth, updatePanelWidthStyle);
+watch(floatingPanel, updateFloatingPanelStyle, { deep: true, immediate: true });
 watch(busy, (readOnly) => editorInstance?.updateOptions({ readOnly }));
 watch(aggregatorTimeframes, refreshSdkTypes, { deep: true });
 watch(activeFile, async (file) => {
@@ -662,6 +831,10 @@ onUnmounted(() => {
   if (agentReplyTimeout !== undefined) window.clearTimeout(agentReplyTimeout);
   window.removeEventListener("resize", onWindowResize);
   document.documentElement.style.removeProperty("--editor-panel-width");
+  document.documentElement.style.removeProperty("--editor-floating-top");
+  document.documentElement.style.removeProperty("--editor-floating-right");
+  document.documentElement.style.removeProperty("--editor-floating-width");
+  document.documentElement.style.removeProperty("--editor-floating-height");
   editorInstance?.dispose();
   sdkTypes?.dispose();
   for (const model of models.values()) model.dispose();
@@ -675,10 +848,12 @@ onUnmounted(() => {
     side="right"
     :overlay="false"
     :modal="false"
-    :dismissible="true"
+    :dismissible="!isFloating"
     :unmount-on-hide="false"
     :ui="{
-      content: 'editor-overlay-panel overflow-visible !max-w-none',
+      content: isFloating
+        ? 'editor-overlay-panel editor-overlay-panel--floating overflow-visible !max-w-none'
+        : 'editor-overlay-panel overflow-visible !max-w-none',
       header: 'hidden',
       body: 'min-h-0 overflow-visible !p-0',
     }"
@@ -686,6 +861,7 @@ onUnmounted(() => {
     <template #body>
       <div class="editor-workbench">
         <UButton
+          v-if="!isFloating"
           type="button"
           class="editor-close-ear"
           color="neutral"
@@ -699,7 +875,14 @@ onUnmounted(() => {
           <span class="editor-close-ear-grip" aria-hidden="true" />
         </UButton>
         <div class="editor-surface">
-          <div class="editor-tabbar">
+          <div
+            class="editor-tabbar"
+            :class="{ 'editor-tabbar--draggable': isFloating }"
+            @pointerdown="startFloatingMove"
+          >
+            <span v-if="isFloating" class="editor-drag-handle" aria-hidden="true">
+              <UIcon name="i-lucide-grip" />
+            </span>
             <UTabs
               v-model="activeTab"
               :items="editorTabs"
@@ -714,57 +897,113 @@ onUnmounted(() => {
               }"
               aria-label="Editor workspace tabs"
             />
-            <div v-if="activeTab === 'code'" class="editor-actions">
-              <USelect
-                v-model="selectedPreset"
-                :items="EDITOR_PRESET_OPTIONS"
-                placeholder="Load preset"
-                size="xs"
-                color="neutral"
-                class="editor-preset-select"
-                aria-label="Load code preset"
-                :disabled="busy"
-              />
-              <UButton
-                size="xs"
-                color="neutral"
-                variant="outline"
-                :loading="busy"
-                :disabled="busy || !dirty"
-                @click="saveDraft"
-              >
-                Save
-              </UButton>
-              <UButton
-                size="xs"
-                color="neutral"
-                variant="outline"
-                :loading="busy"
-                :disabled="busy"
-                @click="validateDraft"
-              >
-                Validate
-              </UButton>
-              <UButton
-                v-if="deferApply"
-                size="xs"
-                color="primary"
-                :loading="busy"
-                :disabled="busy || backtestBusy || !hasTimeframes"
-                @click="prepareDraft"
-              >
-                Save and go back
-              </UButton>
-              <UButton
+            <div class="editor-actions">
+              <template v-if="!isFloating">
+                <template v-if="activeTab === 'code'">
+                  <USelect
+                    v-model="selectedPreset"
+                    :items="EDITOR_PRESET_OPTIONS"
+                    placeholder="Load preset"
+                    size="xs"
+                    color="neutral"
+                    class="editor-preset-select"
+                    aria-label="Load code preset"
+                    :disabled="busy"
+                  />
+                  <UButton
+                    size="xs"
+                    color="neutral"
+                    variant="outline"
+                    :loading="busy"
+                    :disabled="busy || !dirty"
+                    @click="saveDraft"
+                  >
+                    Save
+                  </UButton>
+                  <UButton
+                    size="xs"
+                    color="neutral"
+                    variant="outline"
+                    :loading="busy"
+                    :disabled="busy"
+                    @click="validateDraft"
+                  >
+                    Validate
+                  </UButton>
+                  <UButton
+                    v-if="deferApply"
+                    size="xs"
+                    color="primary"
+                    :loading="busy"
+                    :disabled="busy || backtestBusy || !hasTimeframes"
+                    @click="prepareDraft"
+                  >
+                    Save and go back
+                  </UButton>
+                  <UButton
+                    v-else
+                    size="xs"
+                    color="primary"
+                    :loading="busy"
+                    :disabled="busy || backtestBusy || !hasTimeframes"
+                    @click="applyDraft"
+                  >
+                    Apply
+                  </UButton>
+                </template>
+                <UButton
+                  type="button"
+                  size="xs"
+                  color="neutral"
+                  variant="outline"
+                  icon="i-lucide-move-diagonal-2"
+                  aria-label="Float editor"
+                  title="Float editor"
+                  @click="toggleFloating"
+                />
+              </template>
+              <UDropdownMenu
                 v-else
+                :items="floatingEditorMenuItems"
                 size="xs"
-                color="primary"
-                :loading="busy"
-                :disabled="busy || backtestBusy || !hasTimeframes"
-                @click="applyDraft"
+                :content="{ align: 'end', side: 'bottom', sideOffset: 6 }"
+                :ui="{ content: 'w-52' }"
+                :modal="false"
               >
-                Apply and restart
-              </UButton>
+                <UButton
+                  type="button"
+                  size="xs"
+                  color="neutral"
+                  variant="outline"
+                  icon="i-lucide-ellipsis-vertical"
+                  aria-label="Editor actions"
+                  title="Editor actions"
+                />
+              </UDropdownMenu>
+            </div>
+          </div>
+          <div
+            v-if="isFloating"
+            class="floating-size-bar"
+            role="group"
+            aria-label="Floating editor size"
+          >
+            <div class="floating-size-buttons">
+              <UButton
+                v-for="option in FLOATING_SIZE_OPTIONS"
+                :key="option.value"
+                type="button"
+                size="xs"
+                square
+                :icon="option.icon"
+                :ui="{ leadingIcon: 'size-3' }"
+                :aria-label="option.label"
+                :title="option.label"
+                :color="floatingSize === option.value ? 'primary' : 'neutral'"
+                :variant="floatingSize === option.value ? 'solid' : 'outline'"
+                :aria-pressed="floatingSize === option.value"
+                @click="setFloatingSize(option.value)"
+              />
             </div>
           </div>
           <div v-show="activeTab === 'agent'" class="agent-pane">
@@ -856,6 +1095,7 @@ onUnmounted(() => {
         </div>
 
         <div
+          v-if="!isFloating"
           class="resize-edge"
           role="separator"
           tabindex="0"
@@ -974,6 +1214,38 @@ onUnmounted(() => {
   padding: 0 10px 0 14px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
+}
+
+.editor-tabbar--draggable {
+  cursor: grab;
+  touch-action: none;
+}
+
+.editor-tabbar--draggable:active {
+  cursor: grabbing;
+}
+
+.editor-drag-handle {
+  display: grid;
+  width: 18px;
+  flex: 0 0 18px;
+  place-items: center;
+  color: var(--color-muted);
+  cursor: grab;
+}
+
+.floating-size-bar {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: flex-end;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.floating-size-buttons {
+  display: flex;
+  gap: 6px;
 }
 
 .editor-tabs {
@@ -1127,6 +1399,21 @@ onUnmounted(() => {
     var(--color-background) 97%,
     transparent
   ) !important;
+}
+
+:global(.editor-overlay-panel--floating) {
+  position: fixed !important;
+  inset: auto !important;
+  top: var(--editor-floating-top) !important;
+  right: var(--editor-floating-right) !important;
+  bottom: auto !important;
+  left: auto !important;
+  width: var(--editor-floating-width) !important;
+  height: var(--editor-floating-height) !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-height: calc(100dvh - 16px) !important;
+  border-radius: 12px !important;
 }
 
 .code-pane {
