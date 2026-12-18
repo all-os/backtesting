@@ -3,7 +3,10 @@ import test from "node:test";
 
 import type { CursorEvent } from "../events/cursor-event.js";
 import { Executor } from "./executor.js";
-import type { StrategySignal } from "../strategy/strategy.js";
+import type {
+  StrategyOrderIntent,
+  StrategySignal,
+} from "../strategy/strategy.js";
 
 function event(
   index: number,
@@ -58,6 +61,26 @@ function signal(
   };
 }
 
+function order(
+  input: Pick<
+    StrategyOrderIntent,
+    "id" | "side" | "effect" | "type" | "completedAtIndex"
+  > &
+    Partial<
+      Pick<
+        StrategyOrderIntent,
+        "quantity" | "cashFraction" | "price" | "stopLossPercent"
+      >
+    >,
+): StrategyOrderIntent {
+  return {
+    kind: "order",
+    strategy: "test-strategy",
+    timeframe: "1m",
+    ...input,
+  };
+}
+
 test("buys with available cash and closes the position on sell", () => {
   const executor = new Executor();
 
@@ -77,10 +100,11 @@ test("buys with available cash and closes the position on sell", () => {
   assert.equal(sell?.payload.realizedPnl, 1_000);
   assert.equal(sell?.payload.positionQuantity, null);
   assert.deepEqual(executor.getOldState(), {
-    version: 1,
+    version: 2,
     initialCash: 10_000,
     cash: 11_000,
-    position: null,
+    lots: [],
+    pendingOrders: [],
     realizedPnl: 1_000,
     closedTrades: 1,
   });
@@ -151,4 +175,128 @@ test("rejects a signal when the candle close cannot be used as a fill price", ()
     () => executor.update(event(0, 0), [signal("buy", "buy-0", 0)]),
     /invalid candle close/,
   );
+});
+
+test("pyramiding is opt-in, cash-only and bounded by maxEntries", () => {
+  const executor = new Executor({
+    pyramiding: {
+      enabled: true,
+      maxEntries: 3,
+      entryCashFraction: 0.25,
+    },
+  });
+
+  const [first] = executor.update(event(0, 100), [signal("buy", "entry-0", 0)]);
+  assert.equal(first?.payload.quantity, 25);
+  assert.equal(first?.payload.cash, 7_500);
+
+  const [second] = executor.update(event(1, 200), [signal("buy", "entry-1", 1)]);
+  assert.equal(second?.payload.quantity, 12.5);
+  assert.equal(second?.payload.cash, 5_000);
+  assert.equal(second?.payload.positionQuantity, 37.5);
+
+  const [third] = executor.update(event(2, 100), [signal("buy", "entry-2", 2)]);
+  assert.equal(third?.payload.quantity, 25);
+  assert.equal(third?.payload.cash, 2_500);
+  assert.equal(executor.getOldState().lots.length, 3);
+
+  assert.deepEqual(executor.update(event(3, 100), [signal("buy", "entry-3", 3)]), []);
+  assert.equal(executor.getOldState().lots.length, 3);
+
+  const [sell] = executor.update(event(4, 200), [signal("sell", "exit", 4)]);
+  assert.equal(sell?.payload.quantity, 62.5);
+  assert.equal(sell?.payload.tradePnl, 5_000);
+  assert.equal(sell?.payload.cash, 15_000);
+  assert.equal(executor.getOldState().closedTrades, 1);
+});
+
+test("explicit market orders support partial reduce-only exits", () => {
+  const executor = new Executor();
+  const [entry] = executor.update(event(0, 100), [
+    order({
+      id: "entry",
+      side: "buy",
+      effect: "open",
+      type: "market",
+      completedAtIndex: 0,
+      cashFraction: 0.2,
+    }),
+  ]);
+  assert.equal(entry?.payload.quantity, 20);
+  assert.equal(entry?.payload.cash, 8_000);
+
+  const [partial] = executor.update(event(1, 120), [
+    order({
+      id: "tp1",
+      side: "sell",
+      effect: "reduce",
+      type: "market",
+      completedAtIndex: 1,
+      quantity: 5,
+    }),
+  ]);
+  assert.equal(partial?.payload.quantity, 5);
+  assert.equal(partial?.payload.tradePnl, 100);
+  assert.equal(partial?.payload.positionQuantity, 15);
+  assert.equal(partial?.payload.cash, 8_600);
+  assert.equal(executor.getOldState().closedTrades, 0);
+});
+
+test("pending limit orders survive snapshots and fill on a later candle", () => {
+  const config = {
+    pyramiding: {
+      enabled: true,
+      maxEntries: 2,
+      entryCashFraction: 0.25,
+    },
+  } as const;
+  const firstExecutor = new Executor(config);
+  assert.deepEqual(
+    firstExecutor.update(event(0, 100, "limit-create"), [
+      order({
+        id: "buy-lower",
+        side: "buy",
+        effect: "open",
+        type: "limit",
+        completedAtIndex: 0,
+        price: 90,
+      }),
+    ]),
+    [],
+  );
+  assert.equal(firstExecutor.getOldState().pendingOrders.length, 1);
+
+  const restoredExecutor = new Executor(config);
+  restoredExecutor.applyOldState(firstExecutor.getOldState());
+  const [fill] = restoredExecutor.update(
+    event(1, 92, "limit-fill", { open: 95, high: 96, low: 89 }),
+    [],
+  );
+  assert.equal(fill?.payload.price, 90);
+  assert.ok(Math.abs((fill?.payload.quantity ?? 0) - 2500 / 90) < 1e-10);
+  assert.equal(restoredExecutor.getOldState().pendingOrders.length, 0);
+  assert.equal(restoredExecutor.getOldState().lots.length, 1);
+});
+
+test("legacy executor snapshots migrate to a single restored lot", () => {
+  const executor = new Executor();
+  executor.applyOldState({
+    version: 1,
+    initialCash: 10_000,
+    cash: 0,
+    position: {
+      quantity: 100,
+      entryPrice: 100,
+      stopLossPrice: null,
+      entryIndex: 0,
+      entryTimestamp: 0,
+      signalId: "legacy-entry",
+      strategy: "legacy",
+      timeframe: "1m",
+    },
+    realizedPnl: 0,
+    closedTrades: 0,
+  });
+  assert.equal(executor.getOldState().lots.length, 1);
+  assert.equal(executor.getOldState().lots[0]?.quantity, 100);
 });

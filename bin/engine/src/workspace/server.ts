@@ -473,10 +473,24 @@ interface BacktestSignal {
   completedAtIndex: number; fastValue: number; slowValue: number;
   stopLossPercent?: number;
 }
+interface BacktestOrderIntent {
+  kind: "order"; id: string; strategy: string; side: "buy" | "sell";
+  effect: "open" | "add" | "reduce" | "close";
+  type: "market" | "limit" | "stop"; timeframe: BacktestTimeframe;
+  completedAtIndex: number; quantity?: number; cashFraction?: number;
+  price?: number; stopLossPercent?: number; fastValue?: number; slowValue?: number;
+}
+interface BacktestStrategyExecutionConfig {
+  pyramiding?: {
+    enabled?: boolean; maxEntries?: number; entryCashFraction?: number;
+  };
+}
+type BacktestStrategyOutput = BacktestSignal | BacktestOrderIntent;
 interface BacktestStrategy {
-  update(values: readonly BacktestIndicatorValue[]): BacktestSignal[];
+  update(values: readonly BacktestIndicatorValue[]): BacktestStrategyOutput[];
   applyOldState(state: unknown): void;
   getOldState(): unknown;
+  execution?: BacktestStrategyExecutionConfig;
 }
 `;
 }

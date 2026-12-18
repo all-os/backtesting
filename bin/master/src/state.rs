@@ -3803,8 +3803,109 @@ mod tests {
             "config_hash": "test-config",
             "aggregator": {},
             "indicator": {},
-            "executor": {}
+            "executor": fake_executor_state(cursor_index)
         })
+    }
+
+    fn fake_executor_state(cursor_index: Option<usize>) -> Value {
+        let empty = serde_json::json!({
+            "version": 2,
+            "initialCash": 10_000.0,
+            "cash": 10_000.0,
+            "lots": [],
+            "pendingOrders": [],
+            "realizedPnl": 0.0,
+            "closedTrades": 0,
+        });
+        match cursor_index {
+            Some(0) => serde_json::json!({
+                "version": 2,
+                "initialCash": 10_000.0,
+                "cash": 7_500.0,
+                "lots": [{
+                    "id": "entry-0",
+                    "quantity": 25.0,
+                    "entryPrice": 100.0,
+                    "stopLossPrice": null,
+                    "entryIndex": 0,
+                    "entryTimestamp": 0,
+                    "signalId": "entry-0",
+                    "strategy": "rewind-test",
+                    "timeframe": "1m",
+                }],
+                "pendingOrders": [{
+                    "id": "order:0:rewind-test:entry-1",
+                    "signalId": "entry-1",
+                    "strategy": "rewind-test",
+                    "side": "buy",
+                    "effect": "add",
+                    "type": "limit",
+                    "timeframe": "1m",
+                    "price": 95.0,
+                    "createdIndex": 0,
+                    "createdTimestamp": 0,
+                    "cashFraction": 0.25,
+                }],
+                "realizedPnl": 0.0,
+                "closedTrades": 0,
+            }),
+            Some(1) => serde_json::json!({
+                "version": 2,
+                "initialCash": 10_000.0,
+                "cash": 6_525.0,
+                "lots": [
+                    {
+                        "id": "entry-0",
+                        "quantity": 25.0,
+                        "entryPrice": 100.0,
+                        "stopLossPrice": null,
+                        "entryIndex": 0,
+                        "entryTimestamp": 0,
+                        "signalId": "entry-0",
+                        "strategy": "rewind-test",
+                        "timeframe": "1m",
+                    },
+                    {
+                        "id": "entry-1",
+                        "quantity": 5.0,
+                        "entryPrice": 95.0,
+                        "stopLossPrice": null,
+                        "entryIndex": 1,
+                        "entryTimestamp": 60_000,
+                        "signalId": "entry-1",
+                        "strategy": "rewind-test",
+                        "timeframe": "1m",
+                    },
+                    {
+                        "id": "entry-2",
+                        "quantity": 5.0,
+                        "entryPrice": 100.0,
+                        "stopLossPrice": null,
+                        "entryIndex": 1,
+                        "entryTimestamp": 60_000,
+                        "signalId": "entry-2",
+                        "strategy": "rewind-test",
+                        "timeframe": "1m",
+                    },
+                ],
+                "pendingOrders": [{
+                    "id": "order:1:rewind-test:entry-2",
+                    "signalId": "entry-2",
+                    "strategy": "rewind-test",
+                    "side": "buy",
+                    "effect": "add",
+                    "type": "limit",
+                    "timeframe": "1m",
+                    "price": 90.0,
+                    "createdIndex": 1,
+                    "createdTimestamp": 60_000,
+                    "cashFraction": 0.25,
+                }],
+                "realizedPnl": 0.0,
+                "closedTrades": 0,
+            }),
+            _ => empty,
+        }
     }
 
     #[test]
@@ -4237,28 +4338,54 @@ mod tests {
             Vec::new()
         };
         let execution_intents = if has_test_fill {
-            vec![serde_json::json!({
-                "eventId": format!("{}:1:0:test-strategy:1:buy", parsed.event_id),
-                "type": "fill",
-                "payload": {
-                    "signalId": "test-strategy:1:buy",
-                    "strategy": "test-strategy",
-                    "action": "buy",
-                    "timeframe": "1m",
-                    "symbol": parsed.state.symbol,
-                    "index": 1,
-                    "timestamp": 60_000,
-                    "price": 100.0,
-                    "quantity": 1.0,
-                    "cash": 9_900.0,
-                    "equity": 10_000.0,
-                    "realizedPnl": 0.0,
-                    "tradePnl": null,
-                    "unrealizedPnl": 0.0,
-                    "positionQuantity": 1.0,
-                    "entryPrice": 100.0,
-                }
-            })]
+            vec![
+                serde_json::json!({
+                    "eventId": format!("{}:1:0:pending-entry-1", parsed.event_id),
+                    "type": "fill",
+                    "payload": {
+                        "orderId": "order:0:rewind-test:entry-1",
+                        "signalId": "entry-1",
+                        "strategy": "rewind-test",
+                        "action": "buy",
+                        "timeframe": "1m",
+                        "symbol": parsed.state.symbol,
+                        "index": 1,
+                        "timestamp": 60_000,
+                        "price": 95.0,
+                        "quantity": 5.0,
+                        "cash": 7_025.0,
+                        "equity": 10_000.0,
+                        "realizedPnl": 0.0,
+                        "tradePnl": null,
+                        "unrealizedPnl": 0.0,
+                        "positionQuantity": 30.0,
+                        "entryPrice": 99.16666666666667,
+                    }
+                }),
+                serde_json::json!({
+                    "eventId": format!("{}:1:1:market-entry-2", parsed.event_id),
+                    "type": "fill",
+                    "payload": {
+                        "orderId": "order:1:rewind-test:entry-2-market",
+                        "signalId": "entry-2-market",
+                        "strategy": "rewind-test",
+                        "action": "buy",
+                        "timeframe": "1m",
+                        "symbol": parsed.state.symbol,
+                        "index": 1,
+                        "timestamp": 60_000,
+                        "price": 100.0,
+                        "quantity": 5.0,
+                        "cash": 6_525.0,
+                        "equity": 10_025.0,
+                        "realizedPnl": 0.0,
+                        "tradePnl": null,
+                        "unrealizedPnl": 25.0,
+                        "positionQuantity": 35.0,
+                        "entryPrice": 99.28571428571429,
+                    }
+                }),
+            ]
         } else {
             Vec::new()
         };
@@ -4820,14 +4947,52 @@ mod tests {
             tokio::task::yield_now().await;
             process_pending(&state).await;
             assert_eq!(next.await.unwrap().unwrap().index, Some(expected_index));
+            if expected_index == 0 {
+                let snapshot = state
+                    .store_lock()
+                    .unwrap()
+                    .engine_snapshot(backtest_id, 0)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(snapshot["executor"]["version"], 2);
+                assert_eq!(snapshot["executor"]["lots"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    snapshot["executor"]["pendingOrders"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
         }
 
         let old_fill = state
             .execution_intents_page(backtest_id, 0, 2)
             .await
             .unwrap();
-        assert_eq!(old_fill.len(), 1);
+        assert_eq!(old_fill.len(), 2);
         let old_event_id = old_fill[0]["eventId"].as_str().unwrap().to_string();
+        let old_fill_payloads: Vec<Value> = old_fill
+            .iter()
+            .map(|fill| fill["payload"].clone())
+            .collect();
+        let old_snapshot = state
+            .store_lock()
+            .unwrap()
+            .engine_snapshot(backtest_id, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            old_snapshot["executor"]["lots"].as_array().unwrap().len(),
+            3
+        );
+        assert_eq!(
+            old_snapshot["executor"]["pendingOrders"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(
             state
                 .indicator_values_page(backtest_id, 0, 2)
@@ -4868,6 +5033,12 @@ mod tests {
         let previous_event: CursorEvent =
             serde_json::from_slice(&state.next_cursor_event().unwrap().unwrap().payload).unwrap();
         assert!(matches!(previous_event.operation, CursorOperation::Restore));
+        let restored_executor = &previous_event.base_engine_state.as_ref().unwrap()["executor"];
+        assert_eq!(restored_executor["lots"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            restored_executor["pendingOrders"].as_array().unwrap().len(),
+            1
+        );
         process_pending(&state).await;
         assert_eq!(previous.await.unwrap().unwrap().index, Some(0));
 
@@ -4927,8 +5098,24 @@ mod tests {
             .execution_intents_page(backtest_id, 0, 2)
             .await
             .unwrap();
-        assert_eq!(replayed_fills.len(), 1);
+        assert_eq!(replayed_fills.len(), 2);
         assert_ne!(replayed_fills[0]["eventId"].as_str().unwrap(), old_event_id);
+        assert_eq!(
+            replayed_fills
+                .iter()
+                .map(|fill| fill["payload"].clone())
+                .collect::<Vec<_>>(),
+            old_fill_payloads
+        );
+        assert_eq!(
+            state
+                .store_lock()
+                .unwrap()
+                .engine_snapshot(backtest_id, 1)
+                .unwrap()
+                .unwrap(),
+            old_snapshot
+        );
         assert_eq!(
             state
                 .indicator_values_page(backtest_id, 0, 2)

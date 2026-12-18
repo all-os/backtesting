@@ -297,7 +297,7 @@ function agentReply(question: string): string {
     return "En indicators.ts, createIndicators() devuelve una lista de calculadores. Cada uno define un name, un timeframe configurado para el backtest y un update(bar, previousState) que devuelve { value, state }. Si quieres anotar un evento, añade markers: [{ position: 'aboveBar', shape: 'circle', color: '#089981' }]. Usa position 'atPrice' junto con price para anclarlo a un precio exacto. Se permiten hasta 16 marcas por actualización.";
   }
   if (/estrategia|strategy|senal|signal/.test(normalized)) {
-    return "En strategy.ts, createStrategy() devuelve un objeto con update(values), applyOldState(state) y getOldState(). update recibe los valores de los indicadores y devuelve señales buy o sell; el estado debe poder serializarse como JSON para restaurar el backtest.";
+    return "En strategy.ts, createStrategy() devuelve un objeto con update(values), applyOldState(state) y getOldState(). update puede devolver señales buy/sell o intenciones de orden (market, limit o stop). La configuración execution.pyramiding permite activar entradas escalonadas con maxEntries y entryCashFraction; está desactivada por defecto.";
   }
   if (/timeframe|time frame|intervalo|marco temporal|periodo/.test(normalized)) {
     return "Cada indicador debe usar exactamente uno de los timeframes configurados para el backtest (por ejemplo, 5m o 1h). Comprueba que el valor de timeframe en indicators.ts coincida con uno de ellos; la validación del workspace detecta los que no estén disponibles.";
@@ -306,7 +306,7 @@ function agentReply(question: string): string {
     return "Pulsa Validate para guardar el borrador y ver los errores de configuración. Cuando la validación pase, Apply and restart guarda una revisión y reinicia el backtest con esos cambios. Si estás preparando un backtest nuevo, usa Save and go back.";
   }
   if (/stop.?loss|riesgo|perdida/.test(normalized)) {
-    return "Las señales de compra pueden incluir stopLossPercent como porcentaje negativo respecto al precio de entrada. Por ejemplo, -1 coloca el stop-loss un 1% por debajo. La propiedad es opcional; asegúrate de devolverla en la señal desde strategy.ts cuando quieras usarla.";
+    return "Las señales de compra y órdenes de entrada pueden incluir stopLossPercent como porcentaje negativo respecto al precio de ejecución. Por ejemplo, -1 coloca el stop-loss un 1% por debajo. La propiedad es opcional y se guarda por tramo.";
   }
 
   return "Puedo ayudar con indicadores, estrategias, timeframes, stop-loss y validación del workspace. Este asistente funciona en modo local con respuestas orientativas; todavía no está conectado a un modelo de IA.";
@@ -437,10 +437,24 @@ function refreshSdkTypes() {
         completedAtIndex: number; fastValue: number; slowValue: number;
         stopLossPercent?: number;
       }
+      interface BacktestOrderIntent {
+        kind: "order"; id: string; strategy: string; side: "buy" | "sell";
+        effect: "open" | "add" | "reduce" | "close";
+        type: "market" | "limit" | "stop"; timeframe: BacktestTimeframe;
+        completedAtIndex: number; quantity?: number; cashFraction?: number;
+        price?: number; stopLossPercent?: number; fastValue?: number; slowValue?: number;
+      }
+      interface BacktestStrategyExecutionConfig {
+        pyramiding?: {
+          enabled?: boolean; maxEntries?: number; entryCashFraction?: number;
+        };
+      }
+      type BacktestStrategyOutput = BacktestSignal | BacktestOrderIntent;
       interface BacktestStrategy {
-        update(values: readonly BacktestIndicatorValue[]): BacktestSignal[];
+        update(values: readonly BacktestIndicatorValue[]): BacktestStrategyOutput[];
         applyOldState(state: unknown): void;
         getOldState(): unknown;
+        execution?: BacktestStrategyExecutionConfig;
       }
       declare function createIndicators(): BacktestIndicatorCalculator[];
       declare function createStrategy(): BacktestStrategy;

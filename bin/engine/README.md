@@ -32,7 +32,23 @@ Las EMA integradas permanecen en el catálogo y están desactivadas por defecto.
 
 ## Ejecución
 
-`Executor` simula posiciones long-only con capital inicial de 10 000: compra con todo el efectivo disponible al cierre de la vela que produce la señal `buy` y cierra la posición al cierre de la vela de una señal `sell`. Ignora compras si ya hay una posición abierta y ventas si está flat; no abre cortos ni modela comisiones o slippage. El saldo, la posición abierta y el PnL realizado se incluyen en el snapshot del executor. Cada fill se publica en `execution_intents`.
+`Executor` simula posiciones long-only con capital inicial de 10 000. Las estrategias existentes pueden seguir devolviendo señales `buy`/`sell`: sin configuración, `buy` usa el efectivo disponible y `sell` cierra la posición completa.
+
+Una estrategia también puede devolver `StrategyOrderIntent` con `side`, `effect` (`open`, `add`, `reduce` o `close`) y `type` (`market`, `limit` o `stop`). Las órdenes market se ejecutan al cierre de la vela actual; limit y stop se activan desde la vela siguiente. Las salidas son reduce-only y las reducciones parciales cierran tramos FIFO; las salidas pendientes se descartan al quedar flat. Las órdenes que coinciden en una vela se procesan por índice de creación e ID; los stop-loss de los tramos se procesan primero.
+
+El pyramiding se configura desde `createStrategy()`:
+
+```ts
+execution: {
+  pyramiding: {
+    enabled: true,
+    maxEntries: 4,
+    entryCashFraction: 0.25,
+  },
+}
+```
+
+Está desactivado por defecto. `entryCashFraction` es una fracción del capital inicial por entrada y el Executor la limita al efectivo disponible; no hay apalancamiento. `maxEntries` cuenta tramos abiertos y órdenes de entrada pendientes. Las posiciones se guardan por tramos, junto con órdenes pendientes, saldo y PnL en el snapshot del executor. Los snapshots de executor v1 se migran al formato actual al restaurarse. Cada fill se publica en `execution_intents`.
 
 ## Estructura
 

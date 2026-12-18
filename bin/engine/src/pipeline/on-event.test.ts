@@ -412,6 +412,198 @@ test("runs a user revision through indicators, strategy and snapshots", async ()
   assert.equal(result.engine_state.strategy, null);
 });
 
+test("runs explicit strategy orders with the configured cash-only pyramiding policy", async () => {
+  const revisionId = "c".repeat(64);
+  const handler = createOnEventHandler({
+    revisionId,
+    indicators: [],
+    indicatorVisuals: [],
+    strategy: {
+      execution: {
+        pyramiding: {
+          enabled: true,
+          maxEntries: 3,
+          entryCashFraction: 0.25,
+        },
+      },
+      update: () => [
+        {
+          kind: "order",
+          id: "first-entry",
+          strategy: "order-test",
+          side: "buy",
+          effect: "open",
+          type: "market",
+          timeframe: "1m",
+          completedAtIndex: 0,
+        },
+      ],
+      applyOldState() {},
+      getOldState: () => null,
+    },
+  });
+
+  const result = await handler(nextEvent(initialState(revisionId)));
+
+  assert.equal(result.strategySignals.length, 1);
+  assert.equal(result.strategySignals[0]?.action, "buy");
+  assert.equal(result.executionIntents.length, 1);
+  assert.ok(
+    Math.abs((result.executionIntents[0]?.payload.quantity ?? 0) - 2500 / 101) <
+      1e-10,
+  );
+  assert.equal(result.executionIntents[0]?.payload.cash, 7_500);
+  assert.equal(result.engine_state.executor.lots.length, 1);
+  assert.equal(result.engine_state.executor.pendingOrders.length, 0);
+});
+
+test("restores pending entries and replays tranche fills deterministically after rewind", async () => {
+  const revisionId = "7".repeat(64);
+  const handler = createOnEventHandler({
+    revisionId,
+    indicators: [
+      {
+        name: "rewind-close",
+        timeframe: "1m",
+        update: (bar) => ({ value: bar.close, state: null }),
+      },
+    ],
+    indicatorVisuals: [],
+    executionConfig: {
+      pyramiding: {
+        enabled: true,
+        maxEntries: 3,
+        entryCashFraction: 0.25,
+      },
+    },
+    strategy: {
+      update(values) {
+        const index = values.find(
+          ({ name }) => name === "rewind-close",
+        )?.completedAtIndex;
+        if (index === undefined) return [];
+        if (index === 0) {
+          return [
+            {
+              kind: "order",
+              id: "opening-limit",
+              strategy: "rewind-test",
+              side: "buy",
+              effect: "open",
+              type: "limit",
+              timeframe: "1m",
+              completedAtIndex: index,
+              price: 99,
+            },
+          ];
+        }
+        if (index === 1) {
+          return [
+            {
+              kind: "order",
+              id: "market-add",
+              strategy: "rewind-test",
+              side: "buy",
+              effect: "add",
+              type: "market",
+              timeframe: "1m",
+              completedAtIndex: index,
+            },
+            {
+              kind: "order",
+              id: "pending-add",
+              strategy: "rewind-test",
+              side: "buy",
+              effect: "add",
+              type: "limit",
+              timeframe: "1m",
+              completedAtIndex: index,
+              price: 97,
+            },
+          ];
+        }
+        return [];
+      },
+      applyOldState() {},
+      getOldState: () => null,
+    },
+  });
+  const candles = [
+    {
+      timestamp: 0,
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100,
+      volume: 1,
+    },
+    {
+      timestamp: 60_000,
+      open: 100,
+      high: 101,
+      low: 98,
+      close: 100,
+      volume: 1,
+    },
+    {
+      timestamp: 120_000,
+      open: 98,
+      high: 100,
+      low: 96,
+      close: 98,
+      volume: 1,
+    },
+  ] as const;
+  const base = initialState(revisionId);
+  const makeEvent = (
+    engineState: EngineState,
+    index: number,
+    eventId: string,
+  ): CursorEvent => {
+    const event = nextEvent(engineState);
+    const candle = candles[index]!;
+    event.event_id = eventId;
+    event.candles = [{ index, candle }];
+    event.base_engine_state = engineState;
+    event.state.revision_id = revisionId;
+    event.state.size = candles.length;
+    event.state.index = index;
+    event.state.candle = candle;
+    event.state.can_prev = index > 0;
+    event.state.can_next = index < candles.length - 1;
+    return event;
+  };
+
+  const first = await handler.processSequentially(makeEvent(base, 0, "bar-0"));
+  const second = await handler.processSequentially(
+    makeEvent(first.engine_state, 1, "bar-1"),
+  );
+  assert.equal(second.engine_state.executor.lots.length, 2);
+  assert.equal(second.engine_state.executor.pendingOrders.length, 1);
+  assert.equal(second.executionIntents.length, 2);
+
+  const thirdEvent = makeEvent(second.engine_state, 2, "bar-2-original");
+  const original = await handler.processSequentially(thirdEvent);
+  assert.equal(original.executionIntents.length, 1);
+  assert.equal(original.engine_state.executor.lots.length, 3);
+  assert.equal(original.engine_state.executor.pendingOrders.length, 0);
+
+  handler.rewindSequential(second.engine_state);
+  const replayed = await handler.processSequentially(
+    makeEvent(second.engine_state, 2, "bar-2-replayed"),
+  );
+
+  assert.deepEqual(replayed.engine_state, original.engine_state);
+  assert.deepEqual(
+    replayed.executionIntents.map(({ payload }) => payload),
+    original.executionIntents.map(({ payload }) => payload),
+  );
+  assert.notEqual(
+    replayed.executionIntents[0]?.eventId,
+    original.executionIntents[0]?.eventId,
+  );
+});
+
 test("keeps all strategy signals for Runner adaptive chunking", async () => {
   const revisionId = "9".repeat(64);
   const handler = createOnEventHandler({

@@ -42,32 +42,53 @@ const currentPrice = computed(
   () => props.report.status.candle?.close ?? null,
 );
 const executor = computed(() => props.report.engineState.executor);
+const position = computed(() => {
+  const lots = executor.value.lots;
+  const quantity = lots.reduce((total, lot) => total + lot.quantity, 0);
+  if (quantity <= 0) return null;
+  const stopLossPrices = [
+    ...new Set(
+      lots
+        .map((lot) => lot.stopLossPrice)
+        .filter((price): price is number => price !== null),
+    ),
+  ].sort((left, right) => left - right);
+  return {
+    quantity,
+    entryPrice:
+      lots.reduce((total, lot) => total + lot.quantity * lot.entryPrice, 0) /
+      quantity,
+    lotCount: lots.length,
+    stopLossPrices,
+  };
+});
 const equity = computed(() => {
-  const position = executor.value.position;
   return (
     executor.value.cash +
-    (position && currentPrice.value !== null
-      ? position.quantity * currentPrice.value
+    (position.value && currentPrice.value !== null
+      ? position.value.quantity * currentPrice.value
       : 0)
   );
 });
 const totalPnl = computed(() => equity.value - executor.value.initialCash);
 const unrealizedPnl = computed(() => {
-  const position = executor.value.position;
-  if (!position || currentPrice.value === null) return 0;
-  return (currentPrice.value - position.entryPrice) * position.quantity;
+  if (!position.value || currentPrice.value === null) return 0;
+  return executor.value.lots.reduce(
+    (total, lot) =>
+      total + (currentPrice.value! - lot.entryPrice) * lot.quantity,
+    0,
+  );
 });
 
 const trades = computed<TradeRow[]>(() => {
-  let openTrade: TradeRow | null = null;
+  const openTrades: TradeRow[] = [];
   const completed: TradeRow[] = [];
   const orderedIntents = props.report.executionIntents;
 
   for (const intent of orderedIntents) {
     const fill = intent.payload;
     if (fill.action === "buy") {
-      if (openTrade !== null) continue;
-      openTrade = {
+      openTrades.push({
         id: intent.eventId,
         entryTimestamp: fill.timestamp,
         entryIndex: fill.index,
@@ -79,29 +100,38 @@ const trades = computed<TradeRow[]>(() => {
         pnl: null,
         pnlPercent: null,
         open: true,
-      };
+      });
       continue;
     }
 
-    if (openTrade === null) continue;
-    const pnl = fill.tradePnl ?? (fill.price - openTrade.entryPrice) * openTrade.quantity;
-    const pnlPercent =
-      openTrade.entryPrice * openTrade.quantity === 0
-        ? null
-        : (pnl / (openTrade.entryPrice * openTrade.quantity)) * 100;
-    completed.push({
-      ...openTrade,
-      exitTimestamp: fill.timestamp,
-      exitIndex: fill.index,
-      exitPrice: fill.price,
-      pnl,
-      pnlPercent,
-      open: false,
-    });
-    openTrade = null;
+    let remaining = fill.quantity;
+    let closedIndex = 0;
+    while (remaining > 1e-10 && openTrades.length > 0) {
+      const openTrade = openTrades[0]!;
+      const closedQuantity = Math.min(remaining, openTrade.quantity);
+      const pnl = (fill.price - openTrade.entryPrice) * closedQuantity;
+      completed.push({
+        ...openTrade,
+        id: `${intent.eventId}:${closedIndex}`,
+        quantity: closedQuantity,
+        exitTimestamp: fill.timestamp,
+        exitIndex: fill.index,
+        exitPrice: fill.price,
+        pnl,
+        pnlPercent:
+          openTrade.entryPrice * closedQuantity === 0
+            ? null
+            : (pnl / (openTrade.entryPrice * closedQuantity)) * 100,
+        open: false,
+      });
+      openTrade.quantity -= closedQuantity;
+      remaining -= closedQuantity;
+      closedIndex += 1;
+      if (openTrade.quantity <= 1e-10) openTrades.shift();
+    }
   }
 
-  if (openTrade !== null) {
+  for (const openTrade of openTrades) {
     const pnl =
       currentPrice.value === null
         ? null
@@ -264,14 +294,18 @@ function formatDate(timestamp: number): string {
       </UCard>
     </div>
 
-    <div v-if="executor.position" class="report-position">
+    <div v-if="position" class="report-position">
       <span>
-        Open position · {{ quantityFormatter.format(executor.position.quantity) }}
+        Open position · {{ quantityFormatter.format(position.quantity) }}
         {{ report.status.symbol }}
       </span>
-      <span>Entry: {{ formatNumber(executor.position.entryPrice) }} USDT</span>
-      <span v-if="executor.position.stopLossPrice !== null">
-        Stop-loss: {{ formatNumber(executor.position.stopLossPrice) }} USDT
+      <span>
+        {{ position.lotCount }} {{ position.lotCount === 1 ? "entry" : "entries" }}
+        · Avg. entry: {{ formatNumber(position.entryPrice) }} USDT
+      </span>
+      <span v-if="position.stopLossPrices.length > 0">
+        Stop-loss:
+        {{ position.stopLossPrices.map(formatNumber).join(" · ") }} USDT
       </span>
       <span v-if="currentPrice !== null">
         Confirmed price: {{ formatNumber(currentPrice) }} USDT

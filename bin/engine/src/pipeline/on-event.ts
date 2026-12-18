@@ -12,7 +12,11 @@ import {
   type IndicatorValue,
 } from "../indicators/indicators.js";
 import type { IndicatorMarker } from "../indicators/series/types.js";
-import type { StrategySignal } from "../strategy/strategy.js";
+import type {
+  StrategyOrderIntent,
+  StrategyOutput,
+  StrategySignal,
+} from "../strategy/strategy.js";
 import { parseEngineState, type EngineState } from "../state/engine-state.js";
 import { toOhlcvBar } from "../utils/to-ohlcv-bar.js";
 import type { UserRuntime } from "../workspace/runtime.js";
@@ -42,7 +46,7 @@ interface Processors {
 }
 
 interface StrategyProcessor {
-  update(values: readonly IndicatorValue[]): StrategySignal[];
+  update(values: readonly IndicatorValue[]): StrategyOutput[];
   applyOldState(state: unknown): void;
   getOldState(): unknown;
 }
@@ -68,7 +72,9 @@ export function createOnEventHandler(userRuntime: UserRuntime | null = null): On
   );
   const indicators = new Indicators(userRuntime?.indicators ?? []);
   const strategy = userRuntime?.strategy ?? createEmptyStrategy();
-  const executor = new Executor();
+  const executor = new Executor(
+    userRuntime?.executionConfig ?? userRuntime?.strategy.execution,
+  );
   const processors = { aggregator, indicators, strategy, executor };
   let sequentialEngineState: EngineState | null = null;
 
@@ -233,14 +239,14 @@ async function processAdvance(
       indicatorMarkers.push(...updates.markers);
     }
     indicatorValues.push(...currentValues);
-    const currentSignals = updateStrategy(processors.strategy, currentValues);
-    strategySignals.push(...currentSignals);
+    const currentOutputs = updateStrategy(processors.strategy, currentValues);
+    strategySignals.push(...currentOutputs.map(toStrategySignal));
     executionIntents.push(
       ...processors.executor.updateAtIndex(
         event,
         index,
         candle,
-        currentSignals,
+        currentOutputs,
       ),
     );
     if ((offset + 1) % 128 === 0) await yieldToEventLoop();
@@ -274,12 +280,37 @@ function restoreAdvanceBase(
 function updateStrategy(
   strategy: StrategyProcessor,
   values: readonly IndicatorValue[],
-): StrategySignal[] {
-  const signals = strategy.update(values);
-  if (!Array.isArray(signals)) {
+): StrategyOutput[] {
+  const outputs = strategy.update(values);
+  if (!Array.isArray(outputs)) {
     throw new Error("User strategy update() must return an array");
   }
-  return signals;
+  if (outputs.some((output) => !isRecord(output))) {
+    throw new Error("User strategy outputs must be objects");
+  }
+  return outputs;
+}
+
+function toStrategySignal(output: StrategyOutput): StrategySignal {
+  if (isStrategyOrder(output)) {
+    return {
+      id: `order:${output.completedAtIndex}:${output.id}`,
+      strategy: output.strategy,
+      action: output.side,
+      timeframe: output.timeframe,
+      completedAtIndex: output.completedAtIndex,
+      fastValue: output.fastValue ?? 0,
+      slowValue: output.slowValue ?? 0,
+      ...(output.stopLossPercent === undefined
+        ? {}
+        : { stopLossPercent: output.stopLossPercent }),
+    };
+  }
+  return output;
+}
+
+function isStrategyOrder(output: StrategyOutput): output is StrategyOrderIntent {
+  return isRecord(output) && output.kind === "order";
 }
 
 async function replayThroughCursor(
@@ -352,12 +383,12 @@ async function processReplayPage(
         ...processors.indicators.updateWithMarkers([bar]).values,
       );
     }
-    const strategySignals = updateStrategy(processors.strategy, indicatorValues);
+    const strategyOutputs = updateStrategy(processors.strategy, indicatorValues);
     processors.executor.updateAtIndex(
       event,
       index,
       candle,
-      strategySignals,
+      strategyOutputs,
     );
     if ((offset + 1) % 128 === 0) await yieldToEventLoop();
   }

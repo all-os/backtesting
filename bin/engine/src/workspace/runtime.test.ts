@@ -31,6 +31,36 @@ test("normalizes and validates aggregator timeframe choices", () => {
   );
 });
 
+test("rejects invalid execution and pyramiding settings in a revision", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "backtest-pyramiding-config-"));
+  const revisionId = "f".repeat(64);
+  const revisionDirectory = join(workspace, "revisions", revisionId);
+  await mkdir(revisionDirectory, { recursive: true });
+  try {
+    await Promise.all([
+      writeFile(join(revisionDirectory, "indicators.mjs"), `export function createIndicators() { return []; }`),
+      writeFile(
+        join(revisionDirectory, "strategy.mjs"),
+        `export function createStrategy() {
+          return {
+            execution: { pyramiding: { enabled: true, maxEntries: 0 } },
+            update: () => [],
+            applyOldState: () => {},
+            getOldState: () => null,
+          };
+        }`,
+      ),
+    ]);
+
+    await assert.rejects(
+      loadUserRuntimeAt(revisionId, workspace),
+      /maxEntries must be an integer/,
+    );
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
 test("loads immutable user modules by revision and checks their contract", async () => {
   const workspace = await mkdtemp(join(tmpdir(), "backtest-user-runtime-"));
   const revisionId = "b".repeat(64);

@@ -8,6 +8,10 @@ import {
   type IndicatorVisualEntry,
 } from "@open-charts/visual";
 import { parseTimeframes } from "../aggregator/candle-aggregator.js";
+import {
+  normalizeExecutorConfig,
+  type NormalizedExecutorConfig,
+} from "../executor/executor.js";
 import { DEFAULT_CHART_TIMEFRAME } from "../indicators/catalog.js";
 import type { OhlcvIndicatorCalculator } from "../indicators/series/types.js";
 import type { UserStrategy } from "./contracts.js";
@@ -18,6 +22,7 @@ export interface UserRuntime {
   indicatorVisuals: IndicatorVisualEntry[];
   strategy: UserStrategy;
   aggregatorTimeframes?: number[];
+  executionConfig?: NormalizedExecutorConfig;
 }
 
 const WORKSPACE_DIR =
@@ -66,6 +71,9 @@ export async function loadUserRuntimeAt(
 
   const rawIndicators = indicatorsModule.createIndicators();
   const strategy = strategyModule.createStrategy();
+  const executionConfig = isRecord(strategy)
+    ? normalizeExecutorConfig(strategy.execution)
+    : normalizeExecutorConfig();
   const aggregatorTimeframes = await readAggregatorTimeframes(revisionDirectory);
   const defaultAggregatorTimeframes =
     aggregatorTimeframes ??
@@ -97,6 +105,7 @@ export async function loadUserRuntimeAt(
       visual === undefined ? [] : [{ name, timeframe, visual }],
     ),
     strategy: strategy as UserStrategy,
+    executionConfig,
     ...(aggregatorTimeframes === undefined ? {} : { aggregatorTimeframes }),
   };
 }

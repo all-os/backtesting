@@ -41,6 +41,35 @@ test("workspace validates the typed indicator and strategy contracts", async () 
   );
 });
 
+test("workspace validates explicit order intents and pyramiding config", async () => {
+  const strategy = `export function createStrategy(): BacktestStrategy {
+    return {
+      execution: {
+        pyramiding: {
+          enabled: true,
+          maxEntries: 4,
+          entryCashFraction: 0.25,
+        },
+      },
+      update: () => [{
+        kind: "order",
+        id: "entry-0",
+        strategy: "example",
+        side: "buy",
+        effect: "open",
+        type: "limit",
+        timeframe: "1m",
+        completedAtIndex: 0,
+        price: 99,
+      }],
+      applyOldState: () => {},
+      getOldState: () => null,
+    };
+  }`;
+
+  assert.deepEqual(await validateSources(validIndicators, strategy), []);
+});
+
 test("workspace validates declarative indicator visual options", async () => {
   const indicators = `export function createIndicators(): BacktestIndicatorCalculator[] {
     return [

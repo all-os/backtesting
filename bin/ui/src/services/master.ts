@@ -79,7 +79,8 @@ export interface EngineState {
   indicator: IndicatorState;
 }
 
-export interface ExecutorPosition {
+export interface ExecutorLot {
+  id: string;
   quantity: number;
   entryPrice: number;
   stopLossPrice: number | null;
@@ -90,11 +91,28 @@ export interface ExecutorPosition {
   timeframe: string;
 }
 
+export interface PendingExecutorOrder {
+  id: string;
+  signalId: string;
+  strategy: string;
+  side: "buy" | "sell";
+  effect: "open" | "add" | "reduce" | "close";
+  type: "limit" | "stop";
+  timeframe: string;
+  price: number;
+  createdIndex: number;
+  createdTimestamp: number;
+  quantity?: number;
+  cashFraction?: number;
+  stopLossPercent?: number;
+}
+
 export interface ExecutorState {
-  version: 1;
+  version: 2;
   initialCash: number;
   cash: number;
-  position: ExecutorPosition | null;
+  lots: ExecutorLot[];
+  pendingOrders: PendingExecutorOrder[];
   realizedPnl: number;
   closedTrades: number;
 }
@@ -103,6 +121,7 @@ export interface ExecutionIntent {
   eventId: string;
   type: "fill";
   payload: {
+    orderId?: string;
     signalId: string;
     strategy: string;
     action: "buy" | "sell";
@@ -979,7 +998,7 @@ function parseEngineState(value: unknown): EngineState {
 
 function parseExecutorState(value: Record<string, unknown>): ExecutorState {
   if (
-    value.version !== 1 ||
+    (value.version !== 1 && value.version !== 2) ||
     !isFiniteNumber(value.initialCash) ||
     !isFiniteNumber(value.cash) ||
     !isFiniteNumber(value.realizedPnl) ||
@@ -989,42 +1008,139 @@ function parseExecutorState(value: Record<string, unknown>): ExecutorState {
     throw new Error("Invalid executor state");
   }
 
-  let position: ExecutorPosition | null = null;
-  if (value.position !== null) {
-    const rawPosition = value.position;
-    if (
-      !isRecord(rawPosition) ||
-      !isFiniteNumber(rawPosition.quantity) ||
-      !isFiniteNumber(rawPosition.entryPrice) ||
-      (rawPosition.stopLossPrice !== null &&
-        !isFiniteNumber(rawPosition.stopLossPrice)) ||
-      !Number.isSafeInteger(rawPosition.entryIndex) ||
-      !Number.isSafeInteger(rawPosition.entryTimestamp) ||
-      typeof rawPosition.signalId !== "string" ||
-      typeof rawPosition.strategy !== "string" ||
-      typeof rawPosition.timeframe !== "string"
-    ) {
-      throw new Error("Invalid executor position");
-    }
-    position = {
-      quantity: rawPosition.quantity,
-      entryPrice: rawPosition.entryPrice,
-      stopLossPrice: rawPosition.stopLossPrice as number | null,
-      entryIndex: rawPosition.entryIndex as number,
-      entryTimestamp: rawPosition.entryTimestamp as number,
-      signalId: rawPosition.signalId,
-      strategy: rawPosition.strategy,
-      timeframe: rawPosition.timeframe,
+  if (value.version === 1) {
+    const position = value.position === null
+      ? null
+      : parseExecutorLot(value.position, false);
+    return {
+      version: 2,
+      initialCash: value.initialCash,
+      cash: value.cash,
+      lots:
+        position === null
+          ? []
+          : [{ ...position, id: `legacy:${position.signalId}` }],
+      pendingOrders: [],
+      realizedPnl: value.realizedPnl,
+      closedTrades: value.closedTrades as number,
     };
   }
 
+  if (
+    !Array.isArray(value.lots) ||
+    !Array.isArray(value.pendingOrders) ||
+    value.lots.length > 100 ||
+    value.pendingOrders.length > 1_000
+  ) {
+    throw new Error("Invalid executor collections");
+  }
+  const lots = value.lots.map((lot) => parseExecutorLot(lot, true) as ExecutorLot);
+  const pendingOrders = value.pendingOrders.map(parsePendingExecutorOrder);
+
   return {
-    version: 1,
+    version: 2,
     initialCash: value.initialCash,
     cash: value.cash,
-    position,
+    lots,
+    pendingOrders,
     realizedPnl: value.realizedPnl,
     closedTrades: value.closedTrades as number,
+  };
+}
+
+function parseExecutorLot(value: unknown, requiresId: boolean): Omit<ExecutorLot, "id"> | ExecutorLot {
+  if (
+    !isRecord(value) ||
+    (requiresId && (typeof value.id !== "string" || !value.id.trim())) ||
+    !isFiniteNumber(value.quantity) ||
+    value.quantity <= 0 ||
+    !isFiniteNumber(value.entryPrice) ||
+    value.entryPrice <= 0 ||
+    (value.stopLossPrice !== null &&
+      !isFiniteNumber(value.stopLossPrice)) ||
+    !Number.isSafeInteger(value.entryIndex) ||
+    (value.entryIndex as number) < 0 ||
+    !Number.isSafeInteger(value.entryTimestamp) ||
+    typeof value.signalId !== "string" ||
+    !value.signalId.trim() ||
+    typeof value.strategy !== "string" ||
+    !value.strategy.trim() ||
+    typeof value.timeframe !== "string" ||
+    !value.timeframe.trim()
+  ) {
+    throw new Error("Invalid executor lot");
+  }
+  return {
+    ...(requiresId ? { id: value.id as string } : {}),
+    quantity: value.quantity,
+    entryPrice: value.entryPrice,
+    stopLossPrice: value.stopLossPrice as number | null,
+    entryIndex: value.entryIndex as number,
+    entryTimestamp: value.entryTimestamp as number,
+    signalId: value.signalId,
+    strategy: value.strategy,
+    timeframe: value.timeframe,
+  };
+}
+
+function parsePendingExecutorOrder(value: unknown): PendingExecutorOrder {
+  if (
+    !isRecord(value) ||
+    typeof value.id !== "string" ||
+    !value.id.trim() ||
+    typeof value.signalId !== "string" ||
+    !value.signalId.trim() ||
+    typeof value.strategy !== "string" ||
+    !value.strategy.trim() ||
+    (value.side !== "buy" && value.side !== "sell") ||
+    (value.effect !== "open" &&
+      value.effect !== "add" &&
+      value.effect !== "reduce" &&
+      value.effect !== "close") ||
+    (value.type !== "limit" && value.type !== "stop") ||
+    typeof value.timeframe !== "string" ||
+    !value.timeframe.trim() ||
+    !isFiniteNumber(value.price) ||
+    value.price <= 0 ||
+    !Number.isSafeInteger(value.createdIndex) ||
+    (value.createdIndex as number) < 0 ||
+    !Number.isSafeInteger(value.createdTimestamp)
+  ) {
+    throw new Error("Invalid pending executor order");
+  }
+  if (
+    (value.quantity !== undefined &&
+      (!isFiniteNumber(value.quantity) || value.quantity <= 0)) ||
+    (value.cashFraction !== undefined &&
+      (!isFiniteNumber(value.cashFraction) ||
+        value.cashFraction <= 0 ||
+        value.cashFraction > 1)) ||
+    (value.quantity !== undefined && value.cashFraction !== undefined) ||
+    (value.stopLossPercent !== undefined &&
+      (!isFiniteNumber(value.stopLossPercent) ||
+        value.stopLossPercent <= -100 ||
+        value.stopLossPercent >= 0))
+  ) {
+    throw new Error("Invalid pending executor order sizing");
+  }
+  return {
+    id: value.id,
+    signalId: value.signalId,
+    strategy: value.strategy,
+    side: value.side,
+    effect: value.effect,
+    type: value.type,
+    timeframe: value.timeframe,
+    price: value.price,
+    createdIndex: value.createdIndex as number,
+    createdTimestamp: value.createdTimestamp as number,
+    ...(value.quantity === undefined ? {} : { quantity: value.quantity }),
+    ...(value.cashFraction === undefined
+      ? {}
+      : { cashFraction: value.cashFraction }),
+    ...(value.stopLossPercent === undefined
+      ? {}
+      : { stopLossPercent: value.stopLossPercent }),
   };
 }
 
