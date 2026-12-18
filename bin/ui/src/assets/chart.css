@@ -13,7 +13,9 @@
   box-sizing: border-box;
   background: var(--color-surface);
   color: var(--color-text);
-  font-family: var(--fontFamily, Inter, sans-serif);
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 
 .backtest-chart > .open-charts-root {
@@ -27,7 +29,9 @@
   min-height: 0;
   overflow: hidden;
   box-sizing: border-box;
-  font-family: var(--fontFamily, Inter, sans-serif);
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
 }
 
 .backtest-chart .pane {
