@@ -70,6 +70,29 @@ test("workspace validates explicit order intents and pyramiding config", async (
   assert.deepEqual(await validateSources(validIndicators, strategy), []);
 });
 
+test("workspace rejects legacy buy/sell strategy signal outputs", async () => {
+  const strategy = `export function createStrategy(): BacktestStrategy {
+    return {
+      update: () => [{
+        id: "legacy-entry",
+        strategy: "old-strategy",
+        action: "buy",
+        timeframe: "1m",
+        completedAtIndex: 0,
+        fastValue: 2,
+        slowValue: 1,
+      }],
+      applyOldState: () => {},
+      getOldState: () => null,
+    };
+  }`;
+
+  assert.notDeepEqual(
+    await validateSources(validIndicators, strategy),
+    [],
+  );
+});
+
 test("workspace validates declarative indicator visual options", async () => {
   const indicators = `export function createIndicators(): BacktestIndicatorCalculator[] {
     return [

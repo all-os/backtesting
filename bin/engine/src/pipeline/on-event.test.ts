@@ -175,9 +175,12 @@ test("processes every candle in an advance batch in order", async () => {
         strategyIndexes.push(indicator.completedAtIndex);
         return [
           {
+            kind: "order",
             id: `batch:${indicator.completedAtIndex}`,
             strategy: "batch",
-            action: "buy",
+            side: "buy",
+            effect: "open",
+            type: "market",
             timeframe: indicator.timeframe,
             completedAtIndex: indicator.completedAtIndex,
             fastValue: indicator.value,
@@ -259,9 +262,12 @@ test("processing a dataset in consecutive Runner batches matches one complete ba
           strategyUpdates++;
           return [
             {
+              kind: "order",
               id: `runner:${value.completedAtIndex}`,
               strategy: "runner-test",
-              action: strategyUpdates % 2 === 1 ? "buy" : "sell",
+              side: strategyUpdates % 2 === 1 ? "buy" : "sell",
+              effect: strategyUpdates % 2 === 1 ? "open" : "close",
+              type: "market",
               timeframe: value.timeframe,
               completedAtIndex: value.completedAtIndex,
               fastValue: value.value,
@@ -378,9 +384,12 @@ test("runs a user revision through indicators, strategy and snapshots", async ()
         if (custom?.value == null) return [];
         return [
           {
+            kind: "order",
             id: `custom:${custom.completedAtIndex}`,
             strategy: "custom",
-            action: "buy",
+            side: "buy",
+            effect: "open",
+            type: "market",
             timeframe: custom.timeframe,
             completedAtIndex: custom.completedAtIndex,
             fastValue: custom.value,
@@ -455,6 +464,35 @@ test("runs explicit strategy orders with the configured cash-only pyramiding pol
   assert.equal(result.executionIntents[0]?.payload.cash, 7_500);
   assert.equal(result.engine_state.executor.lots.length, 1);
   assert.equal(result.engine_state.executor.pendingOrders.length, 0);
+});
+
+test("rejects legacy buy/sell signals returned by a previously compiled strategy", async () => {
+  const handler = createOnEventHandler({
+    revisionId: "builtin",
+    indicators: [],
+    indicatorVisuals: [],
+    strategy: {
+      update: () =>
+        [
+          {
+            id: "legacy-buy",
+            strategy: "legacy",
+            action: "buy",
+            timeframe: "1m",
+            completedAtIndex: 0,
+            fastValue: 1,
+            slowValue: 0,
+          },
+        ] as unknown as ReturnType<UserRuntime["strategy"]["update"]>,
+      applyOldState() {},
+      getOldState: () => null,
+    },
+  });
+
+  await assert.rejects(
+    handler(nextEvent(initialState())),
+    /must return only StrategyOrderIntent values/,
+  );
 });
 
 test("restores pending entries and replays tranche fills deterministically after rewind", async () => {
@@ -613,9 +651,12 @@ test("keeps all strategy signals for Runner adaptive chunking", async () => {
     strategy: {
       update() {
         return Array.from({ length: 5 }, (_, index) => ({
+          kind: "order" as const,
           id: `too-many:${index}`,
           strategy: "too-many-signals",
-          action: "buy" as const,
+          side: "buy" as const,
+          effect: "open" as const,
+          type: "market" as const,
           timeframe: "1m",
           completedAtIndex: 0,
           fastValue: 1,
@@ -643,9 +684,12 @@ test("rewinds sequential processors to retry a smaller Runner chunk", async () =
         update() {
           updates++;
           return Array.from({ length: 5 }, (_, signalIndex) => ({
+            kind: "order" as const,
             id: `retry:${updates}:${signalIndex}`,
             strategy: "retry",
-            action: "buy" as const,
+            side: "buy" as const,
+            effect: "open" as const,
+            type: "market" as const,
             timeframe: "1m",
             completedAtIndex: updates - 1,
             fastValue: 1,

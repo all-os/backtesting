@@ -19,6 +19,11 @@ import "../../node_modules/monaco-editor/min/vs/editor/editor.main.css";
 import { COLOR_THEME } from "../../../shared/theme/colors";
 import { INDICATOR_VISUAL_TYPE_DECLARATIONS } from "@open-charts/visual";
 import {
+  EDITOR_PRESET_OPTIONS,
+  EDITOR_PRESETS,
+  type EditorPresetId,
+} from "@/components/editor-presets";
+import {
   applyWorkspace,
   getWorkspaceDraft,
   saveWorkspaceAggregator,
@@ -64,6 +69,7 @@ const isOpen = computed({
 const editorHost = ref<HTMLDivElement | null>(null);
 const activeTab = ref<"agent" | "code">("agent");
 const activeFile = ref<WorkspaceFileId>("indicators");
+const selectedPreset = ref<EditorPresetId | undefined>();
 const editorTabs = computed(() => [
   { label: "Agent", icon: "i-lucide-bot", value: "agent" },
   { label: "Code", icon: "i-lucide-code-xml", value: "code" },
@@ -161,6 +167,27 @@ function modelForFile(file: WorkspaceFileId): monaco.editor.ITextModel {
 function selectFile(file: WorkspaceFileId) {
   activeFile.value = file;
   if (editorInstance) editorInstance.setModel(modelForFile(file));
+}
+
+function applyPreset(presetId: EditorPresetId) {
+  const preset = EDITOR_PRESETS[presetId];
+  sources.indicators = preset.indicators;
+  sources.strategy = preset.strategy;
+  for (const [id, model] of models) {
+    model.setValue(sources[id]);
+  }
+  if (editorInstance) editorInstance.setModel(modelForFile(activeFile.value));
+
+  if (preset.timeframes !== null) {
+    aggregatorTimeframes.value = normalizeTimeframes([
+      ...aggregatorTimeframes.value,
+      ...preset.timeframes,
+    ]);
+  }
+
+  diagnostics.value = [];
+  statusKind.value = "info";
+  statusMessage.value = `${preset.label} preset loaded; current indicator and strategy code was replaced. Review and validate it before applying.`;
 }
 
 async function loadDraft() {
@@ -297,7 +324,7 @@ function agentReply(question: string): string {
     return "En indicators.ts, createIndicators() devuelve una lista de calculadores. Cada uno define un name, un timeframe configurado para el backtest y un update(bar, previousState) que devuelve { value, state }. Si quieres anotar un evento, añade markers: [{ position: 'aboveBar', shape: 'circle', color: '#089981' }]. Usa position 'atPrice' junto con price para anclarlo a un precio exacto. Se permiten hasta 16 marcas por actualización.";
   }
   if (/estrategia|strategy|senal|signal/.test(normalized)) {
-    return "En strategy.ts, createStrategy() devuelve un objeto con update(values), applyOldState(state) y getOldState(). update puede devolver señales buy/sell o intenciones de orden (market, limit o stop). La configuración execution.pyramiding permite activar entradas escalonadas con maxEntries y entryCashFraction; está desactivada por defecto.";
+    return "En strategy.ts, createStrategy() devuelve un objeto con update(values), applyOldState(state) y getOldState(). update debe devolver intenciones StrategyOrderIntent con side, effect y type (market, limit o stop). La configuración execution.pyramiding permite activar entradas escalonadas; está desactivada por defecto.";
   }
   if (/timeframe|time frame|intervalo|marco temporal|periodo/.test(normalized)) {
     return "Cada indicador debe usar exactamente uno de los timeframes configurados para el backtest (por ejemplo, 5m o 1h). Comprueba que el valor de timeframe en indicators.ts coincida con uno de ellos; la validación del workspace detecta los que no estén disponibles.";
@@ -306,7 +333,7 @@ function agentReply(question: string): string {
     return "Pulsa Validate para guardar el borrador y ver los errores de configuración. Cuando la validación pase, Apply and restart guarda una revisión y reinicia el backtest con esos cambios. Si estás preparando un backtest nuevo, usa Save and go back.";
   }
   if (/stop.?loss|riesgo|perdida/.test(normalized)) {
-    return "Las señales de compra y órdenes de entrada pueden incluir stopLossPercent como porcentaje negativo respecto al precio de ejecución. Por ejemplo, -1 coloca el stop-loss un 1% por debajo. La propiedad es opcional y se guarda por tramo.";
+    return "Las intenciones StrategyOrderIntent de compra pueden incluir stopLossPercent como porcentaje negativo respecto al precio de ejecución. Por ejemplo, -1 coloca el stop-loss un 1% por debajo. La propiedad es opcional y se guarda por tramo.";
   }
 
   return "Puedo ayudar con indicadores, estrategias, timeframes, stop-loss y validación del workspace. Este asistente funciona en modo local con respuestas orientativas; todavía no está conectado a un modelo de IA.";
@@ -432,11 +459,6 @@ function refreshSdkTypes() {
         };
       }
       ${INDICATOR_VISUAL_TYPE_DECLARATIONS}
-      interface BacktestSignal {
-        id: string; strategy: string; action: "buy" | "sell"; timeframe: BacktestTimeframe;
-        completedAtIndex: number; fastValue: number; slowValue: number;
-        stopLossPercent?: number;
-      }
       interface BacktestOrderIntent {
         kind: "order"; id: string; strategy: string; side: "buy" | "sell";
         effect: "open" | "add" | "reduce" | "close";
@@ -449,9 +471,8 @@ function refreshSdkTypes() {
           enabled?: boolean; maxEntries?: number; entryCashFraction?: number;
         };
       }
-      type BacktestStrategyOutput = BacktestSignal | BacktestOrderIntent;
       interface BacktestStrategy {
-        update(values: readonly BacktestIndicatorValue[]): BacktestStrategyOutput[];
+        update(values: readonly BacktestIndicatorValue[]): BacktestOrderIntent[];
         applyOldState(state: unknown): void;
         getOldState(): unknown;
         execution?: BacktestStrategyExecutionConfig;
@@ -536,6 +557,11 @@ watch(activeFile, async (file) => {
   await nextTick();
   requestAnimationFrame(() => editorInstance?.layout());
 });
+watch(selectedPreset, (presetId) => {
+  if (!presetId) return;
+  applyPreset(presetId);
+  selectedPreset.value = undefined;
+});
 watch(activeTab, async (tab) => {
   if (tab === "agent") return;
   await nextTick();
@@ -611,6 +637,16 @@ onUnmounted(() => {
               aria-label="Editor workspace tabs"
             />
             <div v-if="activeTab === 'code'" class="editor-actions">
+              <USelect
+                v-model="selectedPreset"
+                :items="EDITOR_PRESET_OPTIONS"
+                placeholder="Load preset"
+                size="xs"
+                color="neutral"
+                class="editor-preset-select"
+                aria-label="Load code preset"
+                :disabled="busy"
+              />
               <UButton
                 size="xs"
                 color="neutral"
@@ -990,6 +1026,11 @@ onUnmounted(() => {
   flex: 0 0 auto;
   gap: 6px;
   margin-left: auto;
+}
+
+.editor-preset-select {
+  width: 150px;
+  flex: 0 0 auto;
 }
 
 .monaco-host {

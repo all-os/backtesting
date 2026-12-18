@@ -5,8 +5,6 @@ import type {
   OrderSide,
   StrategyExecutionConfig,
   StrategyOrderIntent,
-  StrategyOutput,
-  StrategySignal,
 } from "../strategy/strategy.js";
 
 const INITIAL_CAPITAL = 10_000;
@@ -238,7 +236,10 @@ export class Executor {
     };
   }
 
-  update(event: CursorEvent, outputs: readonly StrategyOutput[]): ExecutionIntent[] {
+  update(
+    event: CursorEvent,
+    outputs: readonly StrategyOrderIntent[],
+  ): ExecutionIntent[] {
     const index = event.state.index;
     const candle = event.state.candle;
     const symbol = event.state.symbol;
@@ -259,9 +260,7 @@ export class Executor {
 
     const orderIds = new Set<string>();
     for (const output of outputs) {
-      const order = isStrategyOrder(output)
-        ? this.orderFromIntent(output, index, candle)
-        : this.orderFromSignal(output, index, candle);
+      const order = this.orderFromIntent(output, index, candle);
       if (orderIds.has(order.id)) {
         throw new Error(`Strategy returned duplicate order id '${order.id}' at index ${index}`);
       }
@@ -281,7 +280,7 @@ export class Executor {
     event: CursorEvent,
     index: number,
     candle: Candle | null,
-    outputs: readonly StrategyOutput[],
+    outputs: readonly StrategyOrderIntent[],
   ): ExecutionIntent[] {
     return this.update(eventAtIndex(event, index, candle), outputs);
   }
@@ -375,53 +374,6 @@ export class Executor {
     this.state.pendingOrders = remaining.filter(
       (order) => order.side !== "sell" || this.state.lots.length > 0,
     );
-  }
-
-  private orderFromSignal(
-    signal: StrategySignal,
-    index: number,
-    candle: Candle,
-  ): ExecutableOrder {
-    validateIdentity(signal.id, signal.strategy, signal.timeframe);
-    if (
-      !Number.isSafeInteger(signal.completedAtIndex) ||
-      signal.completedAtIndex < 0 ||
-      signal.completedAtIndex > index
-    ) {
-      throw new Error("Strategy signal points beyond the current cursor");
-    }
-    if (signal.action !== "buy" && signal.action !== "sell") {
-      throw new Error(`Unsupported strategy signal action '${String(signal.action)}'`);
-    }
-    for (const [name, value] of [
-      ["fastValue", signal.fastValue],
-      ["slowValue", signal.slowValue],
-    ] as const) {
-      if (!Number.isFinite(value)) {
-        throw new Error(`Strategy signal has invalid ${name}`);
-      }
-    }
-    validateStopLossPercent(signal.stopLossPercent);
-
-    return {
-      id: `signal:${index}:${signal.strategy}:${signal.id}`,
-      signalId: signal.id,
-      strategy: signal.strategy,
-      side: signal.action,
-      effect:
-        signal.action === "sell"
-          ? "close"
-          : this.state.lots.length > 0
-            ? "add"
-            : "open",
-      type: "market",
-      timeframe: signal.timeframe,
-      createdIndex: index,
-      createdTimestamp: candle.timestamp,
-      ...(signal.stopLossPercent === undefined
-        ? {}
-        : { stopLossPercent: signal.stopLossPercent }),
-    };
   }
 
   private orderFromIntent(
@@ -1056,10 +1008,6 @@ function eventAtIndex(
       can_next: index + 1 < event.state.size,
     },
   };
-}
-
-function isStrategyOrder(value: StrategyOutput): value is StrategyOrderIntent {
-  return isRecord(value) && value.kind === "order";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

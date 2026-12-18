@@ -116,7 +116,7 @@ export function hashUserSources(
   aggregatorTimeframes: readonly number[] = [5, 15, 60],
 ): string {
   return createHash("sha256")
-    .update("backtest-user-code-v3\0")
+    .update("backtest-user-code-v4\0")
     .update(indicatorsSource)
     .update("\0")
     .update(strategySource)

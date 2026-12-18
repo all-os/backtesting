@@ -1,9 +1,8 @@
-export type SignalAction = "buy" | "sell";
-
-export interface StrategySignal {
+/** Chartable signal record derived from an order intent, not a strategy output. */
+export interface StrategySignalRecord {
   id: string;
   strategy: string;
-  action: SignalAction;
+  action: OrderSide;
   timeframe: string;
   completedAtIndex: number;
   fastValue: number;
@@ -38,12 +37,10 @@ export interface StrategyOrderIntent {
   price?: number;
   /** Optional stop-loss percentage for the lot opened by a buy order. */
   stopLossPercent?: number;
-  /** Optional values retained for charting alongside legacy signals. */
+  /** Optional values retained as chart metadata. */
   fastValue?: number;
   slowValue?: number;
 }
-
-export type StrategyOutput = StrategySignal | StrategyOrderIntent;
 
 export interface StrategyExecutionConfig {
   pyramiding?: {

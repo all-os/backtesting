@@ -32,9 +32,9 @@ Las EMA integradas permanecen en el catálogo y están desactivadas por defecto.
 
 ## Ejecución
 
-`Executor` simula posiciones long-only con capital inicial de 10 000. Las estrategias existentes pueden seguir devolviendo señales `buy`/`sell`: sin configuración, `buy` usa el efectivo disponible y `sell` cierra la posición completa.
+`Executor` simula posiciones long-only con capital inicial de 10 000. Las estrategias deben devolver `StrategyOrderIntent` con `side`, `effect` (`open`, `add`, `reduce` o `close`) y `type` (`market`, `limit` o `stop`). El formato anterior de señales `buy`/`sell` ya no se acepta.
 
-Una estrategia también puede devolver `StrategyOrderIntent` con `side`, `effect` (`open`, `add`, `reduce` o `close`) y `type` (`market`, `limit` o `stop`). Las órdenes market se ejecutan al cierre de la vela actual; limit y stop se activan desde la vela siguiente. Las salidas son reduce-only y las reducciones parciales cierran tramos FIFO; las salidas pendientes se descartan al quedar flat. Las órdenes que coinciden en una vela se procesan por índice de creación e ID; los stop-loss de los tramos se procesan primero.
+Las órdenes market se ejecutan al cierre de la vela actual; limit y stop se activan desde la vela siguiente. Las salidas son reduce-only y las reducciones parciales cierran tramos FIFO; las salidas pendientes se descartan al quedar flat. Las órdenes que coinciden en una vela se procesan por índice de creación e ID; los stop-loss de los tramos se procesan primero.
 
 El pyramiding se configura desde `createStrategy()`:
 

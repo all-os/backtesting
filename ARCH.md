@@ -185,17 +185,17 @@ rendering code.
 
 `strategy.ts` exports one `createStrategy()`, returning an object with:
 
-- `update(values)`: returns legacy signals or explicit order intents.
+- `update(values)`: returns explicit order intents.
 - `getOldState()`: returns snapshot state.
 - `applyOldState(state)`: restores snapshot state, including `null` on reset.
 
 The single strategy receives the combined indicator updates from all
 timeframes, so it can implement multi-timeframe logic. State must be
-JSON-serializable. Legacy `BacktestSignal` values remain supported. An explicit
-`BacktestOrderIntent` uses `side`, `effect` (`open`, `add`, `reduce`, `close`),
-and `type` (`market`, `limit`, `stop`); market orders fill at the current close,
-while limit and stop orders become active on the next candle. Sell orders are
-reduce-only. `execution.pyramiding` is disabled by default; when enabled,
+JSON-serializable. Every output must be a `BacktestOrderIntent` using `side`,
+`effect` (`open`, `add`, `reduce`, `close`), and `type` (`market`, `limit`,
+`stop`). Market orders fill at the current close, while limit and stop orders
+become active on the next candle. Sell orders are reduce-only.
+`execution.pyramiding` is disabled by default; when enabled,
 `maxEntries` limits open lots plus pending entry orders, and
 `entryCashFraction` allocates a fraction of initial cash per entry, capped by
 available cash. The executor snapshots open lots, pending orders, balance and

@@ -14,8 +14,7 @@ import {
 import type { IndicatorMarker } from "../indicators/series/types.js";
 import type {
   StrategyOrderIntent,
-  StrategyOutput,
-  StrategySignal,
+  StrategySignalRecord,
 } from "../strategy/strategy.js";
 import { parseEngineState, type EngineState } from "../state/engine-state.js";
 import { toOhlcvBar } from "../utils/to-ohlcv-bar.js";
@@ -26,7 +25,7 @@ export interface OnEventResult {
   completedBars: CompletedBar[];
   indicatorValues: IndicatorValue[];
   indicatorMarkers: IndicatorMarker[];
-  strategySignals: StrategySignal[];
+  strategySignals: StrategySignalRecord[];
   executionIntents: ExecutionIntent[];
 }
 
@@ -46,7 +45,7 @@ interface Processors {
 }
 
 interface StrategyProcessor {
-  update(values: readonly IndicatorValue[]): StrategyOutput[];
+  update(values: readonly IndicatorValue[]): unknown;
   applyOldState(state: unknown): void;
   getOldState(): unknown;
 }
@@ -224,7 +223,7 @@ async function processAdvance(
 
   const indicatorValues: IndicatorValue[] = [];
   const indicatorMarkers: IndicatorMarker[] = [];
-  const strategySignals: StrategySignal[] = [];
+  const strategySignals: StrategySignalRecord[] = [];
   const executionIntents: ExecutionIntent[] = [];
   for (const [offset, { index, candle }] of event.candles.entries()) {
     const currentUpdates = processors.indicators.updateSourceBarWithMarkers(
@@ -280,37 +279,36 @@ function restoreAdvanceBase(
 function updateStrategy(
   strategy: StrategyProcessor,
   values: readonly IndicatorValue[],
-): StrategyOutput[] {
+): StrategyOrderIntent[] {
   const outputs = strategy.update(values);
   if (!Array.isArray(outputs)) {
     throw new Error("User strategy update() must return an array");
   }
-  if (outputs.some((output) => !isRecord(output))) {
-    throw new Error("User strategy outputs must be objects");
+  if (
+    outputs.some(
+      (output) => !isRecord(output) || output.kind !== "order",
+    )
+  ) {
+    throw new Error(
+      "User strategy update() must return only StrategyOrderIntent values",
+    );
   }
-  return outputs;
+  return outputs as StrategyOrderIntent[];
 }
 
-function toStrategySignal(output: StrategyOutput): StrategySignal {
-  if (isStrategyOrder(output)) {
-    return {
-      id: `order:${output.completedAtIndex}:${output.id}`,
-      strategy: output.strategy,
-      action: output.side,
-      timeframe: output.timeframe,
-      completedAtIndex: output.completedAtIndex,
-      fastValue: output.fastValue ?? 0,
-      slowValue: output.slowValue ?? 0,
-      ...(output.stopLossPercent === undefined
-        ? {}
-        : { stopLossPercent: output.stopLossPercent }),
-    };
-  }
-  return output;
-}
-
-function isStrategyOrder(output: StrategyOutput): output is StrategyOrderIntent {
-  return isRecord(output) && output.kind === "order";
+function toStrategySignal(output: StrategyOrderIntent): StrategySignalRecord {
+  return {
+    id: `order:${output.completedAtIndex}:${output.id}`,
+    strategy: output.strategy,
+    action: output.side,
+    timeframe: output.timeframe,
+    completedAtIndex: output.completedAtIndex,
+    fastValue: output.fastValue ?? 0,
+    slowValue: output.slowValue ?? 0,
+    ...(output.stopLossPercent === undefined
+      ? {}
+      : { stopLossPercent: output.stopLossPercent }),
+  };
 }
 
 async function replayThroughCursor(

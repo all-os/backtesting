@@ -468,11 +468,6 @@ interface BacktestIndicatorCalculator {
   };
 }
 ${INDICATOR_VISUAL_TYPE_DECLARATIONS}
-interface BacktestSignal {
-  id: string; strategy: string; action: "buy" | "sell"; timeframe: BacktestTimeframe;
-  completedAtIndex: number; fastValue: number; slowValue: number;
-  stopLossPercent?: number;
-}
 interface BacktestOrderIntent {
   kind: "order"; id: string; strategy: string; side: "buy" | "sell";
   effect: "open" | "add" | "reduce" | "close";
@@ -485,9 +480,8 @@ interface BacktestStrategyExecutionConfig {
     enabled?: boolean; maxEntries?: number; entryCashFraction?: number;
   };
 }
-type BacktestStrategyOutput = BacktestSignal | BacktestOrderIntent;
 interface BacktestStrategy {
-  update(values: readonly BacktestIndicatorValue[]): BacktestStrategyOutput[];
+  update(values: readonly BacktestIndicatorValue[]): BacktestOrderIntent[];
   applyOldState(state: unknown): void;
   getOldState(): unknown;
   execution?: BacktestStrategyExecutionConfig;
