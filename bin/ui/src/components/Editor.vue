@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
-import type { SplitterItem } from "@nuxt/ui";
 import * as monaco from "monaco-editor/editor/editor.api";
 import * as monacoTypeScript from "monaco-editor/languages/features/typescript/register";
 import "monaco-editor/editor/contrib/find/browser/findController";
@@ -18,7 +17,6 @@ import "monaco-editor/language/html/monaco.contribution";
 import "monaco-editor/language/json/monaco.contribution";
 import "../../node_modules/monaco-editor/min/vs/editor/editor.main.css";
 import { COLOR_THEME } from "../../../shared/theme/colors";
-import FileExplorer from "@/components/FileExplorer.vue";
 import { INDICATOR_VISUAL_TYPE_DECLARATIONS } from "@open-charts/visual";
 import {
   applyWorkspace,
@@ -30,7 +28,6 @@ import {
   type WorkspaceAggregator,
   type WorkspaceFileId,
 } from "@/services/workspace";
-type ActiveFile = { id: WorkspaceFileId; label: string };
 
 const props = defineProps<{
   open: boolean;
@@ -47,24 +44,6 @@ const emit = defineEmits<{
   prepared: [];
 }>();
 
-const splitterItems: SplitterItem[] = [
-  {
-    id: "editor-code-panel",
-    slot: "code",
-    defaultSize: 72,
-    minSize: 45,
-    class: "min-h-0 min-w-0 overflow-hidden",
-  },
-  {
-    id: "editor-explorer-panel",
-    slot: "explorer",
-    defaultSize: 22,
-    minSize: 10,
-    maxSize: 55,
-    class: "min-h-0 min-w-0 overflow-hidden",
-  },
-];
-
 const isOpen = computed({
   get: () => props.open,
   set: (value: boolean) => {
@@ -77,7 +56,19 @@ const isOpen = computed({
   },
 });
 const editorHost = ref<HTMLDivElement | null>(null);
-const activeFile = ref<ActiveFile>({ id: "indicators", label: "indicators.ts" });
+const activeTab = ref<"agent" | WorkspaceFileId>("agent");
+const activeFile = ref<WorkspaceFileId>("indicators");
+const editorTabs = computed(() => [
+  { label: "agent", value: "agent" },
+  {
+    label: `indicators.ts${sources.indicators !== savedSources.indicators ? " •" : ""}`,
+    value: "indicators",
+  },
+  {
+    label: `strategy.ts${sources.strategy !== savedSources.strategy ? " •" : ""}`,
+    value: "strategy",
+  },
+]);
 const aggregatorTimeframes = computed({
   get: () => props.aggregatorTimeframes,
   set: (timeframes: number[]) =>
@@ -104,7 +95,7 @@ const statusMessage = ref("");
 const diagnostics = ref<string[]>([]);
 const statusKind = ref<"success" | "error" | "info">("info");
 const panelWidth = ref(
-  typeof window === "undefined" ? 800 : Math.round(window.innerWidth * 0.5),
+  typeof window === "undefined" ? 800 : Math.round(window.innerWidth * 0.38),
 );
 
 let editorInstance: monaco.editor.IStandaloneCodeEditor | undefined;
@@ -121,24 +112,24 @@ function updatePanelWidthStyle(width: number) {
   document.documentElement.style.setProperty("--editor-panel-width", `${width}px`);
 }
 
-function modelForFile(file: ActiveFile): monaco.editor.ITextModel {
-  const existing = models.get(file.id);
+function modelForFile(file: WorkspaceFileId): monaco.editor.ITextModel {
+  const existing = models.get(file);
   if (existing) return existing;
   const model = monaco.editor.createModel(
-    sources[file.id],
+    sources[file],
     "typescript",
-    monaco.Uri.parse(`backtest://workspace/${file.id}.ts`),
+    monaco.Uri.parse(`backtest://workspace/${file}.ts`),
   );
   model.onDidChangeContent(() => {
-    sources[file.id] = model.getValue();
+    sources[file] = model.getValue();
     diagnostics.value = [];
     statusMessage.value = "";
   });
-  models.set(file.id, model);
+  models.set(file, model);
   return model;
 }
 
-function selectFile(file: ActiveFile) {
+function selectFile(file: WorkspaceFileId) {
   activeFile.value = file;
   if (editorInstance) editorInstance.setModel(modelForFile(file));
 }
@@ -420,6 +411,12 @@ onMounted(async () => {
 watch(panelWidth, updatePanelWidthStyle);
 watch(busy, (readOnly) => editorInstance?.updateOptions({ readOnly }));
 watch(aggregatorTimeframes, refreshSdkTypes, { deep: true });
+watch(activeTab, async (tab) => {
+  if (tab === "agent") return;
+  selectFile(tab);
+  await nextTick();
+  requestAnimationFrame(() => editorInstance?.layout());
+});
 watch(
   dirty,
   (value) => emit("dirty-change", value),
@@ -445,8 +442,7 @@ onUnmounted(() => {
 <template>
   <USlideover
     v-model:open="isOpen"
-    title="Editor"
-    close-icon="i-lucide-arrow-right"
+    :close="false"
     side="right"
     :overlay="false"
     :modal="false"
@@ -454,9 +450,7 @@ onUnmounted(() => {
     :unmount-on-hide="false"
     :ui="{
       content: 'editor-overlay-panel overflow-visible !max-w-none',
-      header: 'relative min-h-12 border-b border-border px-4 py-2',
-      title: 'ps-8',
-      close: 'start-4 end-auto top-1/2 -translate-y-1/2',
+      header: 'hidden',
       body: 'min-h-0 overflow-visible !p-0',
     }"
   >
@@ -475,94 +469,83 @@ onUnmounted(() => {
         >
           <span class="editor-close-ear-grip" aria-hidden="true" />
         </UButton>
-        <USplitter
-          id="backtest-editor-splitter"
-          auto-save-id="backtest-editor-splitter-v3"
-          orientation="horizontal"
-          :items="splitterItems"
-          :ui="{
-            root: 'h-full min-h-0 min-w-0',
-            panel: 'min-h-0 min-w-0 overflow-hidden',
-            handle:
-              'relative z-10 w-2 shrink-0 cursor-col-resize bg-transparent transition-colors data-[state=hover]:bg-featured-surface data-[state=drag]:bg-fast',
-          }"
-          class="editor-splitter"
-        >
-          <template #code>
-            <div class="code-pane">
-              <div class="code-tab">
-                <UIcon name="i-lucide-file-code-2" aria-hidden="true" />
-                <span>{{ activeFile.label }}{{ dirty ? " •" : "" }}</span>
-                <div class="editor-actions">
-                  <UButton
-                    size="xs"
-                    color="neutral"
-                    variant="outline"
-                    :loading="busy"
-                    :disabled="busy || !dirty"
-                    @click="saveDraft"
-                  >
-                    Save
-                  </UButton>
-                  <UButton
-                    size="xs"
-                    color="neutral"
-                    variant="outline"
-                    :loading="busy"
-                    :disabled="busy"
-                    @click="validateDraft"
-                  >
-                    Validate
-                  </UButton>
-                  <UButton
-                    v-if="deferApply"
-                    size="xs"
-                    color="primary"
-                    :loading="busy"
-                    :disabled="busy || backtestBusy || !hasTimeframes"
-                    @click="prepareDraft"
-                  >
-                    Save and go back
-                  </UButton>
-                  <UButton
-                    v-else
-                    size="xs"
-                    color="primary"
-                    :loading="busy"
-                    :disabled="busy || backtestBusy || !hasTimeframes"
-                    @click="applyDraft"
-                  >
-                    Apply and restart
-                  </UButton>
-                </div>
-              </div>
-              <div ref="editorHost" class="monaco-host" />
-              <div v-if="statusMessage || diagnostics.length" class="editor-status">
-                <UAlert
-                  v-if="statusMessage"
-                  :color="statusKind === 'error' ? 'error' : statusKind === 'success' ? 'success' : 'info'"
-                  variant="subtle"
-                  :title="statusMessage"
-                />
-                <ul v-if="diagnostics.length" class="diagnostics">
-                  <li v-for="(diagnostic, index) in diagnostics" :key="index">
-                    {{ diagnostic }}
-                  </li>
-                </ul>
-              </div>
+        <div class="editor-surface">
+          <div class="editor-tabbar">
+            <UTabs
+              v-model="activeTab"
+              :items="editorTabs"
+              :content="false"
+              color="neutral"
+              variant="link"
+              size="sm"
+              :ui="{
+                root: 'editor-tabs',
+                list: 'editor-tabs-list',
+                trigger: 'editor-tab-trigger',
+              }"
+              aria-label="Editor workspace tabs"
+            />
+            <div v-if="activeTab !== 'agent'" class="editor-actions">
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                :loading="busy"
+                :disabled="busy || !dirty"
+                @click="saveDraft"
+              >
+                Save
+              </UButton>
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                :loading="busy"
+                :disabled="busy"
+                @click="validateDraft"
+              >
+                Validate
+              </UButton>
+              <UButton
+                v-if="deferApply"
+                size="xs"
+                color="primary"
+                :loading="busy"
+                :disabled="busy || backtestBusy || !hasTimeframes"
+                @click="prepareDraft"
+              >
+                Save and go back
+              </UButton>
+              <UButton
+                v-else
+                size="xs"
+                color="primary"
+                :loading="busy"
+                :disabled="busy || backtestBusy || !hasTimeframes"
+                @click="applyDraft"
+              >
+                Apply and restart
+              </UButton>
             </div>
-          </template>
-
-          <template #explorer>
-            <aside class="explorer-pane" aria-label="Editable files">
-              <FileExplorer @select="selectFile" />
-            </aside>
-          </template>
-
-          <template #resize-handle>
-            <span class="splitter-grip" aria-hidden="true" />
-          </template>
-        </USplitter>
+          </div>
+          <div v-show="activeTab === 'agent'" class="agent-pane" />
+          <div v-show="activeTab !== 'agent'" class="code-pane">
+            <div ref="editorHost" class="monaco-host" />
+            <div v-if="statusMessage || diagnostics.length" class="editor-status">
+              <UAlert
+                v-if="statusMessage"
+                :color="statusKind === 'error' ? 'error' : statusKind === 'success' ? 'success' : 'info'"
+                variant="subtle"
+                :title="statusMessage"
+              />
+              <ul v-if="diagnostics.length" class="diagnostics">
+                <li v-for="(diagnostic, index) in diagnostics" :key="index">
+                  {{ diagnostic }}
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
 
         <div
           class="resize-edge"
@@ -588,7 +571,7 @@ onUnmounted(() => {
   min-width: 0;
   min-height: 0;
   overflow: visible;
-  background: var(--color-background);
+  background: transparent;
 }
 
 .editor-close-ear {
@@ -624,15 +607,75 @@ onUnmounted(() => {
   background: currentColor;
 }
 
-.editor-splitter {
+.editor-surface {
+  display: flex;
   width: 100%;
   height: 100%;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.editor-tabbar {
+  display: flex;
+  min-height: 44px;
+  min-width: 0;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+}
+
+.editor-tabs {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.editor-tabs :deep([data-slot="list"]) {
+  width: 100%;
+  height: 100%;
+  align-items: stretch;
+  justify-content: flex-start;
+  border-bottom: 0;
+}
+
+.editor-tabs :deep([data-slot="trigger"]) {
+  min-height: 44px;
+  border-radius: 0;
+}
+
+.agent-pane {
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+}
+
+.editor-surface .code-pane {
+  min-height: 0;
+  flex: 1;
+}
+
+.editor-tabs-list {
+  min-width: 0;
+}
+
+.editor-tab-trigger {
+  min-width: 0;
 }
 
 :global(.editor-overlay-panel) {
   width: var(--editor-panel-width) !important;
   max-width: none !important;
   height: 100dvh;
+  background-color: color-mix(
+    in srgb,
+    var(--color-background) 97%,
+    transparent
+  ) !important;
 }
 
 .code-pane {
@@ -644,33 +687,9 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
-.code-tab {
-  display: flex;
-  min-height: 42px;
-  align-items: center;
-  gap: 8px;
-  padding: 4px 10px 4px 14px;
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
-  color: var(--color-text);
-  font-size: var(--text-small);
-}
-
-.code-tab :deep(svg) {
-  width: 14px;
-  height: 14px;
-  flex: 0 0 auto;
-  color: var(--color-fast);
-}
-
-.code-tab > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .editor-actions {
   display: flex;
+  align-items: center;
   flex: 0 0 auto;
   gap: 6px;
   margin-left: auto;
@@ -697,28 +716,6 @@ onUnmounted(() => {
   font-family: "JetBrains Mono", Consolas, monospace;
   font-size: var(--text-small);
   line-height: var(--text-small--line-height);
-}
-
-.explorer-pane {
-  box-sizing: border-box;
-  display: grid;
-  grid-template-rows: minmax(0, 1fr);
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-  padding: 9px 10px;
-  border-left: 1px solid var(--color-border);
-  background: var(--color-background);
-}
-
-.splitter-grip {
-  width: 2px;
-  height: 100%;
-  margin: 0 auto;
-  background: currentColor;
-  opacity: 0.35;
 }
 
 .resize-edge {
