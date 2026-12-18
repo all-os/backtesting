@@ -40,4 +40,7 @@
 
   --text-small: 0.84rem;
   --text-small--line-height: 1.5;
+
+  --text-chart-legend: 0.72rem;
+  --text-chart-legend--line-height: 1.4;
 }
