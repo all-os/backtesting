@@ -4414,10 +4414,17 @@ mod tests {
     async fn process_pending(state: &AppState) -> (Uuid, i64, BacktestView) {
         let event = state.next_cursor_event().unwrap().unwrap();
         let parsed: CursorEvent = serde_json::from_slice(&event.payload).unwrap();
-        let mut engine_state = fake_engine_state(
-            parsed.state.backtest_id.map(|id| id.to_string()),
-            parsed.state.index,
-        );
+        let mut engine_state = if matches!(parsed.operation, CursorOperation::Restore) {
+            parsed
+                .base_engine_state
+                .clone()
+                .expect("restore event has a target snapshot")
+        } else {
+            fake_engine_state(
+                parsed.state.backtest_id.map(|id| id.to_string()),
+                parsed.state.index,
+            )
+        };
         engine_state["revision_id"] = serde_json::json!(parsed.state.revision_id);
         let indicator_values = if matches!(parsed.operation, CursorOperation::Advance) {
             parsed
@@ -5126,6 +5133,12 @@ mod tests {
                 .len(),
             1
         );
+        let target_snapshot = state
+            .store_lock()
+            .unwrap()
+            .engine_snapshot(backtest_id, 0)
+            .unwrap()
+            .unwrap();
         assert_eq!(
             state
                 .indicator_values_page(backtest_id, 0, 2)
@@ -5174,6 +5187,21 @@ mod tests {
         );
         process_pending(&state).await;
         assert_eq!(previous.await.unwrap().unwrap().index, Some(0));
+        {
+            let current = state.snapshot.lock().await;
+            assert_eq!(current.engine_state.as_ref(), Some(&target_snapshot));
+        }
+        let persisted_engine_state = state
+            .store_lock()
+            .unwrap()
+            .app_state()
+            .unwrap()
+            .engine_state
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&persisted_engine_state).unwrap(),
+            target_snapshot
+        );
 
         assert_eq!(
             state
@@ -5226,6 +5254,10 @@ mod tests {
         tokio::task::yield_now().await;
         process_pending(&state).await;
         assert_eq!(next.await.unwrap().unwrap().index, Some(1));
+        {
+            let current = state.snapshot.lock().await;
+            assert_eq!(current.engine_state.as_ref(), Some(&old_snapshot));
+        }
 
         let replayed_fills = state
             .execution_intents_page(backtest_id, 0, 2)

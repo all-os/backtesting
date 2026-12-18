@@ -924,6 +924,129 @@ test("one strategy consumes indicator updates from multiple timeframes", async (
   ]);
 });
 
+test("restoring a cursor snapshot makes the next advance deterministic", async () => {
+  const revisionId = "6".repeat(64);
+  const makeHandler = () => {
+    let strategyUpdates = 0;
+    return createOnEventHandler({
+      revisionId,
+      indicators: [
+        {
+          name: "restore-close",
+          timeframe: "1m",
+          update: (bar) => ({ value: bar.close, state: null }),
+        },
+      ],
+      indicatorVisuals: [],
+      strategy: {
+        update(values) {
+          strategyUpdates++;
+          const index = values.find(
+            ({ name }) => name === "restore-close",
+          )?.completedAtIndex;
+          if (index !== 0) return [];
+          return [
+            {
+              kind: "order",
+              id: "restored-pending-entry",
+              strategy: "restore-test",
+              side: "buy",
+              effect: "open",
+              type: "limit",
+              timeframe: "1m",
+              completedAtIndex: index,
+              price: 99,
+            },
+          ];
+        },
+        applyOldState(state) {
+          strategyUpdates =
+            typeof state === "object" &&
+            state !== null &&
+            "updates" in state &&
+            Number.isSafeInteger((state as { updates: unknown }).updates)
+              ? ((state as { updates: number }).updates ?? 0)
+              : 0;
+        },
+        getOldState: () => ({ updates: strategyUpdates }),
+      },
+    });
+  };
+  const candles = [
+    {
+      timestamp: 0,
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100,
+      volume: 1,
+    },
+    {
+      timestamp: 60_000,
+      open: 100,
+      high: 101,
+      low: 98,
+      close: 100,
+      volume: 1,
+    },
+  ] as const;
+  const eventFor = (
+    state: EngineState,
+    index: number,
+    eventId: string,
+    opSeq: number,
+    operation: CursorEvent["operation"] = "advance",
+  ): CursorEvent => {
+    const candle = candles[index]!;
+    const event = nextEvent(state);
+    event.event_id = eventId;
+    event.op_seq = opSeq;
+    event.operation = operation;
+    event.base_engine_state = state;
+    event.candles = operation === "advance" ? [{ index, candle }] : [];
+    event.state = {
+      ...event.state,
+      revision_id: revisionId,
+      index,
+      size: candles.length,
+      candle,
+      can_prev: index > 0,
+      can_next: index < candles.length - 1,
+    };
+    return event;
+  };
+
+  const handler = makeHandler();
+  const first = await handler(
+    eventFor(initialState(revisionId), 0, "advance-0", 1),
+  );
+  assert.equal(first.engine_state.executor.pendingOrders.length, 1);
+
+  const original = await handler(
+    eventFor(first.engine_state, 1, "advance-1-original", 2),
+  );
+  assert.equal(original.executionIntents.length, 1);
+
+  const restored = await handler(
+    eventFor(first.engine_state, 0, "restore-0", 3, "restore"),
+  );
+  assert.deepEqual(restored.engine_state, first.engine_state);
+  assert.deepEqual(restored.executionIntents, []);
+
+  const replayed = await handler(
+    eventFor(restored.engine_state, 1, "advance-1-replayed", 4),
+  );
+  assert.deepEqual(replayed.engine_state, original.engine_state);
+  assert.deepEqual(replayed.completedBars, original.completedBars);
+  assert.deepEqual(replayed.indicatorValues, original.indicatorValues);
+  assert.deepEqual(replayed.indicatorMarkers, original.indicatorMarkers);
+  assert.deepEqual(replayed.strategySignals, original.strategySignals);
+  assert.deepEqual(
+    replayed.executionIntents.map(({ payload }) => payload),
+    original.executionIntents.map(({ payload }) => payload),
+  );
+});
+
 test("restores component state through applyOldState", () => {
   const old = initialState();
   const aggregator = new Aggregator();
