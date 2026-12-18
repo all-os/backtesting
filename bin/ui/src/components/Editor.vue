@@ -801,15 +801,15 @@ onUnmounted(() => {
                     v-model="agentInput"
                     class="agent-prompt"
                     :status="agentStatus"
+                    variant="subtle"
                     :autofocus="false"
+                    :maxrows="6"
                     placeholder="Pregunta sobre tu estrategia o indicadores…"
                     @submit="sendAgentMessage"
                   >
                     <template #footer>
-                      <span class="agent-prompt-hint">
-                        Modo local · Enter para enviar
-                      </span>
                       <UChatPromptSubmit
+                        class="ms-auto"
                         size="sm"
                         :status="agentStatus"
                         @stop="stopAgentReply"
@@ -1119,6 +1119,8 @@ onUnmounted(() => {
   width: var(--editor-panel-width) !important;
   max-width: none !important;
   height: 100dvh;
+  border-top-left-radius: 12px;
+  border-bottom-left-radius: 12px;
   background-color: color-mix(
     in srgb,
     var(--color-background) 97%,
