@@ -158,7 +158,7 @@ interface IndexedCandle {
 }
 
 export const CANDLE_PAGE_SIZE = 5_000;
-const EXECUTION_PAGE_SIZE = 5_000;
+export const EXECUTION_PAGE_SIZE = 5_000;
 export const MIN_ADVANCE_BATCH_SIZE = 1;
 export const MAX_ADVANCE_BATCH_SIZE = 1_000;
 export const MAX_FINISH_BATCH_SIZE = MAX_ADVANCE_BATCH_SIZE * 100;
@@ -735,19 +735,25 @@ export async function loadStrategySignals(
       onProgress?.(batchFrom + pageIndex + 1, pageStarts.length);
     }
   }
-  return signals;
+  return signals.sort(
+    (left, right) =>
+      left.completedAtIndex - right.completedAtIndex ||
+      left.id.localeCompare(right.id),
+  );
 }
 
 export async function loadExecutionIntents(
   backtestId: string,
   from: number,
   count: number,
+  onProgress?: (completedPages: number, totalPages: number) => void,
 ): Promise<ExecutionIntent[]> {
   if (
     !Number.isSafeInteger(from) ||
     from < 0 ||
     !Number.isSafeInteger(count) ||
-    count < 0
+    count < 0 ||
+    !Number.isSafeInteger(from + count)
   ) {
     throw new RangeError("Invalid executions range");
   }
@@ -755,11 +761,15 @@ export async function loadExecutionIntents(
 
   const intents: ExecutionIntent[] = [];
   const end = from + count;
+  const pageStarts: number[] = [];
   for (
     let pageFrom = from;
     pageFrom < end;
     pageFrom += EXECUTION_PAGE_SIZE
   ) {
+    pageStarts.push(pageFrom);
+  }
+  for (const [pageIndex, pageFrom] of pageStarts.entries()) {
     const limit = Math.min(EXECUTION_PAGE_SIZE, end - pageFrom);
     const query = new URLSearchParams({
       backtest_id: backtestId,
@@ -773,8 +783,13 @@ export async function loadExecutionIntents(
       throw new Error("Invalid executions page");
     }
     intents.push(...page.map(parseExecutionIntent));
+    onProgress?.(pageIndex + 1, pageStarts.length);
   }
-  return intents;
+  return intents.sort(
+    (left, right) =>
+      left.payload.index - right.payload.index ||
+      left.eventId.localeCompare(right.eventId),
+  );
 }
 
 async function requestJson(

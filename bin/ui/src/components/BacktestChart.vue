@@ -14,6 +14,7 @@ import {
   type AnyChartSeries,
   type AnySeriesDefinition,
   type ChartEngine,
+  type ChartMarker,
   type MainPane,
   type PriceTag,
   type SeriesDefinition,
@@ -24,7 +25,11 @@ import {
 } from "@backtest-chart";
 import type { IndicatorVisual } from "@open-charts/visual";
 import type { AggregatedOhlcvBar } from "@/services/aggregateOhlcv";
-import type { IndicatorValuePoint } from "@/services/master";
+import type {
+  ExecutionIntent,
+  IndicatorValuePoint,
+  StrategySignal,
+} from "@/services/master";
 import { useBacktestStore } from "@/stores/backtest";
 import {
   COLOR_THEME,
@@ -122,6 +127,122 @@ let indexedIndicatorPointCount = 0;
 let chartUpdateFrame: number | null = null;
 let synchronizingCharts = false;
 const chartTitle = computed(() => props.timeframe.toLowerCase());
+const chartMarkers = computed<ChartMarker[]>(() => {
+  const source = store.chartBars[props.timeframe] ?? [];
+  const visibleSourceCount = upperBoundCompletedAtIndex(source, store.cursor);
+  const firstVisibleSourceIndex = Math.max(
+    0,
+    visibleSourceCount - MAX_RETAINED_CHART_BARS,
+  );
+  const firstRelevantEventIndex =
+    firstVisibleSourceIndex === 0
+      ? 0
+      : source[firstVisibleSourceIndex - 1]!.completedAtIndex + 1;
+  const markers: ChartMarker[] = [];
+
+  for (
+    let index = lowerBoundSignalIndex(
+      store.strategySignals,
+      firstRelevantEventIndex,
+    );
+    index < store.strategySignals.length;
+    index++
+  ) {
+    const signal = store.strategySignals[index]!;
+    if (signal.completedAtIndex > store.cursor) break;
+    const bar = chartBarForEventIndex(
+      source,
+      visibleSourceCount,
+      signal.completedAtIndex,
+    );
+    if (!bar) continue;
+    const isBuy = signal.action === "buy";
+    markers.push({
+      id: `signal:${signal.id}`,
+      time: bar.time,
+      position: isBuy ? "belowBar" : "aboveBar",
+      shape: "circle",
+      variant: "outline",
+      color: isBuy ? COLOR_THEME.ui.up : COLOR_THEME.ui.down,
+      group: "signal",
+    });
+  }
+
+  for (
+    let index = lowerBoundExecutionIndex(
+      store.executionIntents,
+      firstRelevantEventIndex,
+    );
+    index < store.executionIntents.length;
+    index++
+  ) {
+    const intent = store.executionIntents[index]!;
+    const fill = intent.payload;
+    if (fill.index > store.cursor) break;
+    const bar = chartBarForEventIndex(source, visibleSourceCount, fill.index);
+    if (!bar) continue;
+    const isBuy = fill.action === "buy";
+    markers.push({
+      id: `fill:${intent.eventId}`,
+      time: bar.time,
+      position: "atPrice",
+      price: fill.price,
+      shape: isBuy ? "arrowUp" : "arrowDown",
+      color: fill.signalId.startsWith("stop-loss:")
+        ? COLOR_THEME.ui.slow
+        : isBuy
+          ? COLOR_THEME.ui.up
+          : COLOR_THEME.ui.down,
+      label: fill.signalId.startsWith("stop-loss:") ? "SL" : isBuy ? "B" : "S",
+      group: "fill",
+    });
+  }
+
+  return markers;
+});
+
+function lowerBoundSignalIndex(
+  signals: readonly StrategySignal[],
+  eventIndex: number,
+): number {
+  let low = 0;
+  let high = signals.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (signals[middle]!.completedAtIndex < eventIndex) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function lowerBoundExecutionIndex(
+  intents: readonly ExecutionIntent[],
+  eventIndex: number,
+): number {
+  let low = 0;
+  let high = intents.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (intents[middle]!.payload.index < eventIndex) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function chartBarForEventIndex(
+  bars: readonly AggregatedOhlcvBar[],
+  visibleCount: number,
+  eventIndex: number,
+): AggregatedOhlcvBar["bar"] | null {
+  let low = 0;
+  let high = visibleCount;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (bars[middle]!.completedAtIndex < eventIndex) low = middle + 1;
+    else high = middle;
+  }
+  return low < visibleCount ? bars[low]!.bar : null;
+}
 
 function chartsInGroup(): ChartEngine[] {
   const instances: ChartEngine[] = [];
@@ -813,6 +934,7 @@ onMounted(() => {
   }
   chart.value = instance;
   connectChart(instance);
+  instance.api.setMarkers(chartMarkers.value);
   syncIndicatorPaneCharts();
   refreshIndicatorValues();
   scheduleChartDataUpdate();
@@ -895,6 +1017,14 @@ watch(
       legend: chartTitle.value,
     });
   },
+);
+
+watch(
+  chartMarkers,
+  (markers) => {
+    chart.value?.api.setMarkers(markers);
+  },
+  { flush: "post" },
 );
 
 onBeforeUnmount(() => {

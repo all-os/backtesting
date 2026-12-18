@@ -6,6 +6,7 @@ import { loadIndicatorVisuals } from "@/services/workspace";
 import {
   createBacktest,
   CANDLE_PAGE_SIZE,
+  EXECUTION_PAGE_SIZE,
   getEngineSnapshot,
   getStatus,
   loadCandles,
@@ -16,6 +17,7 @@ import {
   navigate as navigateMaster,
   type EngineSnapshotResponse,
   type EngineState,
+  type ExecutionIntent,
   type IndicatorValue,
   type IndicatorValuePoint,
   type MasterUpdate,
@@ -81,6 +83,7 @@ interface BacktestState {
   indicatorPointKeys: string[];
   indicatorVisuals: IndicatorVisualEntry[];
   strategySignals: StrategySignal[];
+  executionIntents: ExecutionIntent[];
   view: MasterView | null;
   /** Display cursor; completed Finish results can be browsed without moving Master. */
   displayIndex: number;
@@ -109,6 +112,7 @@ export const useBacktestStore = defineStore("backtest", {
     indicatorPointKeys: markRaw([]),
     indicatorVisuals: [],
     strategySignals: markRaw([]),
+    executionIntents: markRaw([]),
     view: null,
     displayIndex: -1,
     animationTargetIndex: null,
@@ -330,6 +334,7 @@ export const useBacktestStore = defineStore("backtest", {
           this.indicatorPointKeys = markRaw([]);
           this.indicatorVisuals = [];
           this.strategySignals = markRaw([]);
+          this.executionIntents = markRaw([]);
           this.view = view;
           this.animationEpoch += 1;
           this.displayIndex = -1;
@@ -469,17 +474,25 @@ export const useBacktestStore = defineStore("backtest", {
         }
         let nextIndicatorPoints: IndicatorValuePoint[] = [];
         let nextSignals: StrategySignal[] = [];
+        let nextExecutionIntents: ExecutionIntent[] = [];
         const targetIndex = snapshot.status.index;
         if (direction === "next" && targetIndex !== null) {
           const from = previousIndex === null ? 0 : previousIndex + 1;
           const count = targetIndex - from + 1;
-          [nextIndicatorPoints, nextSignals] = await Promise.all([
+          [
+            nextIndicatorPoints,
+            nextSignals,
+            nextExecutionIntents,
+          ] = await Promise.all([
             count > 0
               ? loadIndicatorValues(backtestId, from, count)
               : Promise.resolve([] as IndicatorValuePoint[]),
             count > 0
               ? loadStrategySignals(backtestId, from, count)
               : Promise.resolve([] as StrategySignal[]),
+            count > 0
+              ? loadExecutionIntents(backtestId, from, count)
+              : Promise.resolve([] as ExecutionIntent[]),
           ]);
         }
         if (
@@ -492,6 +505,7 @@ export const useBacktestStore = defineStore("backtest", {
         let indicatorPointsChanged = false;
         let indicatorPointKeys = this.indicatorPointKeys;
         let strategySignals = this.strategySignals;
+        let executionIntents = this.executionIntents;
         if (nextIndicatorPoints.length > 0) {
           const mergedPoints = mergeIndicatorPoints(
             indicatorPoints,
@@ -507,6 +521,12 @@ export const useBacktestStore = defineStore("backtest", {
         if (nextSignals.length > 0) {
           strategySignals = mergeStrategySignals(strategySignals, nextSignals);
         }
+        if (nextExecutionIntents.length > 0) {
+          executionIntents = mergeExecutionIntents(
+            executionIntents,
+            nextExecutionIntents,
+          );
+        }
         this.ohlcv = markRaw(candles);
         this.chartBars = markRaw(chartBars);
         this.indicatorPoints = markRaw(indicatorPoints);
@@ -516,6 +536,9 @@ export const useBacktestStore = defineStore("backtest", {
         }
         if (strategySignals !== this.strategySignals) {
           this.strategySignals = markRaw(strategySignals);
+        }
+        if (executionIntents !== this.executionIntents) {
+          this.executionIntents = markRaw(executionIntents);
         }
         this.view = snapshot.status;
         this.engineState = snapshot.engine_state;
@@ -551,6 +574,7 @@ export const useBacktestStore = defineStore("backtest", {
         this.indicatorPointKeys = markRaw([]);
         this.indicatorVisuals = [];
         this.strategySignals = markRaw([]);
+        this.executionIntents = markRaw([]);
         this.view = update.status;
         this.engineState = null;
         this.finishCompleted = false;
@@ -626,13 +650,19 @@ export const useBacktestStore = defineStore("backtest", {
 
         let indicatorValues = update.indicator_values;
         let strategySignals = update.strategy_signals;
+        let executionIntents: ExecutionIntent[] = [];
         if (update.status.index !== null) {
           const from = previousIndex === null ? 0 : previousIndex + 1;
           const count = update.status.index - from + 1;
           if (count > 0) {
-            [indicatorValues, strategySignals] = await Promise.all([
+            [
+              indicatorValues,
+              strategySignals,
+              executionIntents,
+            ] = await Promise.all([
               loadIndicatorValues(backtestId, from, count),
               loadStrategySignals(backtestId, from, count),
+              loadExecutionIntents(backtestId, from, count),
             ]);
           }
         }
@@ -666,6 +696,15 @@ export const useBacktestStore = defineStore("backtest", {
         );
         if (nextStrategySignals !== this.strategySignals) {
           this.strategySignals = markRaw(nextStrategySignals);
+        }
+        if (executionIntents.length > 0) {
+          const nextExecutionIntents = mergeExecutionIntents(
+            this.executionIntents,
+            executionIntents,
+          );
+          if (nextExecutionIntents !== this.executionIntents) {
+            this.executionIntents = markRaw(nextExecutionIntents);
+          }
         }
         const animationAlreadyTargetsThisCursor =
           this.isAnimating && this.view?.index === update.status.index;
@@ -732,6 +771,7 @@ export const useBacktestStore = defineStore("backtest", {
       );
       this.indicatorVisuals = data.indicatorVisuals;
       this.strategySignals = markRaw(data.strategySignals);
+      this.executionIntents = markRaw(data.executionIntents);
       this.view = view;
       this.animationEpoch += 1;
       this.displayIndex = view.index ?? -1;
@@ -766,6 +806,7 @@ interface BacktestData {
   indicatorPoints: IndicatorValuePoint[];
   indicatorVisuals: IndicatorVisualEntry[];
   strategySignals: StrategySignal[];
+  executionIntents: ExecutionIntent[];
 }
 
 async function loadBacktestData(
@@ -782,6 +823,7 @@ async function loadBacktestData(
     candles: pageCount(barsToLoad),
     indicatorPoints: pageCount(resultCount),
     strategySignals: pageCount(resultCount),
+    executionIntents: Math.ceil(resultCount / EXECUTION_PAGE_SIZE),
     chartBars: pageCount(barsToLoad),
     indicatorVisuals: 1,
   };
@@ -802,6 +844,7 @@ async function loadBacktestData(
     ohlcv,
     indicatorPoints,
     strategySignals,
+    executionIntents,
     indicatorVisuals,
     timeframeBars,
   ] = await Promise.all([
@@ -820,6 +863,15 @@ async function loadBacktestData(
         : loadStrategySignals(backtestId, 0, resultCount, (completed) =>
             reportTaskProgress("strategySignals", completed),
           ),
+      resultCount === 0
+        ? Promise.resolve([] as ExecutionIntent[])
+        : loadExecutionIntents(
+            backtestId,
+            0,
+            resultCount,
+            (completed) =>
+              reportTaskProgress("executionIntents", completed),
+          ),
       loadIndicatorVisuals(view.revision_id).then((visuals) => {
         reportTaskProgress("indicatorVisuals", 1);
         return visuals;
@@ -837,6 +889,7 @@ async function loadBacktestData(
     indicatorPoints,
     indicatorVisuals,
     strategySignals,
+    executionIntents,
   };
 }
 
@@ -1081,6 +1134,28 @@ function mergeStrategySignals(
   const merged = new Map(existing.map((signal) => [signal.id, signal]));
   for (const signal of additions) merged.set(signal.id, signal);
   return [...merged.values()].sort(compareStrategySignals);
+}
+
+function mergeExecutionIntents(
+  existing: ExecutionIntent[],
+  additions: ExecutionIntent[],
+): ExecutionIntent[] {
+  if (additions.length === 0) return existing;
+  const merged = new Map(
+    existing.map((intent) => [intent.eventId, intent]),
+  );
+  let changed = false;
+  for (const intent of additions) {
+    if (merged.has(intent.eventId)) continue;
+    merged.set(intent.eventId, intent);
+    changed = true;
+  }
+  if (!changed) return existing;
+  return [...merged.values()].sort(
+    (left, right) =>
+      left.payload.index - right.payload.index ||
+      left.eventId.localeCompare(right.eventId),
+  );
 }
 
 function compareStrategySignals(
