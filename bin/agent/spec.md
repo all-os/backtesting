@@ -13,10 +13,9 @@
 
 Agente local para ayudar al usuario a crear y validar componentes TypeScript del
 backtester mediante instrucciones en lenguaje natural. El razonamiento y la
-generación de código usan el modelo que el usuario haya habilitado en la API de
-una instancia local de OpenCode; puede ser gratuito o tener disponibilidad
-limitada y la inferencia puede ejecutarse en la nube. El agente y su memoria
-técnica se ejecutan en el VPS o PC del usuario.
+generación de código usan DeepSeek a través de OpenRouter. La inferencia se
+ejecuta en la nube; el agente y su memoria técnica se ejecutan en el VPS o PC del
+usuario.
 
 El agente es una herramienta de asistencia para backtesting. La validación
 técnica de un componente no garantiza su rentabilidad ni constituye
@@ -38,7 +37,7 @@ asesoramiento financiero.
 - Las acciones del backtest deben convertirse a operaciones internas
   independientes del idioma; por ejemplo, las expresiones equivalentes a
   «siguiente» deben activar `next` en cualquier idioma.
-- El modelo configurado a través de OpenCode debe evaluarse con solicitudes
+- El modelo DeepSeek configurado en OpenRouter debe evaluarse con solicitudes
   multilingües. Si una petición no se entiende, el agente debe reconocerlo y
   pedir que se reformule, en vez de adivinar una acción.
 
@@ -80,13 +79,11 @@ asesoramiento financiero.
   concurrentes.
 - **Orquestación:** motor ligero propio en Rust, responsable del flujo, permisos,
   límites, cancelación y registro de resultados.
-- **LLM:** el agente consume la API local que suministra/expone OpenCode. OpenCode
-  enruta las solicitudes al modelo habilitado y seleccionado por el usuario;
-  puede ser gratuito o tener disponibilidad limitada. «Local» describe la API de
-  OpenCode disponible en la máquina; no significa que el modelo de inferencia se
-  ejecute localmente. Mantener esta integración desacoplada para permitir
-  alternativas futuras. No conectar el agente directamente con el proveedor del
-  modelo ni asumir una clave compartida de la aplicación.
+- **LLM:** el agente llama directamente a la API de OpenRouter por HTTPS y usa
+  DeepSeek como modelo. El endpoint, el identificador de modelo y la clave deben
+  configurarse según `bin/agent/test.py`; la clave se lee desde
+  `OPENROUTER_API_KEY`. La inferencia es remota y el agente no cambia
+  silenciosamente a otro proveedor o modelo.
 - **Memoria técnica:** SQLite con FTS5 para recuperar código, plantillas,
   especificaciones y documentación.
 - **Análisis de TypeScript:** Tree-sitter para extraer estructuras y símbolos.
@@ -103,46 +100,37 @@ El agente debe tratar la API del engine como contrato. No debe duplicar en Rust
 la validación ni asumir que el validador del engine puede enlazarse como una
 librería Rust.
 
-Los contratos de OpenCode y del engine deben tener una versión identificable.
-Cada operación debe registrar las versiones compatibles usadas. Si una versión
-no es compatible o no se puede determinar, el agente debe detener la operación
-con efectos externos y explicar el motivo.
+El contrato de OpenRouter y el del engine deben tener versiones identificables.
+Cada operación debe registrar el identificador de modelo y las versiones
+compatibles usadas. Si no se puede confirmar la configuración requerida, el
+agente debe detener la generación o cualquier operación con efectos externos y
+explicar el motivo.
 
-La autenticación y gestión de credenciales para proveedores de IA quedan fuera
-de esta fase. El agente debe llamar a la API local suministrada por OpenCode, que
-gestiona el acceso al modelo habilitado por el usuario. No implementar
-login, captura o almacenamiento de credenciales, OAuth, gestión de claves ni
-renovación de tokens; tampoco conectarse directamente a proveedores externos ni
-copiar sus credenciales. Mantener una interfaz desacoplada para el cliente de la
-API local de OpenCode y usar un proveedor simulado en pruebas.
+La clave de OpenRouter la proporciona el usuario mediante la variable de entorno
+`OPENROUTER_API_KEY`. No solicitarla en el chat, incluirla en prompts, escribirla
+en archivos, indexarla ni registrarla en logs. El agente no implementa login,
+OAuth ni almacenamiento o renovación de credenciales. Mantener el cliente HTTP
+desacoplado y usar un proveedor simulado en pruebas.
 
-### Descubrimiento y configuración de OpenCode
+### Configuración de OpenRouter
 
-- La URL base de OpenCode debe ser configurable. Como valores orientativos, el
-  servicio suele usar `http://127.0.0.1:49374` en Linux, macOS y WSL, y
-  `http://127.0.0.1:28894` en Windows. No asumir que esos puertos son universales:
-  la dirección efectiva se obtiene con `opencode service status` y debe poder
-  configurarse explícitamente.
-- Antes de generar, comprobar disponibilidad con `GET /api/info` y obtener el
-  contrato HTTP de la instancia desde `/openapi.json`. Usar únicamente rutas y
-  formatos compatibles con ese contrato; no depender de endpoints experimentales
-  sin una decisión explícita de adoptarlos.
-- Antes de implementar, fijar la operación exacta de generación que usará el
-  agente, su esquema de petición/respuesta, cómo selecciona el modelo y cómo
-  gestiona streaming, cancelación y errores. Las rutas de sesión y generación
-  pueden ser experimentales en OpenCode; comprobarlo en el OpenAPI de la versión
-  objetivo y no asumir compatibilidad entre versiones.
-- El usuario conecta su cuenta/proveedor en OpenCode con `/connect` y elige el
-  modelo con `/models`. El agente debe usar el modelo configurado allí, no
-  iniciar flujos de autenticación ni cambiar de modelo o proveedor por su cuenta.
-- **Big Pickle** puede documentarse como ejemplo opcional si aparece en
-  `/models`; su disponibilidad gratuita y temporal puede cambiar. No es un
-  requisito del agente ni se debe asumir que seguirá disponible. La inferencia
-  puede ejecutarse en la nube y, por tanto, el contexto enviado sale de la
-  máquina según las condiciones del proveedor conectado.
-- Por defecto, aceptar solo una URL de loopback para el servicio. Una dirección
-  remota requiere configuración explícita y las protecciones de autenticación,
-  autorización y transporte seguro definidas en la sección de seguridad.
+- Endpoint: `https://openrouter.ai/api/v1/chat/completions`.
+- Modelo predeterminado: `deepseek/deepseek-v4.1-flash-1214`, como en
+  `bin/agent/test.py`. Permitir sustituirlo mediante `OPENROUTER_MODEL`, sin
+  cambiar de modelo o proveedor automáticamente.
+- Timeout predeterminado: 120 segundos, configurable mediante
+  `OPENROUTER_TIMEOUT`.
+- Enviar la clave como `Authorization: Bearer ...` y usar los encabezados
+  `HTTP-Referer` y `X-Title` definidos por el cliente de referencia.
+- `bin/agent/test.py` sirve como prueba manual de conectividad y referencia de
+  petición/respuesta; el agente Rust debe realizar las llamadas HTTP directamente
+  con Tokio, no lanzar el script como subproceso por cada solicitud.
+- Validar la respuesta JSON y el contenido del mensaje antes de usarlo. El modelo
+  no puede invocar herramientas ni endpoints; el orquestador valida propuestas
+  estructuradas y ejecuta únicamente operaciones permitidas.
+- No llamar al proveedor si falta la clave, vence el timeout o el servicio falla.
+  Informar el error y mantener disponibles las funciones locales; no usar otro
+  proveedor ni modelo como fallback.
 
 ### Orquestación de workflows
 
@@ -290,11 +278,10 @@ archivos fuente de la aplicación).
   mantenerse en un esquema versionado (OpenAPI o equivalente) junto al engine.
   Las pruebas del agente deben comprobar sus peticiones y respuestas contra ese
   contrato; evitar mantener una segunda definición divergente en Rust.
-- Documentar el origen y protocolo de la API local de OpenCode, las versiones
-  compatibles, los límites y los errores de transporte. Si OpenCode no ofrece
-  una respuesta estructurada compatible, el agente debe rechazarla para
-  operaciones con efectos y pedir una nueva generación; no inferir llamadas a
-  herramientas desde texto libre.
+- Documentar el contrato de la API de OpenRouter usada por el agente: endpoint,
+  modelo, petición y respuesta esperadas, límites y errores de transporte. El
+  agente debe rechazar respuestas malformadas o no compatibles; no inferir
+  llamadas a herramientas desde texto libre.
 - Informar por separado los resultados de validación estática, ejecución aislada
   y activación. `/workspace/validate` comprueba fuentes y tipos; no demuestra que
   el componente se ejecute correctamente. La ejecución aislada y
@@ -382,18 +369,22 @@ idempotentes.
   propuestas para `indicators.ts` y `strategy.ts`; no puede escribir otros
   archivos ni la configuración del agregador.
 - El código fuente, los datos de mercado y los resultados privados solo se
-  envían a través de la instancia local de OpenCode cuando el usuario haya
-  habilitado y configurado el uso del modelo. Enviar el contexto mínimo.
-- Las credenciales pertenecen al usuario y nunca se incluyen en prompts,
-  archivos indexados o logs. La autenticación y las credenciales de proveedores
-  se gestionan fuera del agente, en OpenCode; no introducir claves compartidas
-  ni persistir secretos en esta fase.
-- Si OpenCode no está disponible o el usuario no tiene un modelo habilitado, el
-  agente debe abstenerse de llamar a la IA y comunicar que la generación no está
-  disponible. No debe cambiar a otro proveedor ni habilitar el uso
-  implícitamente.
+  envían a OpenRouter cuando el usuario haya habilitado explícitamente la
+  generación remota y configurado su clave. Enviar el contexto mínimo e informar
+  que la inferencia es en la nube y puede estar sujeta a costes y condiciones del
+  proveedor.
+- La clave `OPENROUTER_API_KEY` pertenece al usuario y nunca se incluye en
+  prompts, archivos indexados, estado persistido o logs. No introducir claves
+  compartidas ni guardar secretos en esta fase.
+- Si OpenRouter no está disponible, falta la clave o el modelo configurado no se
+  puede usar, el agente debe abstenerse de llamar a la IA y comunicar que la
+  generación no está disponible. No debe cambiar a otro proveedor ni modelo, ni
+  habilitar el envío de datos implícitamente.
 - Tratar respuestas del LLM, archivos indexados y dependencias como entradas no
   confiables. No ejecutar comandos arbitrarios sugeridos por el modelo.
+- Permitir salida de red del agente únicamente al endpoint HTTPS de OpenRouter
+  configurado y a los servicios locales autorizados del engine. El código de
+  usuario ejecutado en el validador aislado no obtiene acceso de red.
 - En el MVP, extraer archivos comprimidos únicamente desde fuentes autorizadas,
   con límites de tamaño y cantidad de archivos; rechazar rutas de destino fuera
   del directorio de ingesta y no seguir enlaces simbólicos al indexar.
@@ -445,11 +436,10 @@ validación estática.
 - Aplicar el límite duro en el sistema operativo, preferentemente con cgroups
   v2/systemd en Linux (`memory.max`); usar un límite preventivo (`memory.high`)
   alrededor del 80 % para empezar a liberar recursos antes de llegar al máximo.
-- El servidor de OpenCode y el validador del engine son procesos/servicios
-  separados y no se contabilizan dentro de los 500 MB del agente. Deben tener
-  límites propios; además, medir su consumo y el total del host para no ocultar
-  presión de memoria en el VPS/PC. El agente no carga el modelo de IA en memoria:
-  solicita inferencia mediante la API de OpenCode.
+- La inferencia de OpenRouter es remota y no se contabiliza como memoria del
+  agente; sí cuentan sus buffers y conexiones HTTP locales. El validador del
+  engine es un proceso/servicio separado, con límites propios. Medir también el
+  consumo del validador y del host para no ocultar presión de memoria en el VPS/PC.
 - Acotar el consumo interno: SQLite con caché de páginas limitada (objetivo
   inicial: 16 MiB); indexar archivos incrementalmente; parsear un archivo por vez
   y liberar el AST al terminar; recuperar un número limitado de fragmentos RAG;
@@ -504,7 +494,7 @@ validación estática.
   último estado válido. Al reiniciar, identificar las operaciones que quedaron
   interrumpidas; no reanudar automáticamente acciones con efectos externos y
   permitir reconstruir los índices derivados.
-- Degradarse de forma controlada: si OpenCode no está disponible, mantener la
+- Degradarse de forma controlada: si OpenRouter no está disponible, mantener la
   consulta del conocimiento local y explicar que la generación no está
   disponible, sin cambiar de proveedor implícitamente.
 - Probar la estabilidad ante timeouts, cancelaciones, indisponibilidad de
@@ -530,8 +520,8 @@ validación estática.
    silencio.
 10. No ejecuta código generado fuera del sandbox ni envía secretos al proveedor.
 11. Pruebas de carga de generación, indexación y recuperación demuestran que el
-    grupo de recursos del agente no supera 500 MB; OpenCode y el validador se
-    miden y limitan por separado.
+     grupo de recursos del agente no supera 500 MB; el validador se mide y limita
+     por separado, y la inferencia remota no se contabiliza como memoria local.
 12. La documentación identifica qué validaciones son estáticas y cuáles se
     ejecutan en sandbox, sin presentarlas como garantía de rentabilidad.
 13. Comprende solicitudes y ejecuta intenciones equivalentes en distintos
@@ -542,7 +532,7 @@ validación estática.
     huérfanas ni active una revisión parcial.
 15. Pruebas de fallos y recuperación demuestran que el agente conserva el último
     estado válido, no corrompe el índice o los borradores y se degrada de forma
-    controlada cuando OpenCode o el engine no están disponibles.
+     controlada cuando OpenRouter o el engine no están disponibles.
 16. Las pruebas de reinicio demuestran que el agente identifica operaciones
     interrumpidas, recupera solo etapas seguras y no repite efectos externos ni
     activa una revisión automáticamente.
@@ -558,7 +548,7 @@ validación estática.
     `backtest.activate` queda ligada al hash y la revisión exactos, y se invalida
     tras cambios o reinicio.
 21. Las peticiones y respuestas del agente pasan pruebas de contrato contra el
-    esquema versionado de las APIs de OpenCode y del engine.
+    esquema versionado de la API de OpenRouter y del contrato del engine.
 22. Los resultados distinguen validación estática, ejecución aislada y
     activación; nunca presentan la validación estática como prueba de ejecución
     correcta.

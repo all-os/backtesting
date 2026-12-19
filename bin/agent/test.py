@@ -4,7 +4,7 @@ import urllib.error
 import urllib.request
 
 
-api_key = ""
+api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
 if not api_key:
     raise SystemExit("Define OPENROUTER_API_KEY en el entorno antes de ejecutar.")
 
