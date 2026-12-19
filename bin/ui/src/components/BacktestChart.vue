@@ -369,6 +369,9 @@ function applyChartOptions(instance: ChartEngine, title: string): void {
   instance.api.applyOptions({
     legend: title,
     showLegend: false,
+    watermark: title,
+    showWatermark: title.length > 0,
+    watermarkAlwaysVisible: false,
     barWidth: 8,
     colors: OPEN_CHARTS_COLORS,
     fontFamily,
@@ -1053,6 +1056,8 @@ watch(
   () => {
     chart.value?.api.applyOptions({
       legend: chartTitle.value,
+      watermark: chartTitle.value,
+      showWatermark: chartTitle.value.length > 0,
     });
   },
 );
