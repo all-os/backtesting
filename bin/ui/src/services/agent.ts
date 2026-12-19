@@ -185,18 +185,6 @@ export async function cancelAgentOperation(operationId: string): Promise<void> {
   });
 }
 
-export async function deleteLocalAgentData(): Promise<void> {
-  const sessionId = await ensureAgentSession();
-  await requestAgentJson("/agent/v1/data", {
-    method: "DELETE",
-    body: JSON.stringify({
-      protocol_version: "1",
-      session_id: sessionId,
-    }),
-  });
-  agentSessionId = null;
-}
-
 export async function submitAgentApproval(
   operationId: string,
   proposal: AgentProposal,
