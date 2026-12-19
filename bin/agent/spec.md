@@ -14,9 +14,10 @@
 Agente local para ayudar al usuario a crear y validar componentes TypeScript del
 backtester mediante instrucciones en lenguaje natural. El proveedor de inferencia
 depende del perfil de despliegue: OpenRouter con DeepSeek para desarrollo y
-pruebas de desarrollador; la API externa propia de la empresa para producción.
-La inferencia se ejecuta en la nube; el agente y su memoria técnica se ejecutan en
-el VPS o PC del usuario.
+pruebas manuales de desarrollador; un mock local de la futura API empresarial
+para pruebas de integración. La integración real de producción queda pendiente
+de recibir su contrato. Cuando se habilite, la inferencia será remota; el agente y
+su memoria técnica se ejecutan en el VPS o PC del usuario.
 
 El agente es una herramienta de asistencia para backtesting. La validación
 técnica de un componente no garantiza su rentabilidad ni constituye
@@ -85,10 +86,11 @@ asesoramiento financiero.
   límites, cancelación y registro de resultados.
 - **LLM:** cliente desacoplado del proveedor, con un perfil de proveedor fijado
   por la configuración confiable del despliegue. Desarrollo y pruebas de
-  desarrollador usan OpenRouter con DeepSeek; producción usa exclusivamente la
-  API externa propia de la empresa. El agente no cambia de perfil, proveedor ni
-  modelo automáticamente, ni permite que una solicitud del usuario o una
-  respuesta del LLM cambie el perfil.
+  desarrollador usan OpenRouter con DeepSeek; el perfil de producción usa
+  temporalmente un mock local del adaptador de la futura API empresarial, sin
+  llamadas de red. El mock es solo para pruebas y no se presenta como generación
+  real. El agente no cambia de perfil ni proveedor automáticamente, ni permite
+  que una solicitud del usuario o una respuesta del LLM cambie el perfil.
 - **Memoria técnica:** SQLite con FTS5 para recuperar código, plantillas,
   especificaciones y documentación.
 - **Análisis de TypeScript:** Tree-sitter para extraer estructuras y símbolos.
@@ -141,24 +143,24 @@ agente. Usar proveedores simulados en pruebas automatizadas.
   error y mantener disponibles las funciones locales; no usar otro proveedor ni
   modelo como fallback.
 
-### Perfil de producción con la API de la empresa
+### Perfil provisional de producción: mock de la API empresarial
 
-- En producción, usar exclusivamente la API externa propia de la empresa. No
-  usar OpenRouter como fallback, incluso ante fallos o indisponibilidad de la API
-  empresarial.
-- Antes del despliegue, la configuración versionada debe identificar el endpoint
-  HTTPS permitido, el modelo o despliegue, el método de autenticación y la fuente
-  segura de credenciales, los encabezados requeridos, el esquema de petición y
-  respuesta, los límites, los timeouts y los errores de transporte. Estos valores
-  pertenecen a la configuración de producción y no deben inventarse ni inferirse
-  desde OpenRouter.
-- Si falta cualquiera de esos datos, el agente debe fallar la comprobación de
-  configuración y deshabilitar la generación remota; no debe sustituirlos por
-  valores de OpenRouter.
-- Validar las respuestas contra el contrato versionado de la API empresarial.
-  El modelo o despliegue no puede invocar herramientas ni endpoints; el
-  orquestador valida propuestas estructuradas y ejecuta únicamente operaciones
-  permitidas.
+- Implementar `CompanyApiMock` detrás de la misma interfaz interna prevista para
+  el cliente empresarial. Debe ser local, determinista, no usar credenciales ni
+  realizar conexiones de red; sus respuestas de fixture deben identificarse
+  claramente como simuladas.
+- En el MVP, no afirmar que producción tiene generación IA real ni enviar código,
+  datos o resultados a un servicio externo desde este perfil. Si el mock no puede
+  satisfacer una operación, devolver “generación real no configurada” y no usar
+  OpenRouter como fallback.
+- La integración real queda bloqueada hasta recibir y versionar de la empresa el
+  endpoint HTTPS, modelo/despliegue, autenticación, fuente de credenciales,
+  encabezados, esquemas de petición/respuesta, límites, timeouts, errores y
+  condiciones de privacidad/retención. No inferir esos datos desde OpenRouter.
+- Al incorporar la integración real, debe reemplazar al mock solo en el perfil
+  de producción, validar sus respuestas contra el contrato empresarial y pasar
+  pruebas específicas. El modelo no puede invocar herramientas ni endpoints; el
+  orquestador ejecuta únicamente operaciones permitidas.
 
 ### Orquestación de workflows
 
@@ -252,6 +254,12 @@ usuario la solicita explícitamente y sobre una estrategia existente. No puede
 generar una estrategia completa, reemplazar la existente ni inferir o cambiar
 reglas de trading a partir de una solicitud de indicador.
 
+Para una edición solicitada de `strategy.ts`, la UI usa el mismo flujo de
+propuesta: resumen del efecto, vista previa, diff completo en **Code** y la
+pregunta «¿Quieres que lo aplique?» en el idioma detectado. Una respuesta
+afirmativa aplica solo el diff aprobado al modelo de Monaco; no guarda ni activa
+la estrategia. Una respuesta negativa o ambigua no modifica el editor.
+
 Para crear un indicador, el agente debe devolver una propuesta estructurada a la
 UI, no escribir directamente en el workspace. El chat muestra una vista previa
 truncada y una acción «Ver en Code»; esta abre `indicators.ts` en la pestaña
@@ -279,12 +287,42 @@ archivos fuente de la aplicación).
 
 ### Contrato entre el agente y la UI
 
-- La comunicación agente–UI debe usar un protocolo local autenticado y
-  versionado. Su esquema debe especificar identidad de sesión, autorización,
-  creación y consulta de operaciones, progreso, cancelación, plazos, errores y
-  resultados. La UI y el agente deben rechazar versiones incompatibles y
-  respuestas que no validen contra el esquema; no deben ejecutar contenido
-  recibido fuera de las operaciones permitidas.
+- La comunicación agente–UI usa HTTP JSON versión 1, mediante el proxy local de
+  la UI al agente. El agente escucha solo en `127.0.0.1`; el proxy permite
+  únicamente el origen UI configurado y usa un token aleatorio de sesión en
+  `Authorization: Bearer`. El token se entrega por el launcher local, vive solo
+  en memoria, no se registra ni persiste, y no se aceptan CORS comodín ni
+  conexiones remotas directas.
+- El `session_id` es un UUID creado por la UI y queda ligado al token de sesión.
+  Toda operación queda asociada a esa sesión; consultar, cancelar o aprobar una
+  operación de otra sesión devuelve `404` y no revela si existe.
+- Publicar y mantener los esquemas JSON versionados bajo
+  `bin/agent/contracts/ui/v1/`. Las rutas mínimas son:
+  - `POST /agent/v1/operations`: recibe `protocol_version`, `session_id`,
+    `request_id` (UUID idempotente), `locale`, `message` y, si aplica,
+    `editor_snapshot` con `workspace_revision` y archivos
+    `{path, content, sha256, monaco_version, dirty}`. Responde `202` con
+    `{protocol_version, operation_id, status: "queued"}`. Repetir un
+    `request_id` de la misma sesión devuelve la operación original.
+  - `GET /agent/v1/operations/{operation_id}`: devuelve estado (`queued`,
+    `running`, `awaiting_user`, `completed`, `failed`, `cancelled` o `expired`),
+    `stage`, `progress`, `deadline`, y exactamente uno de `result` o `error`
+    cuando la operación termina. `error` contiene `code`, `message` localizado
+    y `retryable`; `result` contiene la propuesta versionada o el resultado
+    estructurado.
+  - `POST /agent/v1/operations/{operation_id}/cancel`: cancela la operación
+    autenticada; devuelve el estado final o `409` si ya terminó.
+  - `POST /agent/v1/operations/{operation_id}/approval`: recibe decisión
+    explícita (`approve` o `reject`), `action`, `proposal_id`,
+    `proposal_sha256` y `base_revision`. Rechaza aprobaciones vencidas, ya usadas,
+    obsoletas o no asociadas a esa operación.
+- Todas las peticiones y respuestas incluyen `protocol_version`; una versión
+  incompatible, campo desconocido que altere permisos o cuerpo inválido se
+  rechaza sin efectos. El contrato define límites de cuerpo, códigos HTTP (400
+  inválida, 401 sin token, 404 recurso no visible para la sesión, 409 conflicto,
+  413 cuerpo excesivo y 429 capacidad excedida), errores, idempotencia de
+  `request_id` y plazos. El token identifica la sesión, pero no sustituye la
+  confirmación explícita de cada acción protegida.
 - La UI debe enviar al agente una instantánea del contenido relevante del editor,
   no solo el borrador guardado en el engine. Para cada archivo incluir: ruta
   permitida, contenido, hash SHA-256 del contenido UTF-8 exacto y versión del
@@ -327,16 +365,26 @@ archivos fuente de la aplicación).
   mantenerse en un esquema versionado (OpenAPI o equivalente) junto al engine.
   Las pruebas del agente deben comprobar sus peticiones y respuestas contra ese
   contrato; evitar mantener una segunda definición divergente en Rust.
-- Los `PUT` de borrador deben incluir control de revisión (por ejemplo, ETag y
-  `If-Match`, o un mecanismo equivalente) y rechazar escrituras basadas en una
-  revisión obsoleta. La respuesta debe identificar la revisión resultante y
-  `/workspace/validate` debe validar una revisión identificable. La UI no debe
-  sobrescribir cambios concurrentes silenciosamente.
-- Documentar y versionar por separado los contratos de OpenRouter (solo
-  desarrollo/pruebas) y de la API empresarial (producción): endpoint, modelo o
-  despliegue, petición y respuesta esperadas, autenticación, límites y errores de
-  transporte. Rechazar respuestas malformadas o incompatibles; no inferir
-  llamadas a herramientas desde texto libre.
+- `GET /workspace/files` debe devolver una `workspace_revision` determinista:
+  SHA-256 de una representación canónica, ordenada por ruta, de los hashes
+  SHA-256 de cada archivo y de la configuración del agregador. También devuelve
+  el hash de cada archivo. Los `PUT` individuales requieren
+  `If-Match: <workspace_revision>`; para guardar más de un archivo se añade
+  `PUT /workspace/files` con `expected_revision` y los contenidos a guardar. El
+  engine compara la revisión y persiste el lote atómicamente. Un conflicto
+  devuelve `409` sin escrituras parciales; una respuesta exitosa devuelve la
+  nueva revisión y hashes.
+- `POST /workspace/validate` recibe `expected_revision`. Bajo bloqueo, el engine
+  comprueba esa revisión y captura una instantánea inmutable antes de validar;
+  devuelve `validated_revision`, `valid` y errores estructurados. Si la revisión
+  no coincide, responde `409`. `/workspace/apply` requiere la revisión/hash
+  aprobados y los rechaza si el borrador cambió. La UI nunca sobrescribe cambios
+  concurrentes silenciosamente.
+- Documentar y versionar por separado el contrato de OpenRouter (solo desarrollo
+  y pruebas manuales) y el contrato local de `CompanyApiMock` (sin red, fixtures
+  deterministas). La especificación del futuro contrato empresarial queda como
+  pendiente hasta que la empresa la proporcione. Rechazar respuestas malformadas
+  o incompatibles; no inferir llamadas a herramientas desde texto libre.
 - Informar por separado los resultados de validación estática, ejecución aislada
   y activación. `/workspace/validate` comprueba fuentes y tipos; no demuestra que
   el componente se ejecute correctamente. La ejecución aislada y
@@ -424,25 +472,33 @@ idempotentes.
   propuestas para `indicators.ts` y `strategy.ts`; no puede escribir otros
   archivos ni la configuración del agregador.
 - El código fuente, los datos de mercado y los resultados privados solo se envían
-  al proveedor del perfil activo cuando el usuario haya habilitado explícitamente
-  la generación remota. Antes de generar, la UI debe identificar el proveedor y
-  explicar qué categorías de datos se enviarán y que la inferencia es remota.
-  Enviar el contexto mínimo. En desarrollo/pruebas, usar solo datos sintéticos o
-  no sensibles; en producción, usar la API empresarial y aplicar sus condiciones
-  de privacidad y retención.
+  a un proveedor remoto cuando el usuario haya habilitado explícitamente la
+  generación remota. El consentimiento se guarda por workspace y proveedor,
+  queda deshabilitado por defecto y puede revocarse en cualquier momento. Cambiar
+  proveedor/modelo o empezar a enviar una nueva categoría de datos invalida el
+  consentimiento anterior. Antes de cada operación remota, la UI identifica el
+  proveedor y los tipos de datos que se enviarán; revocar bloquea nuevas llamadas
+  y cancela las que aún no se hayan enviado. La UI informa si una solicitud ya
+  enviada no puede retirarse. En desarrollo/pruebas manuales, usar solo datos
+  sintéticos o no sensibles. `CompanyApiMock` debe identificarse como simulado y
+  no requiere consentimiento para envío remoto porque no transmite datos fuera
+  del proceso.
 - La clave `OPENROUTER_API_KEY` pertenece al usuario y nunca se incluye en
   prompts, archivos indexados, estado persistido o logs. No introducir claves
   compartidas ni guardar secretos en esta fase.
-- Si el proveedor del perfil activo no está disponible, falta su configuración o
-  credencial, o el modelo/despliegue configurado no se puede usar, el agente debe
-  abstenerse de llamar a la IA y comunicar que la generación no está disponible.
-  No debe cambiar de proveedor ni modelo, ni habilitar el envío de datos
-  implícitamente. En particular, producción nunca debe recurrir a OpenRouter.
+- Si OpenRouter no está disponible, falta su configuración o credencial, o el
+  modelo configurado no se puede usar, el agente debe abstenerse de llamarlo y
+  comunicar que la generación no está disponible. `CompanyApiMock` nunca debe
+  hacer llamadas de red. Ningún perfil cambia de proveedor o modelo ni habilita
+  el envío de datos implícitamente.
 - Tratar respuestas del LLM, archivos indexados y dependencias como entradas no
   confiables. No ejecutar comandos arbitrarios sugeridos por el modelo.
-- Permitir salida de red del agente únicamente al endpoint HTTPS autorizado para
-  el perfil activo y a los servicios locales autorizados del engine. El código de
-  usuario ejecutado en el validador aislado no obtiene acceso de red.
+- Permitir salida de red del agente únicamente al endpoint HTTPS de OpenRouter
+  en el perfil de desarrollo/pruebas manuales y a los servicios locales
+  autorizados del engine. El mock de producción no tiene salida de red. Al
+  integrar el proveedor empresarial, su endpoint debe añadirse explícitamente a
+  la lista permitida. El código de usuario ejecutado en el validador aislado no
+  obtiene acceso de red.
 - En el MVP, extraer archivos comprimidos únicamente desde fuentes autorizadas,
   con límites de tamaño y cantidad de archivos; rechazar rutas de destino fuera
   del directorio de ingesta y no seguir enlaces simbólicos al indexar.
@@ -514,10 +570,39 @@ validación estática.
   concurrencia, reintentos y expiración de aprobaciones. No desplegar con valores
   obligatorios sin definir ni aceptar silenciosamente valores fuera de rango.
 - La configuración de ejemplo debe enumerar cada parámetro con nombre, tipo,
-  unidad, valor por defecto, mínimo, máximo y perfil al que aplica; incluir los
-  datos obligatorios del proveedor empresarial. Si un valor requerido no está
-  definido o no valida, el perfil de despliegue correspondiente no puede iniciar
-  operaciones de generación.
+  unidad, valor por defecto, mínimo, máximo y perfil al que aplica. Si un valor
+  requerido no está definido o no valida, el perfil correspondiente no puede
+  iniciar operaciones.
+- Valores iniciales del MVP para `bin/agent/config.example.toml`:
+
+  | Parámetro | Predeterminado | Rango permitido | Perfil |
+  | --- | ---: | ---: | --- |
+  | `memory_max_bytes` | 500 000 000 | fijo | Todos |
+  | `memory_high_bytes` | 400 000 000 | 300 000 000–450 000 000 | Linux/cgroups |
+  | `sqlite_cache_bytes` | 16 777 216 | 4 194 304–67 108 864 | Todos |
+  | `knowledge_db_max_bytes` | 1 073 741 824 | 67 108 864–10 737 418 240 | Todos |
+  | `max_source_bytes_per_file` | 262 144 | fijo; debe coincidir con engine | Todos |
+  | `max_user_message_bytes` | 16 384 | 1 024–65 536 | Todos |
+  | `max_provider_response_bytes` | 262 144 | 16 384–1 048 576 | Proveedor remoto |
+  | `max_retrieved_fragments` | 8 | 1–32 | Todos |
+  | `max_fragment_bytes` | 8 192 | 1 024–32 768 | Todos |
+  | `max_context_tokens` | 16 000 | 1 024–32 000, limitado por proveedor | OpenRouter |
+  | `max_output_tokens` | 4 096 | 256–8 192, limitado por proveedor | OpenRouter |
+  | `max_concurrent_heavy_operations` | 1 | fijo en el MVP | Todos |
+  | `max_queued_operations` | 4 | 1–16 | Todos |
+  | `operation_timeout_seconds` | 180 | 30–600 | Todos |
+  | `knowledge_timeout_seconds` | 5 | 1–30 | Todos |
+  | `provider_timeout_seconds` | 120 | 10–180 | OpenRouter |
+  | `static_validation_timeout_seconds` | 30 | 5–120 | Engine |
+  | `isolated_validation_timeout_seconds` | 60 | 10–300 | Engine |
+  | `approval_ttl_seconds` | 600 | 60–3 600 | Todos |
+  | `max_transient_retries` | 2 | fijo | Todos |
+
+  Los límites de tokens aplican solo a proveedores que los admiten; el adaptador
+  rechaza valores que excedan su contrato, sin reducirlos silenciosamente.
+  `CompanyApiMock` no consume cuota ni realiza llamadas remotas. Un cambio de
+  estos valores por defecto requiere actualizar las pruebas de carga, límites y
+  expiración correspondientes.
 - Probar cada perfil de configuración admitido. Si el sistema operativo no puede
   imponer un límite duro de memoria, el agente debe informar que ese perfil no
   garantiza el presupuesto de 500 MB; no presentarlo como límite aplicado.
@@ -566,9 +651,11 @@ validación estática.
 
 ## 11. Criterios de aceptación del MVP
 
-1. El agente puede recuperar conocimiento local y generar un indicador que pasa
-   la validación estática del contrato TypeScript vigente; el resultado no se
-   presenta como prueba de que el indicador se ejecuta correctamente.
+1. En el perfil de desarrollo, el agente puede recuperar conocimiento local y,
+   con OpenRouter habilitado, generar un indicador que pasa la validación
+   estática del contrato TypeScript vigente; el resultado no se presenta como
+   prueba de que el indicador se ejecuta correctamente. `CompanyApiMock` se usa
+   solo para probar la integración y nunca se presenta como generación real.
 2. Muestra una vista previa breve en el chat y permite abrir la propuesta
    completa en la pestaña **Code**.
 3. Una respuesta afirmativa aplica el indicador a `indicators.ts` en el editor;
@@ -582,9 +669,10 @@ validación estática.
 9. Detecta cambios concurrentes del borrador y evita sobrescribirlos en
    silencio.
 10. No ejecuta código generado fuera del sandbox ni envía secretos al proveedor.
-11. Pruebas de carga de generación, indexación y recuperación demuestran que el
-     grupo de recursos del agente no supera 500 MB; el validador se mide y limita
-     por separado, y la inferencia remota no se contabiliza como memoria local.
+11. Pruebas de carga de generación simulada, indexación y recuperación demuestran
+     que el grupo de recursos del agente no supera 500 MB; el validador se mide y
+     limita por separado, y la inferencia remota no se contabiliza como memoria
+     local. Las pruebas de carga no envían prompts a OpenRouter.
 12. La documentación identifica qué validaciones son estáticas y cuáles se
     ejecutan en sandbox, sin presentarlas como garantía de rentabilidad.
 13. Comprende solicitudes y ejecuta intenciones equivalentes en distintos
@@ -595,8 +683,7 @@ validación estática.
     huérfanas ni active una revisión parcial.
 15. Pruebas de fallos y recuperación demuestran que el agente conserva el último
     estado válido, no corrompe el índice o los borradores y se degrada de forma
-     controlada cuando el proveedor remoto del perfil activo o el engine no
-     están disponibles.
+    controlada cuando OpenRouter o el engine no están disponibles.
 16. Las pruebas de reinicio demuestran que el agente identifica operaciones
     interrumpidas, recupera solo etapas seguras y no repite efectos externos ni
     activa una revisión automáticamente.
@@ -623,10 +710,11 @@ validación estática.
 24. Las pruebas demuestran que el agente solo puede proponer cambios para
     `indicators.ts` y `strategy.ts`, y que rechaza cualquier intento de modificar
     otros archivos o la configuración del agregador.
-25. Las pruebas demuestran que OpenRouter solo se usa en desarrollo/pruebas y que
-    producción solo puede usar la API empresarial configurada; una falla nunca
-    activa un fallback a otro proveedor. La producción rechaza una configuración
-    incompleta o incompatible.
+25. Las pruebas demuestran que OpenRouter solo se usa en desarrollo/pruebas
+    manuales y que el perfil provisional de producción usa únicamente
+    `CompanyApiMock`, sin llamadas de red ni fallback. La UI identifica el
+    resultado como simulado; la integración empresarial real permanece
+    deshabilitada hasta que su contrato esté disponible.
 26. La generación remota está deshabilitada hasta que el usuario la habilite
     explícitamente. Antes de cada operación, la UI identifica el proveedor activo
     y los tipos de datos que se enviarán; las pruebas verifican que el agente
@@ -644,3 +732,15 @@ validación estática.
 30. Las pruebas demuestran que una solicitud para crear un indicador no modifica
     `strategy.ts`; los cambios de estrategia solo se proponen ante una petición
     explícita y puntual, nunca como generación o reemplazo integral.
+31. Pruebas UI–agente validan rutas, campos, estados, autorización por token,
+    cancelación, expiración e incompatibilidad de versión contra los esquemas
+    JSON de `bin/agent/contracts/ui/v1/`.
+32. Pruebas de consentimiento verifican que está deshabilitado por defecto, que
+    queda ligado a workspace/proveedor/categorías de datos y que revocarlo bloquea
+    nuevas llamadas remotas.
+33. Pruebas del engine verifican el control de revisión, guardado atómico por
+    lote, respuesta `409` ante conflictos y que validar/aplicar solo afectan la
+    revisión exacta solicitada.
+34. La configuración de ejemplo contiene los valores iniciales de la tabla,
+    valida tipos y rangos, y el arranque falla explícitamente ante valores
+    ausentes, incompatibles o fuera de rango.
