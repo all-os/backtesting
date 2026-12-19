@@ -7,7 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use backtesting_memory::{MAX_CONTENT_BYTES, MAX_TITLE_BYTES, MemoryStore};
+use backtesting_memory::{GLOBAL_MEMORY_OWNER_ID, MAX_CONTENT_BYTES, MAX_TITLE_BYTES, MemoryStore};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -60,8 +60,20 @@ impl AppState {
             .map_err(|_| ApiError::internal("session state unavailable"))?;
         match bound.as_deref() {
             Some(existing) if existing != session_id => Err(ApiError::not_found()),
-            Some(_) => Ok(()),
+            Some(_) => self
+                .store
+                .touch_session(session_id)
+                .map_err(|_| ApiError::internal("session state unavailable"))?
+                .then_some(())
+                .ok_or_else(ApiError::not_found),
             None => {
+                if !self
+                    .store
+                    .touch_session(session_id)
+                    .map_err(|_| ApiError::internal("session state unavailable"))?
+                {
+                    return Err(ApiError::not_found());
+                }
                 *bound = Some(session_id.to_owned());
                 Ok(())
             }
@@ -76,6 +88,7 @@ impl AppState {
 pub fn router(state: Arc<AppState>) -> Router {
     let max_request_bytes = state.config.agent.max_request_body_bytes;
     Router::new()
+        .route("/agent/v1/sessions", post(create_session))
         .route("/agent/v1/operations", post(create_operation))
         .route("/agent/v1/operations/{operation_id}", get(get_operation))
         .route(
@@ -95,6 +108,26 @@ pub fn router(state: Arc<AppState>) -> Router {
         .layer(DefaultBodyLimit::max(max_request_bytes))
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
         .with_state(state)
+}
+
+async fn create_session(State(state): State<Arc<AppState>>) -> Response {
+    let _enqueue_guard = state.enqueue_lock.lock().await;
+    let session_id = Uuid::new_v4().to_string();
+    if state.store.create_session(&session_id).is_err() {
+        return ApiError::internal("Could not create agent session").into_response();
+    }
+    let Ok(mut bound) = state.bound_session.lock() else {
+        return ApiError::internal("Session state unavailable").into_response();
+    };
+    *bound = Some(session_id.clone());
+    (
+        StatusCode::CREATED,
+        Json(json!({
+            "protocol_version": "1",
+            "session_id": session_id,
+        })),
+    )
+        .into_response()
 }
 
 async fn authenticate(
@@ -356,14 +389,14 @@ struct DeleteDataRequest {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MemorySessionQuery {
-    session_id: String,
+    session_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MemoryWriteRequest {
     protocol_version: String,
-    session_id: String,
+    session_id: Option<String>,
     title: String,
     content: String,
 }
@@ -372,13 +405,8 @@ async fn list_memories(
     State(state): State<Arc<AppState>>,
     Query(query): Query<MemorySessionQuery>,
 ) -> Response {
-    if Uuid::parse_str(&query.session_id).is_err() {
-        return ApiError::bad_request("session_id must be a UUID").into_response();
-    }
-    if let Err(error) = state.bind_session(&query.session_id) {
-        return error.into_response();
-    }
-    match state.memory_store.list(&query.session_id) {
+    let _legacy_session_id = query.session_id;
+    match state.memory_store.list(GLOBAL_MEMORY_OWNER_ID) {
         Ok(memories) => Json(json!({
             "protocol_version": "1",
             "memories": memories,
@@ -410,12 +438,9 @@ async fn create_memory(
     if let Some(error) = validate_memory_request(&request) {
         return error.into_response();
     }
-    if let Err(error) = state.bind_session(&request.session_id) {
-        return error.into_response();
-    }
     match state
         .memory_store
-        .create(&request.session_id, &request.title, &request.content)
+        .create(GLOBAL_MEMORY_OWNER_ID, &request.title, &request.content)
     {
         Ok(memory) => (
             StatusCode::CREATED,
@@ -423,7 +448,7 @@ async fn create_memory(
         )
             .into_response(),
         Err(error) if error.to_string().contains("limit reached") => {
-            ApiError::conflict("The session memory limit has been reached").into_response()
+            ApiError::conflict("The global memory limit has been reached").into_response()
         }
         Err(error) if error.to_string().contains("size limit") => {
             ApiError::conflict("The memory database has reached its size limit").into_response()
@@ -458,11 +483,8 @@ async fn update_memory(
     if let Some(error) = validate_memory_request(&request) {
         return error.into_response();
     }
-    if let Err(error) = state.bind_session(&request.session_id) {
-        return error.into_response();
-    }
     match state.memory_store.update(
-        &request.session_id,
+        GLOBAL_MEMORY_OWNER_ID,
         &memory_id,
         &request.title,
         &request.content,
@@ -483,13 +505,14 @@ async fn delete_memory(
     Path(memory_id): Path<String>,
     Query(query): Query<MemorySessionQuery>,
 ) -> Response {
-    if Uuid::parse_str(&memory_id).is_err() || Uuid::parse_str(&query.session_id).is_err() {
+    if Uuid::parse_str(&memory_id).is_err() {
         return ApiError::not_found().into_response();
     }
-    if let Err(error) = state.bind_session(&query.session_id) {
-        return error.into_response();
-    }
-    match state.memory_store.delete(&query.session_id, &memory_id) {
+    let _legacy_session_id = query.session_id;
+    match state
+        .memory_store
+        .delete(GLOBAL_MEMORY_OWNER_ID, &memory_id)
+    {
         Ok(true) => Json(json!({"protocol_version": "1", "deleted": true})).into_response(),
         Ok(false) => ApiError::not_found().into_response(),
         Err(_) => ApiError::internal("Could not delete agent memory").into_response(),
@@ -497,7 +520,12 @@ async fn delete_memory(
 }
 
 fn validate_memory_request(request: &MemoryWriteRequest) -> Option<ApiError> {
-    if request.protocol_version != "1" || Uuid::parse_str(&request.session_id).is_err() {
+    if request.protocol_version != "1"
+        || request
+            .session_id
+            .as_deref()
+            .is_some_and(|session_id| Uuid::parse_str(session_id).is_err())
+    {
         return Some(ApiError::bad_request(
             "Memory fields do not match protocol version 1",
         ));
@@ -802,7 +830,8 @@ mod tests {
 
     #[tokio::test]
     async fn operation_request_is_idempotent_and_bound_to_one_session() {
-        let session_id = Uuid::new_v4().to_string();
+        let app = router(test_state());
+        let session_id = create_test_session(&app).await;
         let request_id = Uuid::new_v4().to_string();
         let body = json!({
             "protocol_version": "1",
@@ -811,7 +840,6 @@ mod tests {
             "locale": "en",
             "message": "Explain what an indicator is."
         });
-        let app = router(test_state());
         let accepted = app
             .clone()
             .oneshot(
@@ -865,6 +893,7 @@ mod tests {
             "message": "pause"
         });
         let invisible = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .method("POST")
@@ -877,12 +906,26 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(invisible.status(), StatusCode::NOT_FOUND);
+
+        let new_session_id = create_test_session(&app).await;
+        assert_ne!(new_session_id, session_id);
+        let old_operation = app
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/agent/v1/operations/{operation_id}"))
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(old_operation.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
-    async fn memories_support_scoped_crud_and_reject_secret_material() {
-        let session_id = Uuid::new_v4().to_string();
+    async fn memories_are_global_and_reject_secret_material() {
         let app = router(test_state());
+        let session_id = create_test_session(&app).await;
         let saved = app
             .clone()
             .oneshot(
@@ -894,7 +937,6 @@ mod tests {
                     .body(Body::from(
                         json!({
                             "protocol_version": "1",
-                            "session_id": session_id,
                             "title": "Indicator preference",
                             "content": "Prefer Wilder smoothing for RSI."
                         })
@@ -943,7 +985,14 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(isolated.status(), StatusCode::NOT_FOUND);
+        assert_eq!(isolated.status(), StatusCode::OK);
+        let isolated: Value = serde_json::from_slice(
+            &axum::body::to_bytes(isolated.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(isolated["memories"].as_array().unwrap().len(), 1);
 
         let updated = app
             .clone()
@@ -1010,12 +1059,12 @@ mod tests {
     #[tokio::test]
     async fn delete_agent_data_also_clears_the_separate_memory_database() {
         let state = test_state();
-        let session_id = Uuid::new_v4().to_string();
+        let app = router(state.clone());
+        let session_id = create_test_session(&app).await;
         state
             .memory_store
-            .create(&session_id, "Preference", "Use a 14 period RSI.")
+            .create(GLOBAL_MEMORY_OWNER_ID, "Preference", "Use a 14 period RSI.")
             .unwrap();
-        let app = router(state.clone());
         let response = app
             .oneshot(
                 Request::builder()
@@ -1035,7 +1084,13 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(state.memory_store.list(&session_id).unwrap().is_empty());
+        assert!(
+            state
+                .memory_store
+                .list(GLOBAL_MEMORY_OWNER_ID)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -1068,5 +1123,28 @@ mod tests {
     fn bearer_comparison_handles_different_lengths() {
         assert!(!constant_time_eq(b"token", b"tokenx"));
         assert!(constant_time_eq(b"token", b"token"));
+    }
+
+    async fn create_test_session(app: &Router) -> String {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/agent/v1/sessions")
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        body["session_id"].as_str().unwrap().to_owned()
     }
 }

@@ -35,6 +35,7 @@ import {
 } from "@/services/workspace";
 import {
   cancelAgentOperation,
+  createAgentSession,
   createAgentOperation,
   getAgentOperation,
   submitAgentApproval,
@@ -155,6 +156,7 @@ const diagnostics = ref<string[]>([]);
 const statusKind = ref<"success" | "error" | "info">("info");
 const agentInput = ref("");
 const agentStatus = ref<"ready" | "submitted">("ready");
+const creatingAgentSession = ref(false);
 const agentConversationLocale = ref("en");
 const agentOperationId = ref<string | null>(null);
 const agentStopRequested = ref(false);
@@ -176,18 +178,21 @@ const proposalCode = computed(() => {
   }
   return content;
 });
-const agentMessages = ref<AgentMessage[]>([
-  {
-    id: "agent-welcome",
-    role: "assistant",
-    parts: [
-      {
-        type: "text",
-        text: "¡Hola! Puedo orientarte sobre cómo configurar indicadores, estrategias y validar los cambios de tu backtest, además de consultar su estado actual. ¿Qué quieres hacer?",
-      },
-    ],
-  },
-]);
+function initialAgentMessages(): AgentMessage[] {
+  return [
+    {
+      id: "agent-welcome",
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: "¡Hola! Puedo orientarte sobre cómo configurar indicadores, estrategias y validar los cambios de tu backtest, además de consultar su estado actual. ¿Qué quieres hacer?",
+        },
+      ],
+    },
+  ];
+}
+const agentMessages = ref<AgentMessage[]>(initialAgentMessages());
 const agentSuggestions = [
   "¿Cuál es el estado actual del backtest?",
   "¿Cómo creo un indicador?",
@@ -503,7 +508,7 @@ function addAgentMessage(role: AgentMessage["role"], text: string) {
 
 function sendAgentMessage() {
   const text = agentInput.value.trim();
-  if (!text || agentStatus.value !== "ready") return;
+  if (!text || agentStatus.value !== "ready" || creatingAgentSession.value) return;
 
   agentInput.value = "";
   addAgentMessage("user", text);
@@ -518,6 +523,26 @@ function sendAgentMessage() {
 function sendAgentSuggestion(suggestion: string) {
   agentInput.value = suggestion;
   sendAgentMessage();
+}
+
+async function startNewAgentSession() {
+  if (agentStatus.value !== "ready" || creatingAgentSession.value) return;
+  creatingAgentSession.value = true;
+  try {
+    await createAgentSession();
+    agentInput.value = "";
+    agentMessages.value = initialAgentMessages();
+    pendingAgentProposal.value = null;
+    showProposalCode.value = false;
+    agentStopRequested.value = false;
+  } catch (error) {
+    addAgentMessage(
+      "assistant",
+      error instanceof Error ? error.message : "No se pudo iniciar una sesión nueva.",
+    );
+  } finally {
+    creatingAgentSession.value = false;
+  }
 }
 
 function stopAgentReply() {
@@ -1400,6 +1425,20 @@ onUnmounted(() => {
             </div>
           </div>
           <div v-show="activeTab === 'agent'" class="agent-pane">
+            <div class="agent-chat-toolbar">
+              <UButton
+                type="button"
+                size="xs"
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-message-square-plus"
+                :loading="creatingAgentSession"
+                :disabled="agentStatus !== 'ready'"
+                @click="startNewAgentSession"
+              >
+                Nueva sesión
+              </UButton>
+            </div>
             <UChatMessages
               class="agent-messages"
               :messages="agentMessages"
@@ -1804,6 +1843,12 @@ onUnmounted(() => {
   flex: 1;
   overflow: hidden;
   background: var(--color-background);
+}
+
+.agent-chat-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 16px 0;
 }
 
 .agent-messages {

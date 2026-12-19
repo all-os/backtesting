@@ -54,25 +54,45 @@ export type AgentOperationStatus = {
   error?: { code: string; message: string; retryable: boolean };
 };
 
-const AGENT_SESSION_STORAGE_KEY = "backtesting-agent-session-id-v1";
+let agentSessionId: string | null = null;
+let pendingSessionCreation: Promise<string> | null = null;
 
-function getAgentSessionId(): string {
-  const existing = localStorage.getItem(AGENT_SESSION_STORAGE_KEY);
-  if (
-    existing &&
-    /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(existing)
-  ) {
-    return existing;
-  }
-  const id = crypto.randomUUID();
-  localStorage.setItem(AGENT_SESSION_STORAGE_KEY, id);
-  return id;
-}
-
-export const agentSessionId = getAgentSessionId();
-
+localStorage.removeItem("backtesting-agent-session-id-v1");
 localStorage.removeItem("backtesting-agent-openrouter-consent-v1");
 localStorage.removeItem("backtesting-agent-workspace-id-v1");
+
+export async function createAgentSession(): Promise<void> {
+  agentSessionId = await requestNewAgentSession();
+}
+
+async function ensureAgentSession(): Promise<string> {
+  if (agentSessionId) return agentSessionId;
+  if (!pendingSessionCreation) {
+    pendingSessionCreation = requestNewAgentSession();
+  }
+  try {
+    agentSessionId = await pendingSessionCreation;
+    return agentSessionId;
+  } finally {
+    pendingSessionCreation = null;
+  }
+}
+
+async function requestNewAgentSession(): Promise<string> {
+  const response = await requestAgentJson<{ protocol_version: string; session_id: string }>(
+    "/agent/v1/sessions",
+    { method: "POST" },
+  );
+  if (
+    response.protocol_version !== "1" ||
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(
+      response.session_id,
+    )
+  ) {
+    throw new Error("The agent returned an invalid session.");
+  }
+  return response.session_id;
+}
 
 export async function createAgentOperation(
   message: string,
@@ -81,6 +101,7 @@ export async function createAgentOperation(
   indicatorContent: string,
   monacoVersion: number,
 ): Promise<{ operation_id: string }> {
+  const sessionId = await ensureAgentSession();
   const snapshot = {
     workspace_revision: draft.workspace_revision,
     files: [
@@ -97,7 +118,7 @@ export async function createAgentOperation(
     method: "POST",
     body: JSON.stringify({
       protocol_version: "1",
-      session_id: agentSessionId,
+      session_id: sessionId,
       request_id: crypto.randomUUID(),
       locale,
       message,
@@ -119,13 +140,15 @@ export async function cancelAgentOperation(operationId: string): Promise<void> {
 }
 
 export async function deleteLocalAgentData(): Promise<void> {
+  const sessionId = await ensureAgentSession();
   await requestAgentJson("/agent/v1/data", {
     method: "DELETE",
     body: JSON.stringify({
       protocol_version: "1",
-      session_id: agentSessionId,
+      session_id: sessionId,
     }),
   });
+  agentSessionId = null;
 }
 
 export async function submitAgentApproval(

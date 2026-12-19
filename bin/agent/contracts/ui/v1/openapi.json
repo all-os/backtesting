@@ -17,6 +17,28 @@
     }
   ],
   "paths": {
+    "/agent/v1/sessions": {
+      "post": {
+        "operationId": "createSession",
+        "summary": "Create a persistent chat session",
+        "description": "Creates and activates a new session. Previous sessions remain local for debugging, but this protocol does not expose a way to list or recover them. Only the latest 100 sessions are retained.",
+        "responses": {
+          "201": {
+            "description": "Session created and activated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCreated"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
     "/agent/v1/operations": {
       "post": {
         "operationId": "createOperation",
@@ -172,12 +194,14 @@
     "/agent/v1/memories": {
       "get": {
         "operationId": "listMemories",
-        "summary": "List memories saved for this session",
+        "summary": "List global saved memories",
         "parameters": [
           {
             "name": "session_id",
             "in": "query",
-            "required": true,
+            "required": false,
+            "deprecated": true,
+            "description": "Accepted for compatibility and ignored; memories are global.",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -288,12 +312,14 @@
       },
       "delete": {
         "operationId": "deleteMemory",
-        "summary": "Delete a saved memory",
+        "summary": "Delete a global saved memory",
         "parameters": [
           {
             "name": "session_id",
             "in": "query",
-            "required": true,
+            "required": false,
+            "deprecated": true,
+            "description": "Accepted for compatibility and ignored; memories are global.",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -565,6 +591,23 @@
           },
           "status": {
             "const": "queued"
+          }
+        }
+      },
+      "SessionCreated": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "session_id"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -1072,11 +1115,10 @@
       },
       "MemoryWriteRequest": {
         "type": "object",
-        "description": "Explicitly saved memory. Relevant memories may be included in remote indicator-generation prompts; do not save sensitive content.",
+        "description": "Explicitly saved global memory. Relevant memories may be included in remote indicator-generation prompts; do not save sensitive content.",
         "additionalProperties": false,
         "required": [
           "protocol_version",
-          "session_id",
           "title",
           "content"
         ],
@@ -1086,7 +1128,9 @@
           },
           "session_id": {
             "type": "string",
-            "format": "uuid"
+            "format": "uuid",
+            "deprecated": true,
+            "description": "Accepted for compatibility and ignored; memories are global."
           },
           "title": {
             "type": "string",

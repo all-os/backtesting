@@ -16,6 +16,7 @@ const MAX_SEARCH_TERMS: usize = 12;
 pub const MAX_TITLE_BYTES: usize = 256;
 pub const MAX_CONTENT_BYTES: usize = 4096;
 pub const MAX_MEMORIES_PER_OWNER: usize = 256;
+pub const GLOBAL_MEMORY_OWNER_ID: &str = "global";
 
 #[derive(Clone, Debug, Serialize)]
 pub struct MemoryRecord {
@@ -54,6 +55,10 @@ impl MemoryStore {
              PRAGMA cache_size=-4096;",
         )?;
         migrate(&connection)?;
+        connection.execute(
+            "UPDATE agent_memories SET owner_id=?1 WHERE owner_id<>?1",
+            [GLOBAL_MEMORY_OWNER_ID],
+        )?;
         set_private_permissions(path)?;
 
         Ok(Self {
@@ -77,7 +82,7 @@ impl MemoryStore {
             |row| row.get(0),
         )?;
         if count >= MAX_MEMORIES_PER_OWNER {
-            bail!("memory limit reached for this session");
+            bail!("memory limit reached for this owner");
         }
 
         let id = Uuid::new_v4().to_string();
@@ -438,6 +443,28 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+
+        drop(store);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(format!("{}-wal", path.display()));
+        let _ = fs::remove_file(format!("{}-shm", path.display()));
+    }
+
+    #[test]
+    fn reopening_consolidates_legacy_memory_owners_globally() {
+        let (store, path) = test_store();
+        store
+            .create("old-session-a", "Preference A", "Use a 14 period RSI.")
+            .unwrap();
+        store
+            .create("old-session-b", "Preference B", "Prefer Wilder smoothing.")
+            .unwrap();
+        drop(store);
+
+        let store = MemoryStore::open(&path).unwrap();
+        let memories = store.list(GLOBAL_MEMORY_OWNER_ID).unwrap();
+        assert_eq!(memories.len(), 2);
+        assert!(store.list("old-session-a").unwrap().is_empty());
 
         drop(store);
         let _ = fs::remove_file(&path);

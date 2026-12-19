@@ -14,6 +14,8 @@ const INITIAL_MIGRATION: &str = include_str!("../migrations/0001_initial.sql");
 const STATE_MIGRATION: &str = include_str!("../migrations/0002_agent_state.sql");
 const CONSENT_REMOVAL_MIGRATION: &str =
     include_str!("../migrations/0003_remove_remote_consents.sql");
+const SESSION_MIGRATION: &str = include_str!("../migrations/0004_agent_sessions.sql");
+const MAX_SESSIONS: i64 = 100;
 
 #[derive(Clone)]
 pub struct Store {
@@ -80,6 +82,30 @@ impl Store {
         };
         store.ensure_capacity(0)?;
         Ok(store)
+    }
+
+    pub fn create_session(&self, session_id: &str) -> Result<()> {
+        self.ensure_capacity(1024)?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        let now = unix_now();
+        transaction.execute(
+            "INSERT INTO agent_sessions(session_id, created_at, updated_at)
+             VALUES (?1, ?2, ?2)",
+            params![session_id, now],
+        )?;
+        prune_sessions(&transaction)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn touch_session(&self, session_id: &str) -> Result<bool> {
+        let connection = self.lock()?;
+        let changed = connection.execute(
+            "UPDATE agent_sessions SET updated_at=?2 WHERE session_id=?1",
+            params![session_id, unix_now()],
+        )?;
+        Ok(changed != 0)
     }
 
     pub fn create_operation(
@@ -492,6 +518,7 @@ impl Store {
         let mut connection = self.lock()?;
         let transaction = connection.transaction()?;
         transaction.execute("DELETE FROM operations", [])?;
+        transaction.execute("DELETE FROM agent_sessions", [])?;
         transaction.execute("DELETE FROM knowledge_documents", [])?;
         transaction.commit()?;
         connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
@@ -646,10 +673,10 @@ impl Store {
 
 fn migrate(connection: Connection, path: &Path) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version > 3 {
+    if version > 4 {
         bail!("database schema version {version} is newer than this binary; refusing downgrade");
     }
-    let backup_path = if version > 0 && version < 3 {
+    let backup_path = if version > 0 && version < 4 {
         Some(backup_path(path))
     } else {
         None
@@ -674,10 +701,34 @@ fn migrate(connection: Connection, path: &Path) -> Result<()> {
     if version == 2 {
         connection.execute_batch(CONSENT_REMOVAL_MIGRATION)?;
     }
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version == 3 {
+        connection.execute_batch(SESSION_MIGRATION)?;
+    }
     if let Some(backup_path) = backup_path {
         drop(connection);
         fs::remove_file(backup_path)?;
     }
+    Ok(())
+}
+
+fn prune_sessions(connection: &rusqlite::Connection) -> Result<()> {
+    connection.execute(
+        "DELETE FROM operations
+         WHERE session_id IN (
+           SELECT session_id FROM agent_sessions
+           ORDER BY session_order DESC LIMIT -1 OFFSET ?1
+         )",
+        [MAX_SESSIONS],
+    )?;
+    connection.execute(
+        "DELETE FROM agent_sessions
+         WHERE session_order NOT IN (
+           SELECT session_order FROM agent_sessions
+           ORDER BY session_order DESC LIMIT ?1
+         )",
+        [MAX_SESSIONS],
+    )?;
     Ok(())
 }
 
@@ -843,7 +894,7 @@ mod tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         let consent_tables: usize = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='remote_consents'",
@@ -852,6 +903,14 @@ mod tests {
             )
             .unwrap();
         assert_eq!(consent_tables, 0);
+        let session_tables: usize = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='agent_sessions'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(session_tables, 1);
         drop(conn);
         drop(store);
         remove_database_files(&temp);
@@ -878,8 +937,62 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         assert_eq!(consent_tables, 0);
+        drop(connection);
+        drop(store);
+        remove_database_files(&temp);
+    }
+
+    #[test]
+    fn session_retention_keeps_only_the_latest_hundred_and_removes_old_operations() {
+        let temp =
+            std::env::temp_dir().join(format!("agent-sessions-{}.sqlite3", uuid::Uuid::new_v4()));
+        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
+        let old_session = uuid::Uuid::new_v4().to_string();
+        store.create_session(&old_session).unwrap();
+        store
+            .create_operation(
+                &uuid::Uuid::new_v4().to_string(),
+                &old_session,
+                &uuid::Uuid::new_v4().to_string(),
+                &"c".repeat(64),
+                unix_now() + 60,
+                "development",
+                "openrouter",
+                "test-model",
+                "openrouter.chat-completions.v1",
+                "workspace.v1",
+            )
+            .unwrap();
+
+        for _ in 0..100 {
+            store
+                .create_session(&uuid::Uuid::new_v4().to_string())
+                .unwrap();
+        }
+
+        let connection = store.lock().unwrap();
+        let session_count: i64 = connection
+            .query_row("SELECT count(*) FROM agent_sessions", [], |row| row.get(0))
+            .unwrap();
+        let old_session_exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE session_id=?1)",
+                [&old_session],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let old_operation_count: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM operations WHERE session_id=?1",
+                [&old_session],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(session_count, MAX_SESSIONS);
+        assert!(!old_session_exists);
+        assert_eq!(old_operation_count, 0);
         drop(connection);
         drop(store);
         remove_database_files(&temp);

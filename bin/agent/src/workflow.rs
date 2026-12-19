@@ -1,5 +1,5 @@
 use anyhow::Result;
-use backtesting_memory::MemoryStore;
+use backtesting_memory::{GLOBAL_MEMORY_OWNER_ID, MemoryStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -397,7 +397,7 @@ async fn run_generation(
         .into_iter()
         .filter(|fragment| !contains_secret_material(fragment))
         .collect();
-    let memories = match memory_store.search(&request.session_id, &request.message, 4, 8192) {
+    let memories = match memory_store.search(GLOBAL_MEMORY_OWNER_ID, &request.message, 4, 8192) {
         Ok(memories) => memories
             .into_iter()
             .filter(|memory| {
