@@ -1,3 +1,7 @@
+use openrouter_rs::{
+    api::chat::{ChatCompletionRequest, Message},
+    types::{ResponseFormat, Role, completion::CompletionsResponse},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -158,7 +162,8 @@ pub async fn generate_indicator(
         user_message, source_block, validation_block, knowledge_block,
     );
     let estimated_input_tokens = (system.len() + prompt.len()).div_ceil(3);
-    if estimated_input_tokens.saturating_add(config.max_output_tokens as usize)
+    let completion_token_budget = config.max_output_tokens.saturating_mul(2);
+    if estimated_input_tokens.saturating_add(completion_token_budget as usize)
         > max_context_tokens as usize
     {
         return Err(provider_error(
@@ -167,14 +172,14 @@ pub async fn generate_indicator(
             false,
         ));
     }
+    let initial_request = build_indicator_request(config, &system, &prompt)?;
     let response_content = request_indicator_completion(
         &client,
         config,
         api_key,
         request_id,
         "initial",
-        &system,
-        &prompt,
+        &initial_request,
         max_response_bytes,
     )
     .await;
@@ -299,14 +304,38 @@ pub async fn generate_indicator(
     }
 }
 
+fn build_indicator_request(
+    config: &OpenRouterConfig,
+    system: &str,
+    prompt: &str,
+) -> std::result::Result<ChatCompletionRequest, ProviderError> {
+    ChatCompletionRequest::builder()
+        .model(config.model.clone())
+        .messages(vec![
+            Message::new(Role::System, system),
+            Message::new(Role::User, prompt),
+        ])
+        .temperature(0.1)
+        .max_tokens(config.max_output_tokens.saturating_mul(2))
+        .reasoning_max_tokens(config.max_output_tokens)
+        .response_format(ResponseFormat::json_object())
+        .build()
+        .map_err(|_| {
+            provider_error(
+                "provider_request_invalid",
+                "Could not build the OpenRouter completion request",
+                false,
+            )
+        })
+}
+
 async fn request_indicator_completion(
     client: &reqwest::Client,
     config: &OpenRouterConfig,
     api_key: &str,
     request_id: &str,
     attempt: &'static str,
-    system: &str,
-    prompt: &str,
+    request: &ChatCompletionRequest,
     max_response_bytes: usize,
 ) -> std::result::Result<String, ProviderError> {
     eprintln!("OpenRouter indicator request started: request_id={request_id} attempt={attempt}");
@@ -315,17 +344,7 @@ async fn request_indicator_completion(
         .bearer_auth(api_key)
         .header("HTTP-Referer", &config.http_referer)
         .header("X-Title", &config.x_title)
-        .json(&json!({
-            "model": config.model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.1,
-            "max_tokens": config.max_output_tokens,
-            "reasoning": {"effort": "none", "exclude": true},
-            "response_format": {"type": "json_object"}
-        }))
+        .json(request)
         .send()
         .await
         .map_err(|error| {
@@ -421,10 +440,22 @@ async fn request_indicator_completion(
             false,
         )
     })?;
-    extract_openrouter_content(&envelope).ok_or_else(|| {
+    let completion: CompletionsResponse = serde_json::from_value(envelope.clone()).map_err(|_| {
+        log_openrouter_failure("indicator_generation", "invalid_response_schema", None);
+        eprintln!(
+            "OpenRouter response did not match the typed completion schema: request_id={request_id} attempt={attempt} response_bytes={}",
+            bytes.len()
+        );
+        provider_error(
+            "provider_response_invalid",
+            "Provider response did not match the completion contract",
+            false,
+        )
+    })?;
+    log_openrouter_content_details(request_id, attempt, &envelope, bytes.len());
+    extract_openrouter_content(&completion).ok_or_else(|| {
         let category = openrouter_content_failure_category(&envelope);
         log_openrouter_failure("indicator_generation", category, None);
-        log_openrouter_content_details(request_id, attempt, &envelope, bytes.len());
         eprintln!(
             "OpenRouter response had no usable text content: request_id={request_id} attempt={attempt} category={category} response_bytes={}",
             bytes.len()
@@ -457,14 +488,14 @@ async fn retry_indicator_format(
          (the complete indicators.ts source), and approval_prompt. For a clarification use \
          kind=\"clarification\" plus a string message."
     );
+    let corrected_request = build_indicator_request(config, system, &correction_prompt)?;
     let corrected_content = request_indicator_completion(
         client,
         config,
         api_key,
         request_id,
         "format_retry",
-        system,
-        &correction_prompt,
+        &corrected_request,
         max_response_bytes,
     )
     .await?;
@@ -481,46 +512,16 @@ async fn retry_indicator_format(
     }
 }
 
-fn extract_openrouter_content(envelope: &Value) -> Option<String> {
-    let choice = envelope.pointer("/choices/0")?;
-    let message = choice.get("message");
-    let content = message.and_then(|message| message.get("content"));
-
-    if let Some(text) = content.and_then(Value::as_str) {
-        return Some(text.to_owned());
+fn extract_openrouter_content(completion: &CompletionsResponse) -> Option<String> {
+    let choice = completion.choices.first()?;
+    if let Some(content) = choice.content() {
+        return Some(content.to_owned());
     }
 
-    if let Some(parts) = content.and_then(Value::as_array) {
-        let text = parts
-            .iter()
-            .filter_map(|part| match part {
-                Value::String(text) => Some(text.as_str()),
-                Value::Object(object) => object.get("text").and_then(Value::as_str),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("");
-        if !text.is_empty() {
-            return Some(text);
-        }
-    }
-
-    if let Some(message) = message {
-        if let Some(arguments) = openrouter_tool_call_arguments(message) {
-            return Some(arguments);
-        }
-        if let Some(arguments) = message
-            .pointer("/function_call/arguments")
-            .and_then(Value::as_str)
-        {
-            return Some(arguments.to_owned());
-        }
-    }
-
-    choice
-        .get("text")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+    choice.message().and_then(|message| {
+        let value = serde_json::to_value(message).ok()?;
+        openrouter_tool_call_arguments(&value)
+    })
 }
 
 fn log_indicator_response_diagnostics(request_id: &str, attempt: &str, content: &str) {
@@ -569,12 +570,7 @@ fn openrouter_content_failure_category(envelope: &Value) -> &'static str {
 
     if let Some(content) = message.get("content") {
         match content {
-            Value::Null
-                if message
-                    .get("reasoning")
-                    .and_then(Value::as_str)
-                    .is_some_and(|reasoning| !reasoning.is_empty()) =>
-            {
+            Value::Null if has_openrouter_reasoning(message) => {
                 return "reasoning_only_response";
             }
             Value::Null => return "null_message_content",
@@ -593,6 +589,21 @@ fn openrouter_content_failure_category(envelope: &Value) -> &'static str {
     "missing_text_content"
 }
 
+fn has_openrouter_reasoning(message: &Value) -> bool {
+    ["reasoning", "reasoning_content", "reasoning_text"]
+        .iter()
+        .any(|field| {
+            message
+                .get(field)
+                .and_then(Value::as_str)
+                .is_some_and(|reasoning| !reasoning.is_empty())
+        })
+        || message
+            .get("reasoning_details")
+            .and_then(Value::as_array)
+            .is_some_and(|details| !details.is_empty())
+}
+
 fn log_openrouter_content_details(
     request_id: &str,
     attempt: &str,
@@ -601,9 +612,18 @@ fn log_openrouter_content_details(
 ) {
     let choice = envelope.pointer("/choices/0");
     let message = choice.and_then(|choice| choice.get("message"));
-    let reasoning = message
-        .and_then(|message| message.get("reasoning"))
-        .and_then(Value::as_str);
+    let reasoning_bytes = message.map_or(0, |message| {
+        ["reasoning", "reasoning_content", "reasoning_text"]
+            .iter()
+            .filter_map(|field| message.get(field).and_then(Value::as_str))
+            .map(str::len)
+            .sum::<usize>()
+            + message
+                .get("reasoning_details")
+                .and_then(Value::as_array)
+                .map_or(0, |details| details.len())
+    });
+    let reasoning_present = message.is_some_and(has_openrouter_reasoning);
     let finish_reason = choice
         .and_then(|choice| choice.get("finish_reason"))
         .and_then(Value::as_str)
@@ -629,8 +649,7 @@ fn log_openrouter_content_details(
         .map_or(0, Vec::len);
     eprintln!(
         "OpenRouter content diagnostics: request_id={request_id} attempt={attempt} response_bytes={response_bytes} finish_reason={finish_reason} completion_tokens={completion_tokens} reasoning_tokens={reasoning_tokens} reasoning_present={} reasoning_bytes={} tool_call_count={tool_call_count}",
-        reasoning.is_some(),
-        reasoning.map_or(0, str::len),
+        reasoning_present, reasoning_bytes,
     );
 }
 
@@ -967,56 +986,98 @@ mod tests {
 
     #[test]
     fn reads_openrouter_content_as_text_blocks_or_tool_arguments() {
-        let text_blocks = json!({
-            "choices": [{
-                "message": {
-                    "content": [
-                        {"type": "text", "text": "{\"kind\":"},
-                        {"type": "text", "text": "\"proposal\"}"}
-                    ]
-                }
-            }]
-        });
+        let text_blocks = completion_response(json!([
+            {"type": "text", "text": "{\"kind\":"},
+            {"type": "text", "text": "\"proposal\"}"}
+        ]));
         assert_eq!(
             extract_openrouter_content(&text_blocks).as_deref(),
             Some("{\"kind\":\"proposal\"}")
         );
 
         let tool_arguments = json!({
-            "choices": [{
-                "message": {
-                    "tool_calls": [{
-                        "function": {"arguments": "{\"kind\":\"proposal\"}"}
-                    }]
-                }
-            }]
+            "tool_calls": [{"function": {"arguments": "{\"kind\":\"proposal\"}"}}]
         });
         assert_eq!(
-            extract_openrouter_content(&tool_arguments).as_deref(),
+            openrouter_tool_call_arguments(&tool_arguments).as_deref(),
             Some("{\"kind\":\"proposal\"}")
         );
     }
 
     #[test]
     fn identifies_reasoning_only_responses_without_exposing_reasoning_text() {
-        let response = json!({
-            "choices": [{
-                "finish_reason": "length",
-                "message": {
-                    "content": null,
-                    "reasoning": "private reasoning"
-                }
-            }],
-            "usage": {
-                "completion_tokens": 4096,
-                "completion_tokens_details": {"reasoning_tokens": 4096}
-            }
-        });
+        let response = completion_response_with_content_and_reasoning(
+            Value::Null,
+            Some("private reasoning"),
+            Some("length"),
+        );
+        let raw_response = serde_json::to_value(&response).unwrap();
         assert_eq!(
-            openrouter_content_failure_category(&response),
+            openrouter_content_failure_category(&raw_response),
             "reasoning_only_response"
         );
         assert!(extract_openrouter_content(&response).is_none());
+        assert_eq!(
+            response.choices[0].reasoning(),
+            Some("private reasoning"),
+            "the SDK retains reasoning separately from the answer"
+        );
+    }
+
+    #[test]
+    fn sdk_request_keeps_reasoning_enabled_with_a_separate_answer_budget() {
+        let config = OpenRouterConfig {
+            endpoint: "https://openrouter.ai/api/v1/chat/completions".to_owned(),
+            model: "test/model".to_owned(),
+            api_key_env: "OPENROUTER_API_KEY".to_owned(),
+            timeout_seconds: 120,
+            max_context_tokens: 16_000,
+            max_output_tokens: 4096,
+            http_referer: "http://localhost".to_owned(),
+            x_title: "Backtesting agent test".to_owned(),
+        };
+        let request = build_indicator_request(&config, "system", "prompt").unwrap();
+        let request = serde_json::to_value(request).unwrap();
+        assert_eq!(request["max_tokens"], 8192);
+        assert_eq!(request["reasoning"]["max_tokens"], 4096);
+        assert_ne!(request["reasoning"]["max_tokens"], 0);
+        assert_eq!(request["response_format"]["type"], "json_object");
+    }
+
+    fn completion_response(content: Value) -> CompletionsResponse {
+        completion_response_with_content_and_reasoning(content, None, Some("stop"))
+    }
+
+    fn completion_response_with_content_and_reasoning(
+        content: Value,
+        reasoning: Option<&str>,
+        finish_reason: Option<&str>,
+    ) -> CompletionsResponse {
+        let mut message = json!({
+            "role": "assistant",
+            "content": content,
+        });
+        if let Some(reasoning) = reasoning {
+            message["reasoning"] = Value::String(reasoning.to_owned());
+        }
+        serde_json::from_value(json!({
+            "id": "test-completion",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "test/model",
+            "choices": [{
+                "index": 0,
+                "finish_reason": finish_reason,
+                "message": message
+            }],
+            "usage": {
+                "prompt_tokens": 1,
+                "completion_tokens": 4096,
+                "total_tokens": 4097,
+                "completion_tokens_details": {"reasoning_tokens": 4096}
+            }
+        }))
+        .unwrap()
     }
 
     #[test]

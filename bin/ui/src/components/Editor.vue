@@ -36,7 +36,6 @@ import {
 import {
   cancelAgentOperation,
   createAgentOperation,
-  deleteLocalAgentData,
   getAgentOperation,
   submitAgentApproval,
   verifyProposalHash,
@@ -157,7 +156,6 @@ const statusKind = ref<"success" | "error" | "info">("info");
 const agentInput = ref("");
 const agentStatus = ref<"ready" | "submitted">("ready");
 const agentConversationLocale = ref("en");
-const deleteAgentDataOpen = ref(false);
 const agentOperationId = ref<string | null>(null);
 const agentStopRequested = ref(false);
 const pendingAgentProposal = ref<PendingAgentProposal | null>(null);
@@ -527,35 +525,6 @@ function stopAgentReply() {
   const operationId = agentOperationId.value;
   if (operationId) {
     void cancelAgentOperation(operationId).catch(() => undefined);
-  }
-}
-
-async function confirmDeleteAgentData() {
-  if (agentStatus.value === "submitted") return;
-  agentStatus.value = "submitted";
-  try {
-    await deleteLocalAgentData();
-    pendingAgentProposal.value = null;
-    proposalUndo.value = null;
-    showProposalCode.value = false;
-    agentMessages.value = [
-      {
-        id: "agent-welcome",
-        role: "assistant",
-        parts: [{
-          type: "text",
-          text: "Los metadatos locales y el índice de conocimiento del agente se eliminaron. Los borradores del workspace no se modificaron.",
-        }],
-      },
-    ];
-    deleteAgentDataOpen.value = false;
-  } catch (error) {
-    addAgentMessage(
-      "assistant",
-      error instanceof Error ? error.message : "Could not delete agent data.",
-    );
-  } finally {
-    agentStatus.value = "ready";
   }
 }
 
@@ -1483,21 +1452,6 @@ onUnmounted(() => {
                       </div>
                     </template>
                   </UAlert>
-                  <div class="agent-privacy-notice">
-                    <span>Provider: OpenRouter. Playback classification sends only your request text. Indicator coding may also send indicators.ts, relevant local technical references and, when fixing a failed validation, the generated candidate plus Engine diagnostics. No market data or backtest results are attached.</span>
-                    <div class="agent-proposal-actions">
-                      <UButton
-                        type="button"
-                        size="xs"
-                        color="neutral"
-                        variant="link"
-                        :disabled="agentStatus === 'submitted'"
-                        @click="deleteAgentDataOpen = true"
-                      >
-                        Delete local agent data
-                      </UButton>
-                    </div>
-                  </div>
                   <div
                     v-if="agentMessages.length === 1"
                     class="agent-suggestions"
@@ -1680,35 +1634,6 @@ onUnmounted(() => {
         @click="saveAndClose"
       >
         Save and close
-      </UButton>
-    </template>
-  </UModal>
-  <UModal
-    v-model:open="deleteAgentDataOpen"
-    title="Delete local agent data?"
-    description="This removes agent operation metadata, approvals and the derived local knowledge index. Workspace drafts and active backtests are not changed."
-    :dismissible="agentStatus !== 'submitted'"
-    :close="false"
-    :ui="{ footer: 'justify-end' }"
-  >
-    <template #footer>
-      <UButton
-        type="button"
-        color="neutral"
-        variant="outline"
-        :disabled="agentStatus === 'submitted'"
-        @click="deleteAgentDataOpen = false"
-      >
-        Cancel
-      </UButton>
-      <UButton
-        type="button"
-        color="error"
-        :loading="agentStatus === 'submitted'"
-        :disabled="agentStatus === 'submitted'"
-        @click="confirmDeleteAgentData"
-      >
-        Delete local data
       </UButton>
     </template>
   </UModal>
@@ -1912,15 +1837,6 @@ onUnmounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-}
-
-.agent-privacy-notice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  color: var(--color-muted);
-  font-size: var(--text-chart-legend);
 }
 
 .proposal-code-preview {

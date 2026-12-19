@@ -1,5 +1,8 @@
+use openrouter_rs::{
+    api::chat::{ChatCompletionRequest, Message},
+    types::{ResponseFormat, Role, completion::CompletionsResponse},
+};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 
@@ -133,7 +136,11 @@ async fn interpret_playback_intent(
     );
     let prompt = format!("User request:\n{user_message}");
     let estimated_input_tokens = (system.len() + prompt.len()).div_ceil(3);
-    if estimated_input_tokens.saturating_add(256) > max_context_tokens as usize {
+    let reasoning_token_budget = config.max_output_tokens.clamp(1, 256);
+    let completion_token_budget = reasoning_token_budget.saturating_mul(2);
+    if estimated_input_tokens.saturating_add(completion_token_budget as usize)
+        > max_context_tokens as usize
+    {
         return Err(provider_error(
             "context_limit_exceeded",
             "The request exceeds the configured provider context limit",
@@ -153,22 +160,30 @@ async fn interpret_playback_intent(
                 false,
             )
         })?;
+    let request = ChatCompletionRequest::builder()
+        .model(config.model.clone())
+        .messages(vec![
+            Message::new(Role::System, system),
+            Message::new(Role::User, prompt),
+        ])
+        .temperature(0.0)
+        .max_tokens(completion_token_budget)
+        .reasoning_max_tokens(reasoning_token_budget)
+        .response_format(ResponseFormat::json_object())
+        .build()
+        .map_err(|_| {
+            provider_error(
+                "provider_request_invalid",
+                "Could not build the OpenRouter completion request",
+                false,
+            )
+        })?;
     let response = client
         .post(&config.endpoint)
         .bearer_auth(api_key)
         .header("HTTP-Referer", &config.http_referer)
         .header("X-Title", &config.x_title)
-        .json(&json!({
-            "model": config.model,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": prompt}
-            ],
-            "temperature": 0.0,
-            "max_tokens": config.max_output_tokens.min(256),
-            "reasoning": {"effort": "none", "exclude": true},
-            "response_format": {"type": "json_object"}
-        }))
+        .json(&request)
         .send()
         .await
         .map_err(|error| {
@@ -235,16 +250,17 @@ async fn interpret_playback_intent(
         bytes.extend_from_slice(&chunk);
     }
 
-    let envelope: Value = serde_json::from_slice(&bytes).map_err(|_| {
+    let completion: CompletionsResponse = serde_json::from_slice(&bytes).map_err(|_| {
         provider_error(
             "provider_response_invalid",
-            "Provider returned invalid JSON",
+            "Provider response did not match the completion contract",
             false,
         )
     })?;
-    let content = envelope
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
+    let content = completion
+        .choices
+        .first()
+        .and_then(|choice| choice.content())
         .ok_or_else(|| {
             provider_error(
                 "provider_response_invalid",
@@ -333,6 +349,7 @@ fn provider_error(code: &'static str, message: &str, retryable: bool) -> Provide
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn classifier_output_is_typed_and_range_checked() {

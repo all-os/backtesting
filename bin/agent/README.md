@@ -34,6 +34,12 @@ provider and the types of data that may be sent.
 OpenRouter transport failures and non-success HTTP statuses are logged to
 stderr with only the operation category and, when available, the HTTP status;
 request and response contents are not logged.
+OpenRouter completions use `openrouter-rs` typed request/response models.
+Indicator generation uses the configured `max_output_tokens` value as its
+reasoning-token limit and allows an equal additional completion budget for the
+answer. Playback classification uses a smaller, separately bounded budget.
+Reasoning stays separate from the answer and is never treated as indicator code
+or written to logs.
 
 The service creates its SQLite database at `bin/agent/data/agent.sqlite3` by
 default. Set `AGENT_DATABASE` to use another local path. Database files are
