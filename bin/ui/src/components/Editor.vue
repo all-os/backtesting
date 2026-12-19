@@ -34,6 +34,10 @@ import {
   type WorkspaceFileId,
 } from "@/services/workspace";
 import {
+  getStatus,
+  undoBacktestRevision,
+} from "@/services/master";
+import {
   cancelAgentOperation,
   createAgentSession,
   createAgentOperation,
@@ -57,6 +61,15 @@ interface PendingAgentProposal {
 
 interface AgentProposalUndo {
   file: WorkspaceFileId;
+  baseContent: string;
+  appliedContent: string;
+  workspaceContent: string;
+  appliedBacktestId: string;
+  appliedRevisionId: string;
+  targetRevisionId: string;
+  undoRequestId: string;
+  undoing: boolean;
+  undone: boolean;
   edits: Array<{ expectedText: string; restoreText: string }>;
 }
 
@@ -642,13 +655,13 @@ async function handleProposalReply(message: string) {
   if (decision === "approve") {
     await applyAgentProposal();
   } else if (decision === "reject") {
-    await rejectAgentProposal();
+    await cancelAgentProposal();
   } else {
     addAgentMessage(
       "assistant",
       agentCopy(
-        "Please confirm clearly with “apply” or “reject”, or use the proposal buttons. No editor changes were made.",
-        "Confirma claramente con «aplicar» o «rechazar», o usa los botones de la propuesta. No se modificó el editor.",
+        "Please confirm clearly with “apply” or “cancel”, or use the proposal buttons. No editor changes were made.",
+        "Confirma claramente con «aplicar» o «cancelar», o usa los botones de la propuesta. No se modificó el editor.",
       ),
     );
   }
@@ -656,16 +669,21 @@ async function handleProposalReply(message: string) {
 
 async function applyAgentProposal() {
   const pending = pendingAgentProposal.value;
-  if (!pending) return;
+  if (!pending || busy.value || props.backtestBusy) return;
   agentStatus.value = "submitted";
+  busy.value = true;
+  let approvalRecorded = false;
   try {
+    const previousDraft = await getWorkspaceDraft();
+    const previousBacktest = await getStatus();
     const prepared = await prepareProposalEdits(pending);
     await submitAgentApproval(
       pending.operationId,
       pending.proposal,
       "approve",
-      "editor.apply",
+      "backtest.activate",
     );
+    approvalRecorded = true;
     const latestDraft = await getWorkspaceDraft();
     if (latestDraft.workspace_revision !== pending.proposal.base_revision) {
       throw new Error("The workspace changed while approval was recorded; proposal is stale.");
@@ -674,14 +692,49 @@ async function applyAgentProposal() {
     if (verifiedAgain.model !== prepared.model) {
       throw new Error("The editor model changed; no proposal edits were applied.");
     }
+    const proposedContent = proposalCode.value;
+    await saveWorkspaceBatch({ indicators: proposedContent });
+    let appliedBacktest: Awaited<ReturnType<typeof applyWorkspace>>;
+    try {
+      await props.beforeApply?.();
+      appliedBacktest = await applyWorkspace();
+    } catch (error) {
+      try {
+        const currentDraft = await getWorkspaceDraft();
+        if (currentDraft.indicators === proposedContent) {
+          await saveWorkspaceBatch({ indicators: previousDraft.indicators });
+        }
+      } catch (rollbackError) {
+        const rollbackMessage =
+          rollbackError instanceof Error
+            ? rollbackError.message
+            : "the previous workspace draft could not be restored";
+        throw new Error(
+          `${error instanceof Error ? error.message : "The proposal could not be applied."} Draft rollback failed: ${rollbackMessage}`,
+        );
+      }
+      throw error;
+    }
+    const backtestId = appliedBacktest.backtest.backtest_id;
+    if (!backtestId) throw new Error("Master did not return the applied backtest.");
     prepared.model.pushEditOperations(
       [],
       prepared.edits,
       () => null,
     );
     sources.indicators = prepared.model.getValue();
+    savedSources.indicators = sources.indicators;
     proposalUndo.value = {
       file: "indicators",
+      baseContent: pending.baseContent,
+      appliedContent: prepared.model.getValue(),
+      workspaceContent: previousDraft.indicators,
+      appliedBacktestId: backtestId,
+      appliedRevisionId: appliedBacktest.revision_id,
+      targetRevisionId: previousBacktest.revision_id,
+      undoRequestId: crypto.randomUUID(),
+      undoing: false,
+      undone: false,
       edits: pending.proposal.files[0]!.edits.map((edit) => ({
         expectedText: edit.replacement_text,
         restoreText: edit.expected_text,
@@ -690,18 +743,20 @@ async function applyAgentProposal() {
     pendingAgentProposal.value = null;
     showProposalCode.value = false;
     statusKind.value = "success";
-    statusMessage.value = "Proposal applied to the editor only; it is still unsaved and inactive.";
+    statusMessage.value = "Proposal applied and activated in Master.";
     addAgentMessage(
       "assistant",
       agentCopy(
-        "Applied to indicators.ts in the editor. The change is still unsaved and has not been activated.",
-        "Se aplicó a indicators.ts en el editor. El cambio sigue sin guardarse y no se ha activado.",
+        "Applied and activated in Master. Use Undo below to restore the previous backtest revision.",
+        "Se aplicó y activó en Master. Usa Undo aquí abajo para restaurar la revisión anterior del backtest.",
       ),
     );
+    emit("applied", backtestId);
   } catch (error) {
     if (
-      error instanceof Error &&
-      /changed|stale|hash|range|expected text/i.test(error.message)
+      approvalRecorded ||
+      (error instanceof Error &&
+        /changed|stale|hash|range|expected text/i.test(error.message))
     ) {
       pendingAgentProposal.value = null;
       showProposalCode.value = false;
@@ -713,6 +768,7 @@ async function applyAgentProposal() {
         : agentCopy("The proposal could not be applied.", "No se pudo aplicar la propuesta."),
     );
   } finally {
+    busy.value = false;
     agentStatus.value = "ready";
   }
 }
@@ -777,24 +833,24 @@ async function prepareProposalEdits(pending: PendingAgentProposal) {
   return { model, edits };
 }
 
-async function rejectAgentProposal() {
+async function cancelAgentProposal() {
   const pending = pendingAgentProposal.value;
-  if (!pending) return;
+  if (!pending || agentStatus.value !== "ready" || busy.value) return;
   agentStatus.value = "submitted";
   try {
     await submitAgentApproval(
       pending.operationId,
       pending.proposal,
       "reject",
-      "editor.apply",
+      "backtest.activate",
     );
     pendingAgentProposal.value = null;
     showProposalCode.value = false;
     addAgentMessage(
       "assistant",
       agentCopy(
-        "Proposal rejected. The editor was left unchanged.",
-        "Se rechazó la propuesta. El editor no se modificó.",
+        "Proposal cancelled. The editor was left unchanged.",
+        "Se canceló la propuesta. El editor no se modificó.",
       ),
     );
   } catch (error) {
@@ -802,17 +858,83 @@ async function rejectAgentProposal() {
       "assistant",
       error instanceof Error
         ? error.message
-        : agentCopy("The proposal could not be rejected.", "No se pudo rechazar la propuesta."),
+        : agentCopy("The proposal could not be cancelled.", "No se pudo cancelar la propuesta."),
     );
   } finally {
     agentStatus.value = "ready";
   }
 }
 
-function undoAgentProposal() {
+async function undoAgentProposal() {
   const undo = proposalUndo.value;
-  if (!undo) return;
+  if (!undo || undo.undone || undo.undoing || props.backtestBusy) return;
+  undo.undoing = true;
+  busy.value = true;
+  agentStatus.value = "submitted";
+  try {
+    await props.beforeApply?.();
+    const backtest = await undoBacktestRevision(
+      undo.appliedBacktestId,
+      undo.appliedRevisionId,
+      undo.targetRevisionId,
+      undo.undoRequestId,
+    );
+    const backtestId = backtest.backtest_id;
+    if (!backtestId) throw new Error("Master did not return the restored backtest.");
+
+    undo.undone = true;
+    restoreAgentProposalInEditor(undo);
+    try {
+      const currentDraft = await getWorkspaceDraft();
+      if (currentDraft.indicators === undo.appliedContent) {
+        await saveWorkspaceBatch({ indicators: undo.workspaceContent });
+        savedSources.indicators = undo.workspaceContent;
+      } else {
+        savedSources.indicators = currentDraft.indicators;
+      }
+    } catch (error) {
+      statusKind.value = "error";
+      statusMessage.value =
+        `Master restored the previous backtest, but the workspace draft could not be synchronized: ${
+          error instanceof Error ? error.message : "workspace error"
+        }`;
+    }
+    emit("applied", backtestId);
+    addAgentMessage(
+      "assistant",
+      agentCopy(
+        "Undo completed. Master restored the previous backtest revision.",
+        "Undo completado. Master restauró la revisión anterior del backtest.",
+      ),
+    );
+  } catch (error) {
+    statusKind.value = "error";
+    statusMessage.value =
+      error instanceof Error ? error.message : "The proposal could not be undone.";
+    addAgentMessage(
+      "assistant",
+      error instanceof Error ? error.message : "The proposal could not be undone.",
+    );
+  } finally {
+    undo.undoing = false;
+    busy.value = false;
+    agentStatus.value = "ready";
+  }
+}
+
+function restoreAgentProposalInEditor(undo: AgentProposalUndo) {
   const model = modelForFile(undo.file);
+  if (model.getValue() === undo.appliedContent) {
+    model.pushEditOperations(
+      [],
+      [{ range: model.getFullModelRange(), text: undo.baseContent }],
+      () => null,
+    );
+    sources[undo.file] = model.getValue();
+    statusKind.value = "success";
+    statusMessage.value = "The proposal change was undone.";
+    return;
+  }
   const inverseEdits: monaco.editor.IIdentifiedSingleEditOperation[] = [];
   for (const edit of undo.edits) {
     if (!edit.expectedText) {
@@ -833,7 +955,6 @@ function undoAgentProposal() {
   }
   model.pushEditOperations([], inverseEdits, () => null);
   sources[undo.file] = model.getValue();
-  proposalUndo.value = null;
   statusKind.value = "success";
   statusMessage.value = "The proposal change was undone without removing later edits.";
 }
@@ -1462,41 +1583,74 @@ onUnmounted(() => {
               <template #footer>
                 <div class="agent-chat-footer">
                   <UAlert
-                    v-if="pendingAgentProposal"
+                    v-if="pendingAgentProposal || proposalUndo"
                     color="info"
                     variant="subtle"
-                    title="Indicator proposal ready"
-                    description="Review the complete diff before applying it to the editor. It will remain unsaved and inactive."
+                    :title="
+                      pendingAgentProposal
+                        ? 'Indicator proposal ready'
+                        : proposalUndo?.undone
+                          ? 'Indicator proposal undone'
+                          : 'Indicator proposal applied'
+                    "
+                    :description="
+                      pendingAgentProposal
+                        ? 'Review the diff. Apply saves the proposal and activates it in Master.'
+                        : proposalUndo?.undone
+                          ? 'The previous backtest revision and editor code have been restored.'
+                          : 'The proposal is active in Master. Undo it to restore the previous revision.'
+                    "
                   >
                     <template #actions>
                       <div class="agent-proposal-actions">
+                        <template v-if="pendingAgentProposal">
+                          <UButton
+                            type="button"
+                            size="xs"
+                            color="neutral"
+                            variant="outline"
+                            @click="viewProposalInCode"
+                          >
+                            View in Code
+                          </UButton>
+                          <UButton
+                            type="button"
+                            size="xs"
+                            color="neutral"
+                            variant="ghost"
+                            :disabled="agentStatus !== 'ready' || busy"
+                            @click="cancelAgentProposal"
+                          >
+                            Cancel
+                          </UButton>
+                          <UButton
+                            type="button"
+                            size="xs"
+                            color="primary"
+                            :disabled="
+                              agentStatus !== 'ready' || busy || backtestBusy
+                            "
+                            @click="applyAgentProposal"
+                          >
+                            Apply
+                          </UButton>
+                        </template>
                         <UButton
+                          v-else
                           type="button"
                           size="xs"
                           color="neutral"
                           variant="outline"
-                          @click="viewProposalInCode"
+                          :loading="proposalUndo?.undoing"
+                          :disabled="
+                            proposalUndo?.undone ||
+                            proposalUndo?.undoing ||
+                            busy ||
+                            backtestBusy
+                          "
+                          @click="undoAgentProposal"
                         >
-                          View in Code
-                        </UButton>
-                        <UButton
-                          type="button"
-                          size="xs"
-                          color="primary"
-                          :disabled="agentStatus !== 'ready'"
-                          @click="applyAgentProposal"
-                        >
-                          Apply to editor
-                        </UButton>
-                        <UButton
-                          type="button"
-                          size="xs"
-                          color="neutral"
-                          variant="ghost"
-                          :disabled="agentStatus !== 'ready'"
-                          @click="rejectAgentProposal"
-                        >
-                          Reject
+                          Undo
                         </UButton>
                       </div>
                     </template>
@@ -1577,22 +1731,24 @@ onUnmounted(() => {
                   </UButton>
                   <UButton
                     type="button"
-                    size="xs"
-                    color="primary"
-                    :disabled="agentStatus !== 'ready'"
-                    @click="applyAgentProposal"
+                      size="xs"
+                      color="neutral"
+                      variant="ghost"
+                      :disabled="agentStatus !== 'ready' || busy"
+                    @click="cancelAgentProposal"
                   >
-                    Apply to editor
+                    Cancel
                   </UButton>
                   <UButton
                     type="button"
-                    size="xs"
-                    color="neutral"
-                    variant="ghost"
-                    :disabled="agentStatus !== 'ready'"
-                    @click="rejectAgentProposal"
+                      size="xs"
+                      color="primary"
+                      :disabled="
+                        agentStatus !== 'ready' || busy || backtestBusy
+                      "
+                    @click="applyAgentProposal"
                   >
-                    Reject
+                    Apply
                   </UButton>
                 </div>
               </div>
@@ -1607,17 +1763,6 @@ onUnmounted(() => {
               class="monaco-host"
               :class="{ 'monaco-host--hidden': showProposalCode && pendingAgentProposal }"
             />
-            <div v-if="proposalUndo" class="proposal-undo">
-              <UButton
-                type="button"
-                size="xs"
-                color="neutral"
-                variant="outline"
-                @click="undoAgentProposal"
-              >
-                Undo agent change
-              </UButton>
-            </div>
             <div v-if="statusMessage || diagnostics.length" class="editor-status">
               <UAlert
                 v-if="statusMessage"
@@ -1942,11 +2087,6 @@ onUnmounted(() => {
 .proposal-diff summary {
   padding: 10px 14px;
   cursor: pointer;
-}
-
-.proposal-undo {
-  padding: 8px 12px;
-  border-top: 1px solid var(--color-border);
 }
 
 .agent-suggestions {

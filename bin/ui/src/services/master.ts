@@ -363,6 +363,26 @@ export async function createBacktest(
   );
 }
 
+export async function undoBacktestRevision(
+  expectedBacktestId: string,
+  expectedRevisionId: string,
+  targetRevisionId: string,
+  idempotencyKey: string,
+): Promise<MasterView> {
+  return parseMasterView(
+    await requestJson("/master/undo", {
+      method: "POST",
+      body: JSON.stringify({
+        expected_backtest_id: expectedBacktestId,
+        expected_revision_id: expectedRevisionId,
+        target_revision_id: targetRevisionId,
+        idempotency_key: idempotencyKey,
+      }),
+      signal: AbortSignal.timeout(50_000),
+    }),
+  );
+}
+
 export async function navigate(
   direction: "next" | "prev",
   idempotencyKey: string,

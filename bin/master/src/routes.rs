@@ -14,6 +14,7 @@ pub fn app(state: Arc<AppState>) -> Router {
             "/master/create-backtest",
             post(handlers::create_backtest::create_backtest),
         )
+        .route("/master/undo", post(handlers::undo::undo))
         .route("/master/datasets", get(handlers::datasets::list))
         .route("/master/next", post(handlers::next::next))
         .route("/master/prev", post(handlers::prev::prev))

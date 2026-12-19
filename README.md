@@ -80,7 +80,9 @@ El flujo es **Guardar → Validar → Aplicar y reiniciar**. Aplicar calcula un 
 Al pedir a `/agent` un indicador, el agente valida cada candidato contra el
 Engine antes de mostrarlo. Si falla, usa los diagnósticos para corregirlo y
 reintenta dentro del tiempo límite de la operación. La validación no guarda ni
-activa el código; el usuario sigue aprobando su aplicación al editor.
+activa el código. Al aprobar la propuesta con Apply en el chat, la UI guarda la
+revisión y la activa; Undo reactiva en Master la revisión anterior y restaura el
+borrador del editor cuando no hubo cambios posteriores.
 
 El Engine sirve la API del editor en el puerto `WORKSPACE_PORT` (por defecto `3101`):
 
@@ -89,6 +91,11 @@ El Engine sirve la API del editor en el puerto `WORKSPACE_PORT` (por defecto `31
 - `POST /workspace/validate` (acepta opcionalmente `indicators` para validar un candidato sin guardarlo)
 - `POST /workspace/apply`
 - `GET /workspace/revisions/<revision_id>/visuals`: manifiesto de estilos visuales declarativos de la revisión activa.
+
+Master expone `POST /master/undo` para reactivar una revisión anterior. La
+petición incluye el backtest y la revisión activos esperados, la revisión
+destino y una clave de idempotencia; Master rechaza el undo si el estado activo
+cambió.
 
 En desarrollo, Vite proxya `/workspace/*` a `WORKSPACE_URL` (por defecto `http://127.0.0.1:3101`). En producción, el proxy del mismo origen de la UI debe enviar `/workspace/*` al Engine y **no exponer directamente el puerto de control**. Cada sandbox debe tener su propio `BACKTEST_WORKSPACE_DIR` persistente; no se debe compartirlo entre usuarios. El Engine y Master también deben pertenecer al mismo sandbox/tenant.
 

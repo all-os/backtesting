@@ -729,7 +729,7 @@ impl AppState {
         loaded: dataset::LoadedDataset,
         revision_id: String,
     ) -> Result<BacktestView> {
-        self.activate_revision_inner(request_id, symbol, Some(loaded), revision_id)
+        self.activate_revision_inner(request_id, symbol, Some(loaded), revision_id, None, None)
             .await?
             .context("dataset activation unexpectedly used the in-memory fast path")
     }
@@ -741,8 +741,54 @@ impl AppState {
         symbol: String,
         revision_id: String,
     ) -> Result<Option<BacktestView>> {
-        self.activate_revision_inner(request_id, symbol, None, revision_id)
+        self.activate_revision_inner(request_id, symbol, None, revision_id, None, None)
             .await
+    }
+
+    /// Reactivates a prior revision only if the expected revision is still active.
+    pub async fn undo_revision(
+        &self,
+        request_id: Uuid,
+        expected_backtest_id: Uuid,
+        expected_revision_id: &str,
+        target_revision_id: &str,
+    ) -> Result<BacktestView> {
+        let expected_revision_id = validate_revision_id(expected_revision_id)?;
+        let target_revision_id = validate_revision_id(target_revision_id)?;
+        ensure!(
+            expected_revision_id != target_revision_id,
+            "there is no revision change to undo"
+        );
+
+        let symbol = {
+            let snapshot = self.snapshot.lock().await;
+            ensure!(
+                matches!(snapshot.status, BacktestStatus::Ready),
+                "there is no active backtest to undo"
+            );
+            snapshot
+                .symbol
+                .clone()
+                .context("active backtest has no symbol")?
+        };
+
+        if let Some(view) = self
+            .activation_result_for_revision(request_id, &symbol, &target_revision_id)
+            .await?
+        {
+            return Ok(view);
+        }
+
+        self.activate_revision_inner(
+            request_id,
+            symbol,
+            None,
+            target_revision_id,
+            Some(expected_backtest_id),
+            Some(&expected_revision_id),
+        )
+        .await?
+        .context("undo unexpectedly required loading a different dataset")
     }
 
     async fn activate_revision_inner(
@@ -751,6 +797,8 @@ impl AppState {
         symbol: String,
         loaded: Option<dataset::LoadedDataset>,
         revision_id: String,
+        expected_current_backtest_id: Option<Uuid>,
+        expected_current_revision_id: Option<&str>,
     ) -> Result<Option<BacktestView>> {
         let revision_id = validate_revision_id(&revision_id)?;
         let operation = activation_operation(&symbol, &revision_id);
@@ -771,6 +819,18 @@ impl AppState {
                 "cannot replace the backtest while cursor replay is running"
             );
             if self.cursor_request(request_id, &operation)?.is_none() {
+                if let Some(expected_backtest_id) = expected_current_backtest_id {
+                    ensure!(
+                        current.backtest_id == Some(expected_backtest_id),
+                        "active backtest changed before undo"
+                    );
+                }
+                if let Some(expected_revision_id) = expected_current_revision_id {
+                    ensure!(
+                        current.revision_id == expected_revision_id,
+                        "active revision changed before undo"
+                    );
+                }
                 self.ensure_no_pending_operation()?;
                 let (candles, dataset_sha256) = match loaded {
                     Some(loaded) => {
@@ -4721,6 +4781,100 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&original_candles, &snapshot.candles));
         assert_eq!(snapshot.dataset_sha256.as_deref(), Some("test-dataset"));
         drop(snapshot);
+        drop(state);
+        clear_test_prefix(&prefix);
+    }
+
+    #[tokio::test]
+    async fn undo_revision_reactivates_the_target_only_when_the_expected_revision_is_active() {
+        let prefix = temporary_redis_prefix();
+        let state = std::sync::Arc::new(open_test_state(prefix.clone()));
+        let initial_activation_state = std::sync::Arc::clone(&state);
+        let initial_activation = tokio::spawn(async move {
+            initial_activation_state
+                .activate(
+                    Uuid::new_v4(),
+                    "TEST".to_string(),
+                    dataset::LoadedDataset {
+                        candles: vec![Candle {
+                            timestamp: 1,
+                            open: 1.0,
+                            high: 1.0,
+                            low: 1.0,
+                            close: 1.0,
+                            volume: 1.0,
+                        }],
+                        sha256: "test-dataset".to_string(),
+                    },
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        process_pending(&state).await;
+        let initial_view = initial_activation.await.unwrap().unwrap();
+
+        let applied_revision = "c".repeat(64);
+        let apply_request_id = Uuid::new_v4();
+        let apply_state = std::sync::Arc::clone(&state);
+        let apply = tokio::spawn(async move {
+            apply_state
+                .activate_revision_from_memory(
+                    apply_request_id,
+                    "TEST".to_string(),
+                    applied_revision,
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        process_pending(&state).await;
+        let applied_view = apply.await.unwrap().unwrap().unwrap();
+
+        let undo_request_id = Uuid::new_v4();
+        let undo_state = std::sync::Arc::clone(&state);
+        let expected_revision_id = applied_view.revision_id.clone();
+        let target_revision_id = initial_view.revision_id.clone();
+        let undo = tokio::spawn(async move {
+            undo_state
+                .undo_revision(
+                    undo_request_id,
+                    applied_view.backtest_id.unwrap(),
+                    &expected_revision_id,
+                    &target_revision_id,
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        process_pending(&state).await;
+        let undone_view = undo.await.unwrap().unwrap();
+        assert_eq!(undone_view.revision_id, initial_view.revision_id);
+        assert_ne!(undone_view.backtest_id, initial_view.backtest_id);
+
+        let retried = state
+            .undo_revision(
+                undo_request_id,
+                applied_view.backtest_id.unwrap(),
+                &applied_view.revision_id,
+                &initial_view.revision_id,
+            )
+            .await
+            .unwrap();
+        assert_eq!(retried.backtest_id, undone_view.backtest_id);
+
+        let stale_undo = state
+            .undo_revision(
+                Uuid::new_v4(),
+                undone_view.backtest_id.unwrap(),
+                &applied_view.revision_id,
+                &initial_view.revision_id,
+            )
+            .await;
+        assert!(
+            stale_undo
+                .unwrap_err()
+                .to_string()
+                .contains("active revision changed")
+        );
+
         drop(state);
         clear_test_prefix(&prefix);
     }

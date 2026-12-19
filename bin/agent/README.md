@@ -142,10 +142,9 @@ warning-only mode as meeting the memory acceptance criterion.
   Tokio task. Intent routing stays local except for the existing message-only
   provider fallback for unclear playback-like requests; this avoids sending
   every prompt to a remote provider.
-- The UI applies an approved proposal atomically to Monaco after rechecking the
-  workspace revision, file hash, Monaco model version, ranges, and expected
-  text. Applying to the editor does not save or activate it. The user must
-  separately save/validate and explicitly activate code.
+- The UI applies an approved proposal after rechecking the workspace revision,
+  file hash, Monaco model version, ranges, and expected text. Apply saves and
+  activates the revision; Undo asks Master to reactivate the prior revision.
 - Indicator proposals are validated by the local Engine before they are shown
   for approval. Failed diagnostics are sent back to the generator for repair and
   revalidation, without saving candidate code to the workspace. The operation's
