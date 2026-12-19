@@ -48,8 +48,8 @@ const FLOATING_SIZE_OPTIONS: {
   label: string;
   icon: string;
 }[] = [
-  { value: "medium", label: "Medium", icon: "i-lucide-square" },
-  { value: "large", label: "Large", icon: "i-lucide-circle" },
+  { value: "medium", label: "Medium", icon: "i-lucide-minus" },
+  { value: "large", label: "Large", icon: "i-lucide-plus" },
 ];
 const FLOATING_SIZE_DIMENSIONS: Record<
   FloatingSize,
@@ -187,13 +187,6 @@ const floatingEditorMenuItems = computed<DropdownMenuItem[][]>(() => {
       label: "Dock editor",
       icon: "i-lucide-panel-right",
       onSelect: toggleFloating,
-    },
-    {
-      label: "Close editor",
-      icon: "i-lucide-x",
-      onSelect: () => {
-        isOpen.value = false;
-      },
     },
   ]);
   return groups;
@@ -870,20 +863,6 @@ onUnmounted(() => {
   >
     <template #body>
       <div class="editor-workbench">
-        <UButton
-          v-if="!isFloating"
-          type="button"
-          class="editor-close-ear"
-          color="neutral"
-          variant="outline"
-          size="sm"
-          square
-          aria-label="Close editor"
-          title="Close editor"
-          @click="isOpen = false"
-        >
-          <span class="editor-close-ear-grip" aria-hidden="true" />
-        </UButton>
         <div class="editor-surface">
           <div
             class="editor-tabbar"
@@ -988,6 +967,16 @@ onUnmounted(() => {
                   title="Editor actions"
                 />
               </UDropdownMenu>
+              <UButton
+                type="button"
+                size="xs"
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-x"
+                aria-label="Close editor"
+                title="Close editor"
+                @click="isOpen = false"
+              />
             </div>
           </div>
           <div
@@ -1166,39 +1155,6 @@ onUnmounted(() => {
   min-height: 0;
   overflow: visible;
   background: transparent;
-}
-
-.editor-close-ear {
-  position: absolute;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  top: 50%;
-  left: -20px;
-  width: 20px;
-  min-width: 20px;
-  height: 52px;
-  min-height: 52px;
-  padding: 0;
-  transform: translateY(-50%);
-  border-right: 0;
-  border-radius: 8px 0 0 8px;
-  background: var(--color-surface);
-  color: var(--color-muted);
-}
-
-.editor-close-ear:hover {
-  background: var(--color-featured-surface);
-  color: var(--color-text);
-}
-
-.editor-close-ear-grip {
-  display: block;
-  width: 2px;
-  height: 18px;
-  border-radius: 999px;
-  background: currentColor;
 }
 
 .editor-surface {
