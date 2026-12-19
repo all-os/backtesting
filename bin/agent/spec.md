@@ -12,28 +12,56 @@ El agente es una herramienta de asistencia para backtesting. La validación
 técnica de un componente no garantiza su rentabilidad ni constituye
 asesoramiento financiero.
 
-## 2. Alcance y entregas
+## 2. Idioma y comunicación
+
+- El agente debe aceptar solicitudes en cualquier idioma, sin una lista fija de
+  idiomas permitidos ni patrones de comandos limitados a español o inglés.
+- Debe interpretar la intención de la solicitud y responder en el mismo idioma
+  que la persona utilizó más recientemente. Una preferencia de idioma indicada
+  explícitamente por el usuario tiene prioridad.
+- Las preguntas de confirmación, los mensajes de estado, los errores y las
+  explicaciones —incluida la pregunta sobre aplicar un indicador— deben
+  expresarse en ese idioma. El código TypeScript y los identificadores del
+  contrato no se traducen; los comentarios pueden seguir el idioma del usuario.
+- Si no puede identificar el idioma con suficiente confianza, debe responder en
+  inglés por defecto y pedir aclaración en inglés si la necesita.
+- Las acciones del backtest deben convertirse a operaciones internas
+  independientes del idioma; por ejemplo, las expresiones equivalentes a
+  «siguiente» deben activar `next` en cualquier idioma.
+- El modelo configurado a través de OpenCode debe evaluarse con solicitudes
+  multilingües. Si una petición no se entiende, el agente debe reconocerlo y
+  pedir que se reformule, en vez de adivinar una acción.
+
+## 3. Alcance y entregas
 
 ### MVP
 
 - Generar y modificar **indicadores TypeScript** compatibles con el contrato
   actual del engine.
+- Proponer cambios en el código del editor, incluyendo inserciones, reemplazos
+  y eliminaciones de líneas en `indicators.ts` y `strategy.ts`. La generación
+  integral de estrategias sigue fuera del MVP.
+- Al crear un indicador, mostrar en el chat una vista previa breve del código,
+  con acceso a la pestaña **Code** para revisar la propuesta completa, y
+  preguntar: «¿Quieres que lo aplique?».
 - Consultar el conocimiento local antes de generar código.
 - Guardar cambios como borrador, validarlos y mostrar al usuario el resultado.
 - Aplicar una revisión únicamente después de recibir confirmación explícita.
+- Controlar la navegación y reproducción del backtest cuando el usuario lo
+  solicite: `prev`, `next`, `play`, `pause`, `speed` y `batch`.
 - Integrarse con el engine mediante una API; no automatizar clics ni modificar
   archivos arbitrarios de la UI.
 
 ### Evolución posterior
 
-1. Generación y edición de estrategias, después de definir sus requisitos de
-   validación y aprobación.
-2. Controles de backtest adicionales, expuestos por una API con operaciones y
-   permisos explícitos.
+1. Diseño y generación integral de estrategias, después de definir sus
+   requisitos de validación y aprobación.
+2. Operaciones adicionales del backtest no incluidas en el MVP, expuestas por
+   una API con operaciones y permisos explícitos.
 3. Automatización de UI solo si no existe una API adecuada y se especifica cómo
    evitar acciones accidentales.
 
-## 3. Tecnología y arquitectura
+## 4. Tecnología y arquitectura
 
 - **Implementación del agente:** Rust.
 - **Asincronía:** Tokio para llamadas de red, acceso a archivos y otras tareas
@@ -64,7 +92,7 @@ a proveedores externos ni copiar sus credenciales: OpenCode gestiona esa
 configuración. Mantener una interfaz desacoplada para el cliente LLM y usar un
 proveedor simulado en pruebas.
 
-## 4. Integración con el backtester
+## 5. Integración con el backtester
 
 El engine ya ofrece estas rutas de workspace en
 `bin/engine/src/workspace/server.ts`:
@@ -72,12 +100,41 @@ El engine ya ofrece estas rutas de workspace en
 - `GET /workspace/files`: devuelve borradores de indicadores, estrategia y
   configuración del agregador.
 - `PUT /workspace/files/indicators` y `PUT /workspace/files/strategy`: guardan
-  código de borrador.
+  el contenido completo del archivo de borrador correspondiente.
 - `PUT /workspace/aggregator`: guarda los timeframes del agregador.
 - `POST /workspace/validate`: comprueba fuentes y tipos de TypeScript; **no**
   ejecuta el componente generado en el sandbox.
 - `POST /workspace/apply`: valida y aplica una revisión al backtest activo.
   Puede cambiar el estado activo, por lo que requiere confirmación del usuario.
+- `GET /master/playback` y `POST /master/playback` (`{"playing": true|false}`):
+  consultan y cambian el estado de reproducción del backtest.
+- `POST /master/prev` y `POST /master/next` (`{"idempotency_key": "<UUID>"}`):
+  mueven el cursor usando el `batch_size` configurado.
+- `POST /master/playback/speed` (`{"speed": 1..100}`): cambia la velocidad.
+- `POST /master/playback/batch-size` (`{"batch_size": 1..100000}`): establece
+  cuántas velas avanzar o retroceder por paso y por iteración de reproducción.
+
+Mapeo de instrucciones:
+
+- «prev» / «anterior»: llamar a `/master/prev`.
+- «next» / «siguiente»: llamar a `/master/next`.
+- «play» / «activa el modo play» / «reanuda»: establecer `playing: true`.
+- «pause» / «pausa» / «detén»: establecer `playing: false`.
+- «speed N» / «velocidad N»: establecer `speed: N`.
+- «batch N» / «lote N»: establecer `batch_size: N`.
+
+La instrucción explícita autoriza estas acciones reversibles y no requiere
+confirmación adicional. Para `prev` y `next`, usar un UUID como clave de
+idempotencia; si hay timeout, reintentar con la misma clave. Si la reproducción
+está activa al navegar, pausarla primero. No cambiar speed ni batch salvo que el
+usuario lo solicite. Validar `speed` en el rango 1–100 y `batch_size` en el rango
+1–100000; no ajustar silenciosamente valores fuera de rango.
+
+Comprobar la respuesta de Master antes de afirmar que una acción tuvo éxito.
+Master puede rechazar `play` si no hay una siguiente vela o si Finish está en
+ejecución; las operaciones de cursor también pueden rechazarse durante Finish o
+un replay. En esos casos, informar el motivo y no afirmar que el estado cambió.
+No simular clics.
 
 Las rutas de borrador actuales son compartidas. Antes de permitir sesiones
 concurrentes del agente y la UI, se debe implementar aislamiento de borradores
@@ -95,7 +152,31 @@ El agente solo puede editar los archivos y la configuración de workspace
 permitidos por el contrato. Debe conservar los cambios del usuario fuera del
 alcance de la solicitud.
 
-## 5. Flujo de trabajo
+Para crear un indicador, el agente debe devolver una propuesta estructurada a la
+UI, no escribir directamente en el workspace. El chat muestra una vista previa
+truncada y una acción «Ver en Code»; esta abre `indicators.ts` en la pestaña
+**Code** y permite revisar el código completo y su diff sin modificar todavía el
+borrador. Debajo de la vista previa, el agente pregunta literalmente:
+«¿Quieres que lo aplique?».
+
+En este contexto, «aplicarlo» significa incorporar el indicador propuesto a
+`indicators.ts` en el editor, no guardarlo en el workspace ni activarlo en el
+backtest. Ante una respuesta afirmativa inequívoca —por ejemplo, «sí»,
+«aplícalo» o «dale»—, el agente aplica el cambio al modelo de Monaco sin pedir
+otra confirmación, conserva el código no relacionado y deja el archivo pendiente
+de guardar. Si la respuesta es negativa, el editor permanece sin cambios; si es
+ambigua, el agente pide aclaración. La UI debe permitir deshacer el cambio.
+
+El agente debe basar la propuesta en el contenido actual y asociarla con una
+versión o hash del archivo. Si el contenido cambia antes de aceptar la propuesta,
+debe actualizarla o pedir resolución; nunca sobrescribir cambios concurrentes.
+Solo las acciones normales de guardar/validar persisten el borrador mediante las
+rutas `PUT` del workspace. Aplicar una revisión al backtest es una operación
+distinta y requiere confirmación explícita. Esto modifica el código mostrado en
+el editor, no la implementación de la UI (`App.vue`, `Editor.vue` u otros
+archivos fuente de la aplicación).
+
+## 6. Flujo de trabajo
 
 1. **Interpretar:** determinar si la solicitud está dentro del alcance y
    aclarar requisitos ambiguos que afecten el código.
@@ -105,21 +186,26 @@ alcance de la solicitud.
    relevantes, incluyendo las versiones compatibles del engine y de las
    librerías.
 4. **Planificar:** resumir qué va a crear o cambiar y qué archivos afectará.
-5. **Generar:** producir TypeScript que respete los contratos, tipos y
-   convenciones del engine.
-6. **Guardar como borrador:** nunca activar código automáticamente.
-7. **Validar:** ejecutar el chequeo de tipos del engine y, cuando esté
-   disponible, la validación aislada en sandbox.
-8. **Presentar:** mostrar el diff, los resultados y cualquier limitación o
-   advertencia.
-9. **Aplicar:** solicitar confirmación explícita y luego usar la operación de
-   aplicación del engine. Informar el identificador de revisión y el resultado.
+5. **Generar propuesta:** producir TypeScript y un cambio estructurado que
+   respete los contratos y convenciones del engine, sin escribirlo directamente
+   al workspace.
+6. **Previsualizar:** mostrar una vista previa breve en el chat y ofrecer abrir
+   el código completo y su diff en la pestaña **Code**. Preguntar «¿Quieres que
+   lo aplique?».
+7. **Aplicar al editor:** solo tras una respuesta afirmativa, modificar el
+   modelo de Monaco y marcarlo como pendiente de guardar. Una respuesta negativa
+   deja el borrador intacto.
+8. **Guardar y validar:** a petición del usuario, persistir el borrador y
+   ejecutar el chequeo de tipos; usar la validación aislada cuando esté
+   disponible.
+9. **Aplicar al backtest:** es una operación separada; requiere confirmación
+   explícita y debe informar el identificador de revisión y el resultado.
 
 Si una etapa falla, explicar el error y mantener el backtest activo sin cambios.
 Los reintentos de operaciones que puedan aplicar una revisión deben ser
 idempotentes.
 
-## 6. Conocimiento y librerías
+## 7. Conocimiento y librerías
 
 - Fuentes iniciales: implementaciones TypeScript del engine, especificaciones
   Markdown de indicadores, plantillas aprobadas y documentación local.
@@ -137,7 +223,7 @@ idempotentes.
 - Evitar duplicados, limitar el tamaño de los documentos indexados y permitir
   eliminar o reconstruir el índice.
 
-## 7. Seguridad, privacidad y permisos
+## 8. Seguridad, privacidad y permisos
 
 - El agente solo puede leer las fuentes necesarias para la solicitud y escribir
   en el workspace autorizado.
@@ -162,7 +248,7 @@ idempotentes.
 - Limitar tamaños de entrada/salida, tiempo de ejecución, reintentos y
   concurrencia; permitir cancelar una operación.
 
-## 8. Requisitos de calidad para indicadores
+## 9. Requisitos de calidad para indicadores
 
 El código generado debe:
 
@@ -180,7 +266,7 @@ corrección financiera. Cuando haya una referencia conocida, añadir pruebas de
 casos normales, bordes y valores esperados; mostrar claramente qué no se pudo
 verificar.
 
-## 9. Recursos y operación
+## 10. Recursos y operación
 
 - **Memoria máxima:** 500 MB para el proceso del agente y sus auxiliares que
   formen parte de su grupo de recursos. Medir el máximo de memoria residente
@@ -196,19 +282,27 @@ verificar.
 - Registrar operaciones, duración, versión del engine/proveedor y errores sin
   almacenar secretos ni contenido privado innecesario.
 
-## 10. Criterios de aceptación del MVP
+## 11. Criterios de aceptación del MVP
 
 1. El agente puede recuperar conocimiento local y generar un indicador que
    compile con el contrato TypeScript vigente.
-2. Puede guardar cambios como borrador sin activar el backtest.
-3. Presenta errores de validación de forma comprensible y no aplica código que
-   no haya superado las comprobaciones requeridas.
-4. Solo aplica una revisión después de una confirmación explícita del usuario.
-5. Un error, timeout o cancelación no activa una revisión parcialmente validada.
-6. Detecta cambios concurrentes del borrador y evita sobrescribirlos en
+2. Muestra una vista previa breve en el chat y permite abrir la propuesta
+   completa en la pestaña **Code**.
+3. Una respuesta afirmativa aplica el indicador a `indicators.ts` en el editor;
+   una negativa no modifica el editor y una respuesta ambigua pide aclaración.
+4. Aplicar el indicador al editor no lo guarda ni lo activa en el backtest.
+5. Puede guardar cambios como borrador sin activar el backtest.
+6. Presenta errores de validación de forma comprensible y no activa en el
+   backtest código que no haya superado las comprobaciones requeridas.
+7. Solo aplica una revisión al backtest después de una confirmación explícita.
+8. Un error, timeout o cancelación no activa una revisión parcialmente validada.
+9. Detecta cambios concurrentes del borrador y evita sobrescribirlos en
    silencio.
-7. No ejecuta código generado fuera del sandbox ni envía secretos al proveedor.
-8. Una prueba de carga demuestra que el proceso del agente se mantiene dentro
-   del límite de 500 MB definido para su grupo de recursos.
-9. La documentación identifica qué validaciones son estáticas y cuáles se
-   ejecutan en sandbox, sin presentarlas como garantía de rentabilidad.
+10. No ejecuta código generado fuera del sandbox ni envía secretos al proveedor.
+11. Una prueba de carga demuestra que el proceso del agente se mantiene dentro
+    del límite de 500 MB definido para su grupo de recursos.
+12. La documentación identifica qué validaciones son estáticas y cuáles se
+    ejecutan en sandbox, sin presentarlas como garantía de rentabilidad.
+13. Comprende solicitudes y ejecuta intenciones equivalentes en distintos
+    idiomas; responde en el idioma detectado y usa inglés cuando no pueda
+    identificarlo.
