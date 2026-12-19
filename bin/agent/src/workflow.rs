@@ -6,6 +6,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::{
+    backtest_status,
     config::Config,
     playback::{self, PlaybackAction},
     provider::{self, ProviderError},
@@ -60,6 +61,16 @@ pub async fn run(
     let task = async {
         store.mark_running(&operation_id)?;
         store.update_stage(&operation_id, "interpret", 10)?;
+        if backtest_status::is_status_request(&request.message) {
+            return run_backtest_status(
+                &config,
+                &store,
+                &operation_id,
+                &request,
+                &mut cancellation,
+            )
+            .await;
+        }
         match playback::resolve_playback_intent(&request.message) {
             playback::PlaybackIntentResolution::Action(action) => {
                 return run_playback(&config, &operation_id, &request, action, &mut cancellation)
@@ -103,6 +114,44 @@ pub async fn run(
             ),
             true,
         ),
+    }
+}
+
+async fn run_backtest_status(
+    config: &Config,
+    store: &Store,
+    operation_id: &str,
+    request: &OperationRequest,
+    cancellation: &mut watch::Receiver<bool>,
+) -> Result<WorkflowOutcome> {
+    store.update_stage(operation_id, "status", 30)?;
+    tokio::select! {
+        _ = cancellation.changed() => {
+            Ok(WorkflowOutcome::failed(
+                "cancelled",
+                localize(&request.locale, "Operation cancelled."),
+                false,
+            ))
+        }
+        result = backtest_status::execute(&config.master, &request.locale) => {
+            match result {
+                Ok(message) => Ok(WorkflowOutcome {
+                    status: "completed",
+                    stage: "completed",
+                    result: Some(json!({"kind": "message", "message": message})),
+                    error: None,
+                }),
+                Err(_) => Ok(WorkflowOutcome::failed(
+                    "master_unavailable",
+                    if request.locale.to_lowercase().starts_with("es") {
+                        "No pude consultar el estado actual del backtest en Master.".to_owned()
+                    } else {
+                        "Could not read the current backtest status from Master.".to_owned()
+                    },
+                    true,
+                )),
+            }
+        }
     }
 }
 

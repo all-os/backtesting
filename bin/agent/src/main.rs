@@ -1,4 +1,5 @@
 mod api;
+mod backtest_status;
 mod config;
 mod knowledge;
 mod playback;

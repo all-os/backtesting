@@ -61,9 +61,11 @@ warning-only mode as meeting the memory acceptance criterion.
 - The service can propose indicator changes, interpret playback controls locally
   (including bounded typo correction and batch percentages), use a consent-gated
   message-only model classifier for unclear playback-like requests, route valid
-  controls to Master, persist explicit proposal approvals, and index prioritized
-  local engine TypeScript, TA-Lib C/header/API/license references, Markdown, and
-  JSON knowledge sources in SQLite/FTS5.
+  controls to Master, answer backtest-status questions through a local read-only
+  Master query (without sending status, market data, or results to a provider),
+  persist explicit proposal approvals, and index prioritized local engine
+  TypeScript, TA-Lib C/header/API/license references, Markdown, and JSON
+  knowledge sources in SQLite/FTS5.
 - The UI applies an approved proposal atomically to Monaco after rechecking the
   workspace revision, file hash, Monaco model version, ranges, and expected
   text. Applying to the editor does not save or activate it. The user must

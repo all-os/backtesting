@@ -193,12 +193,13 @@ const agentMessages = ref<AgentMessage[]>([
     parts: [
       {
         type: "text",
-        text: "¡Hola! Puedo orientarte sobre cómo configurar indicadores, estrategias y validar los cambios de tu backtest. ¿Qué quieres hacer?",
+        text: "¡Hola! Puedo orientarte sobre cómo configurar indicadores, estrategias y validar los cambios de tu backtest, además de consultar su estado actual. ¿Qué quieres hacer?",
       },
     ],
   },
 ]);
 const agentSuggestions = [
+  "¿Cuál es el estado actual del backtest?",
   "¿Cómo creo un indicador?",
   "¿Qué debe devolver la estrategia?",
   "¿Cómo aplico mis cambios?",
