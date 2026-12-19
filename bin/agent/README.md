@@ -23,10 +23,17 @@ The display refreshes every second by default. Pass an interval in seconds to
 change it, for example `./bin/agent/monitor.sh 0.5`.
 
 The launcher creates `bin/agent/config.toml` from the example when needed,
-generates a temporary session token, and starts only the Rust agent. It keeps
-the token in a private runtime directory while running; Vite's `/agent` proxy
-reads it automatically when forwarding requests, so no manual token copying is
-needed. Start the UI separately as usual.
+generates a temporary session token, and starts the Rust agent. With
+`memory.embeddings_enabled = true`, it also creates `bin/agent/.venv` if needed,
+installs the Python embedding dependencies without prompting, and starts the
+loopback-only BGE-M3 service before the agent. It waits for the service health
+check; the first start downloads several GB of model files and can take a while.
+The wait defaults to 30 minutes and can be changed with
+`AGENT_EMBEDDING_STARTUP_TIMEOUT_SECONDS`.
+The launcher reuses an already-running compatible service and stops only the
+embedding process it started. It keeps the token in a private runtime directory
+while running; Vite's `/agent` proxy reads it automatically when forwarding
+requests, so no manual token copying is needed. Start the UI separately as usual.
 To enable actual remote generation, export `OPENROUTER_API_KEY` before starting;
 the launcher never prompts for it. When enabled, requests are sent to OpenRouter
 without a per-request confirmation.
@@ -91,28 +98,18 @@ memories, and memory-analysis progress.
 FTS5 remains enabled and is the fallback. To also use multilingual semantic
 search, the agent can call a separate, loopback-only embedding service. Its
 model and revision are configured under `[memory]`; they are independent of
-`[profiles.development.openrouter]`. The default is disabled so the agent's
-500 MB resource budget is not unexpectedly exceeded.
+`[profiles.development.openrouter]`. The checked-in configuration enables
+embeddings; set `memory.embeddings_enabled = false` to disable them.
 
 The included service uses a pinned BAAI/bge-m3 revision. BGE-M3 is a large model
-and needs several GB of disk and RAM, so run it in a separate process with its
-own resource limits—not inside the agent's 500 MB cgroup. The first launch
-downloads model files from Hugging Face; subsequent launches use the local
-cache. For example:
-
-```sh
-python3 -m venv "$HOME/.venvs/backtesting-memory"
-"$HOME/.venvs/backtesting-memory/bin/python" -m pip install \
-  -r bin/agent/memory/requirements-embeddings.txt
-"$HOME/.venvs/backtesting-memory/bin/python" \
-  bin/agent/memory/embedding_service.py
-```
-
-Then set `memory.embeddings_enabled = true` in `bin/agent/config.toml` and start
-the agent. Keep the configured model ID, revision, and dimensions aligned with
-the service. The service listens only on `127.0.0.1:3210`, accepts the
-OpenAI-style `/v1/embeddings` request used by the agent (including a revision
-field to verify the pinned model), and does not log input text.
+and needs several GB of disk and RAM. When embeddings are enabled,
+`run.sh` creates a local Python virtual environment, installs the dependencies,
+and launches the service as a separate process before starting the agent. The
+first launch needs network access to download model files from Hugging Face;
+subsequent launches use the local cache. The service listens only on
+`127.0.0.1:3210`, accepts the OpenAI-style `/v1/embeddings` request used by the
+agent (including a revision field to verify the pinned model), and does not log
+input text.
 
 On first semantic retrieval, existing memories are embedded in bounded batches
 and their vectors are saved in SQLite. New and edited memories are embedded on

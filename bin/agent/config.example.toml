@@ -29,7 +29,7 @@ metadata_retention_days = 30
 max_source_bytes_per_file = 262144
 
 [memory]
-embeddings_enabled = false
+embeddings_enabled = true
 auto_learn_from_sessions = false
 embedding_endpoint = "http://127.0.0.1:3210/v1/embeddings"
 embedding_model_id = "BAAI/bge-m3"
