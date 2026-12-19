@@ -700,6 +700,48 @@ function resetChartLayout(): void {
   void nextTick(synchronizeChartGrid);
 }
 
+function synchronizeChartGridItems(grid: Muuri, element: HTMLDivElement): void {
+  const domItems = Array.from(element.children).filter(
+    (child): child is HTMLElement =>
+      child instanceof HTMLElement && child.classList.contains("chart-grid-item"),
+  );
+  const removedItems = grid
+    .getItems()
+    .filter((item) => {
+      const itemElement = item.getElement();
+      return !itemElement || !itemElement.isConnected;
+    });
+  if (removedItems.length > 0) {
+    grid.remove(removedItems, { removeElements: false, layout: false });
+  }
+
+  const knownElements = new Set(
+    grid
+      .getItems()
+      .map((item) => item.getElement())
+      .filter((itemElement): itemElement is HTMLElement => Boolean(itemElement)),
+  );
+  for (const [domIndex, itemElement] of domItems.entries()) {
+    if (knownElements.has(itemElement)) continue;
+    const gridIndex = grid
+      .getItems()
+      .filter((item) => {
+        const existingElement = item.getElement();
+        if (!existingElement) return false;
+        const existingDomIndex = domItems.indexOf(existingElement);
+        return (
+          existingElement.parentElement === element &&
+          existingDomIndex >= 0 &&
+          existingDomIndex < domIndex
+        );
+      }).length;
+    grid.add(itemElement, { index: gridIndex, layout: false });
+    knownElements.add(itemElement);
+  }
+
+  grid.synchronize().refreshItems().layout(true);
+}
+
 function synchronizeChartGrid(): void {
   const element = chartGridElement.value;
   if (!element) {
@@ -743,7 +785,7 @@ function synchronizeChartGrid(): void {
     chartGrid.on("dragReleaseEnd", () => {
       if (chartGrid) captureChartGridOrder(chartGrid);
     });
-    chartGrid.refreshItems().layout(true);
+    synchronizeChartGridItems(chartGrid, element);
     chartGridWidth = element.clientWidth;
 
     chartGridResizeObserver = new ResizeObserver(() => {
@@ -757,7 +799,7 @@ function synchronizeChartGrid(): void {
     return;
   }
 
-  chartGrid.synchronize().refreshItems().layout(true);
+  synchronizeChartGridItems(chartGrid, element);
 }
 
 function destroyChartGrid(): void {
