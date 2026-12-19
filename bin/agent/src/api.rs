@@ -187,7 +187,7 @@ async fn create_operation(
     if !is_json(&headers) {
         return ApiError::bad_request("Content-Type must be application/json").into_response();
     }
-    let request: OperationRequest = match serde_json::from_slice(&body) {
+    let mut request: OperationRequest = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(_) => {
             return ApiError::bad_request("Request body is invalid or contains unknown fields")
@@ -225,6 +225,23 @@ async fn create_operation(
         Err(_) => return ApiError::internal("Could not inspect operation queue").into_response(),
         _ => {}
     }
+
+    let (current_session_id, transcript) = match state.store.current_session_transcript() {
+        Ok(Some(session)) => session,
+        Ok(None) => return ApiError::not_found().into_response(),
+        Err(_) => return ApiError::internal("Could not read current chat session").into_response(),
+    };
+    if current_session_id != request.session_id {
+        return ApiError::not_found().into_response();
+    }
+    request.conversation_history =
+        match serde_json::from_value(serde_json::Value::Array(transcript)) {
+            Ok(history) => history,
+            Err(_) => {
+                return ApiError::internal("Could not read current chat transcript")
+                    .into_response();
+            }
+        };
 
     let operation_id = Uuid::new_v4().to_string();
     let provider_profile = state.config.active_profile.as_str();

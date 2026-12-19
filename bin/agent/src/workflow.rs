@@ -17,6 +17,21 @@ use crate::{
     utils::{contains_secret_material, sha256_hex, validate_sha256},
 };
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConversationRole {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationMessage {
+    pub id: String,
+    pub role: ConversationRole,
+    pub text: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationRequest {
@@ -27,6 +42,9 @@ pub struct OperationRequest {
     pub message: String,
     #[serde(default)]
     pub editor_snapshot: Option<EditorSnapshot>,
+    /// Loaded by the API from the persisted session transcript, never trusted from the client.
+    #[serde(skip)]
+    pub conversation_history: Vec<ConversationMessage>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -70,6 +88,7 @@ pub async fn run(
             config.clone(),
             request.locale.clone(),
             request.message.clone(),
+            request.conversation_history.clone(),
         );
         let analysis = tokio::select! {
             _ = cancellation.changed() => {
@@ -332,6 +351,20 @@ async fn run_generation(
             false,
         ));
     }
+    if request
+        .conversation_history
+        .iter()
+        .any(|message| contains_secret_material(&message.text))
+    {
+        return Ok(WorkflowOutcome::failed(
+            "possible_secret_in_conversation",
+            localize(
+                &request.locale,
+                "A likely credential was detected in the conversation history; it was not sent to a remote provider.",
+            ),
+            false,
+        ));
+    }
     let Some(snapshot) = request.editor_snapshot.as_ref() else {
         return Ok(WorkflowOutcome::failed(
             "editor_snapshot_required",
@@ -468,6 +501,7 @@ async fn run_generation(
             request_id.clone(),
             locale.clone(),
             message.clone(),
+            request.conversation_history.clone(),
             workspace_revision.clone(),
             base_content.clone(),
             base_content_hash.clone(),

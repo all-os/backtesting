@@ -3,6 +3,7 @@ use tokio::task::JoinSet;
 use crate::{
     config::OpenRouterConfig,
     provider::{self, GeneratedResponse, ProviderError},
+    workflow::ConversationMessage,
 };
 
 /// Generate a response/proposal in an isolated Tokio subagent task.
@@ -14,6 +15,7 @@ pub(crate) fn spawn_generate(
     request_id: String,
     locale: String,
     user_message: String,
+    conversation_history: Vec<ConversationMessage>,
     base_revision: String,
     base_content: String,
     base_content_hash: String,
@@ -32,6 +34,7 @@ pub(crate) fn spawn_generate(
             &request_id,
             &locale,
             &user_message,
+            &conversation_history,
             &base_revision,
             &base_content,
             &base_content_hash,
