@@ -4,6 +4,7 @@ mod knowledge;
 mod provider;
 mod resources;
 mod store;
+mod subagents;
 mod tools;
 mod utils;
 mod workflow;
@@ -49,13 +50,7 @@ pub async fn run() -> Result<()> {
         }
     }
     let maintenance_store = store.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
-        loop {
-            interval.tick().await;
-            let _ = maintenance_store.cleanup_expired(metadata_retention_days);
-        }
-    });
+    subagents::spawn_expired_cleanup(maintenance_store, metadata_retention_days);
     let app = api::router(Arc::new(api::AppState::new(
         config.clone(),
         session_token,

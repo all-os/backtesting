@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::{
     config::Config,
     store::{CreateOperation, OperationRow, Store},
+    subagents::{self, CancellationRegistry, OperationTask},
     utils::{sha256_hex, unix_now, validate_sha256},
     workflow::{self, OperationRequest},
 };
@@ -30,7 +31,7 @@ pub struct AppState {
     token: Arc<str>,
     store: Store,
     bound_session: Arc<Mutex<Option<String>>>,
-    cancellations: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+    cancellations: CancellationRegistry,
     enqueue_lock: Arc<AsyncMutex<()>>,
     heavy_operations: Arc<Semaphore>,
 }
@@ -199,51 +200,15 @@ async fn create_operation(
     if let Ok(mut cancellations) = state.cancellations.lock() {
         cancellations.insert(operation_id.clone(), cancel_sender);
     }
-    let worker_state = state.clone();
-    let worker_operation_id = operation_id.clone();
-    tokio::spawn(async move {
-        let deadline = deadline.saturating_sub(unix_now()).max(0) as u64;
-        let operation = async {
-            let permit = tokio::select! {
-                _ = wait_for_cancel(cancel_receiver.clone()) => None,
-                permit = worker_state.heavy_operations.clone().acquire_owned() => permit.ok(),
-            };
-            let Some(_permit) = permit else {
-                return workflow::WorkflowOutcome::failed(
-                    "cancelled",
-                    "Operation cancelled.".to_owned(),
-                    false,
-                );
-            };
-            workflow::run(
-                worker_state.config.clone(),
-                worker_state.store.clone(),
-                worker_operation_id.clone(),
-                request,
-                cancel_receiver,
-            )
-            .await
-        };
-        let outcome =
-            match tokio::time::timeout(std::time::Duration::from_secs(deadline), operation).await {
-                Ok(outcome) => outcome,
-                Err(_) => workflow::WorkflowOutcome::failed(
-                    "operation_timeout",
-                    "The operation exceeded its time limit and was cancelled.".to_owned(),
-                    true,
-                ),
-            };
-        let _ = worker_state.store.finish(
-            &worker_operation_id,
-            outcome.status,
-            outcome.stage,
-            outcome.result.as_ref(),
-            outcome.error.as_ref(),
-            worker_state.config.agent.approval_ttl_seconds,
-        );
-        if let Ok(mut cancellations) = worker_state.cancellations.lock() {
-            cancellations.remove(&worker_operation_id);
-        }
+    subagents::spawn_operation(OperationTask {
+        config: state.config.clone(),
+        store: state.store.clone(),
+        heavy_operations: state.heavy_operations.clone(),
+        cancellations: state.cancellations.clone(),
+        operation_id: operation_id.clone(),
+        request,
+        deadline,
+        cancel_receiver,
     });
 
     accepted_http_response(&operation_id)
@@ -502,17 +467,6 @@ async fn delete_user_data(
             Json(json!({"protocol_version": "1", "deleted": true})).into_response()
         }
         Err(error) => ApiError::conflict(&error.to_string()).into_response(),
-    }
-}
-
-async fn wait_for_cancel(mut receiver: watch::Receiver<bool>) {
-    loop {
-        if *receiver.borrow() {
-            return;
-        }
-        if receiver.changed().await.is_err() {
-            return;
-        }
     }
 }
 
