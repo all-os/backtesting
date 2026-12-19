@@ -105,7 +105,9 @@
                 "properties": {
                   "content": {
                     "type": "string",
-                    "maxLength": 262144
+                    "maxLength": 262144,
+                    "description": "UTF-8 source content; byte length must not exceed 262144.",
+                    "x-maxBytes": 262144
                   }
                 }
               }
@@ -445,7 +447,8 @@
             "uniqueItems": true,
             "items": {
               "type": "integer",
-              "minimum": 2
+              "minimum": 2,
+              "maximum": 150119987579
             }
           }
         }
@@ -538,11 +541,15 @@
             "properties": {
               "indicators": {
                 "type": "string",
-                "maxLength": 262144
+                "maxLength": 262144,
+                "description": "UTF-8 source content; byte length must not exceed 262144.",
+                "x-maxBytes": 262144
               },
               "strategy": {
                 "type": "string",
-                "maxLength": 262144
+                "maxLength": 262144,
+                "description": "UTF-8 source content; byte length must not exceed 262144.",
+                "x-maxBytes": 262144
               }
             }
           },
