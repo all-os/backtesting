@@ -66,6 +66,7 @@ interface PendingAgentProposal {
 }
 
 interface AgentProposalUndo {
+  proposalId: string;
   file: WorkspaceFileId;
   baseContent: string;
   appliedContent: string;
@@ -950,6 +951,7 @@ async function applyAgentProposal() {
     sources.indicators = prepared.model.getValue();
     savedSources.indicators = sources.indicators;
     proposalUndo.value = {
+      proposalId: pending.proposal.proposal_id,
       file: "indicators",
       baseContent: pending.baseContent,
       appliedContent: prepared.model.getValue(),
@@ -972,8 +974,8 @@ async function applyAgentProposal() {
     addAgentMessage(
       "assistant",
       agentCopy(
-        "Applied and activated in Master. Use Undo below to restore the previous backtest revision.",
-        "Se aplicó y activó en Master. Usa Undo aquí abajo para restaurar la revisión anterior del backtest.",
+        "Applied and activated in Master. Use Undo on the proposal to restore the previous backtest revision.",
+        "Se aplicó y activó en Master. Usa Undo en la propuesta para restaurar la revisión anterior del backtest.",
       ),
     );
     emit("applied", backtestId);
@@ -1875,49 +1877,20 @@ onUnmounted(() => {
                   :apply-disabled="
                     agentStatus !== 'ready' || busy || backtestBusy
                   "
+                  :undo-available="
+                    proposalUndo?.proposalId === message.proposal.proposal_id &&
+                    !proposalUndo?.undone
+                  "
+                  :undo-loading="proposalUndo?.undoing"
+                  :undo-disabled="busy || backtestBusy || proposalUndo?.undoing"
                   @view-in-code="viewProposalInCode(message)"
                   @cancel-proposal="cancelAgentProposal"
                   @apply-proposal="applyAgentProposal"
+                  @undo-proposal="undoAgentProposal"
                 />
               </template>
             </UChatMessages>
             <div class="agent-chat-footer">
-              <UAlert
-                v-if="proposalUndo"
-                color="info"
-                variant="subtle"
-                :title="
-                  proposalUndo.undone
-                    ? 'Indicator proposal undone'
-                    : 'Indicator proposal applied'
-                "
-                :description="
-                  proposalUndo.undone
-                    ? 'The previous backtest revision and editor code have been restored.'
-                    : 'The proposal is active in Master. Undo it to restore the previous revision.'
-                "
-              >
-                <template #actions>
-                  <div class="agent-proposal-actions">
-                    <UButton
-                      type="button"
-                      size="xs"
-                      color="neutral"
-                      variant="outline"
-                      :loading="proposalUndo?.undoing"
-                      :disabled="
-                        proposalUndo?.undone ||
-                        proposalUndo?.undoing ||
-                        busy ||
-                        backtestBusy
-                      "
-                      @click="undoAgentProposal"
-                    >
-                      Undo
-                    </UButton>
-                  </div>
-                </template>
-              </UAlert>
               <div
                 v-if="agentMessages.length === 1"
                 class="agent-suggestions"
