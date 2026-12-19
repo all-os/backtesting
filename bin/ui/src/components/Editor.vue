@@ -1484,7 +1484,7 @@ onUnmounted(() => {
                     </template>
                   </UAlert>
                   <div class="agent-privacy-notice">
-                    <span>Provider: OpenRouter. Playback classification sends only your request text. Indicator coding may also send indicators.ts and relevant local technical references. No market data or backtest results are attached.</span>
+                    <span>Provider: OpenRouter. Playback classification sends only your request text. Indicator coding may also send indicators.ts, relevant local technical references and, when fixing a failed validation, the generated candidate plus Engine diagnostics. No market data or backtest results are attached.</span>
                     <div class="agent-proposal-actions">
                       <UButton
                         type="button"

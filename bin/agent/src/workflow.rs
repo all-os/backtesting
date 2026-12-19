@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     config::Config,
+    engine_validation,
     provider::ProviderError,
     store::{OperationErrorRow, Store},
     subagents,
@@ -400,88 +401,214 @@ async fn run_generation(
             ));
         }
     };
-    store.update_stage(operation_id, "provider", 50)?;
     let config_provider = config.profiles.development.openrouter.clone();
     let request_id = request.request_id.clone();
     let locale = request.locale.clone();
     let message = request.message.clone();
     let workspace_revision = snapshot.workspace_revision.clone();
-    let content = file.content.clone();
-    let content_hash = file.sha256.clone();
+    let base_content = file.content.clone();
+    let base_content_hash = file.sha256.clone();
     let monaco_version = file.monaco_version;
     let max_response_bytes = config.agent.max_provider_response_bytes;
     let max_context_tokens = config.profiles.development.openrouter.max_context_tokens;
-    let mut tasks = JoinSet::new();
-    subagents::indicators::spawn_generate(
-        &mut tasks,
-        config_provider,
-        api_key,
-        request_id,
-        locale,
-        message,
-        workspace_revision,
-        content,
-        content_hash,
-        monaco_version,
-        fragments,
-        max_response_bytes,
-        max_context_tokens,
-    );
-    tokio::select! {
-        _ = cancellation.changed() => {
-            Ok(WorkflowOutcome::failed("cancelled", localize(&request.locale, "Operation cancelled."), false))
+    let mut candidate_content = base_content.clone();
+    let mut validation_errors = Vec::new();
+    let mut validation_attempt = 0usize;
+
+    loop {
+        if contains_secret_material(&candidate_content) {
+            return Ok(WorkflowOutcome::failed(
+                "possible_secret_in_candidate",
+                localize(
+                    &request.locale,
+                    "A likely credential was detected in the generated candidate; it was not validated or sent for another repair.",
+                ),
+                false,
+            ));
         }
-        generated = tasks.join_next() => {
-            let generated = match generated {
-                Some(Ok(Ok(generated))) => generated,
-                Some(Ok(Err(error))) => return Ok(provider_failure(&request.locale, error)),
-                Some(Err(_)) | None => {
-                    return Ok(WorkflowOutcome::failed(
-                        "indicator_subagent_failed",
-                        localize(&request.locale, "The indicator assistant could not complete the request."),
-                        true,
-                    ));
-                }
-            };
-            match generated {
-                generated => {
-                    if let Some(proposal) = generated.proposal {
-                        if request.locale.to_lowercase().starts_with("es") {
-                            // Required exact Spanish approval wording in the MVP.
-                            let message = format!("{}\n¿Quieres que lo aplique?", proposal.summary);
-                            let value = json!({"kind": "proposal", "message": message, "proposal": proposal});
-                            return Ok(WorkflowOutcome {
-                                status: "awaiting_user",
-                                stage: "awaiting_user",
-                                result: Some(value),
-                                error: None,
-                            });
-                        }
-                        let value = json!({
-                            "kind": "proposal",
-                            "message": generated.message,
-                            "proposal": proposal,
-                        });
-                        Ok(WorkflowOutcome {
-                            status: "awaiting_user",
-                            stage: "awaiting_user",
-                            result: Some(value),
-                            error: None,
-                        })
-                    } else {
-                        Ok(WorkflowOutcome {
-                            status: "completed",
-                            stage: "completed",
-                            result: Some(json!({
-                                "kind": "message",
-                                "message": generated.message,
-                            })),
-                            error: None,
-                        })
+        store.update_stage(
+            operation_id,
+            if validation_errors.is_empty() {
+                "provider"
+            } else {
+                "repairing"
+            },
+            (50 + validation_attempt.saturating_mul(15).min(45)) as u8,
+        )?;
+        let mut tasks = JoinSet::new();
+        subagents::indicators::spawn_generate(
+            &mut tasks,
+            config_provider.clone(),
+            api_key.clone(),
+            request_id.clone(),
+            locale.clone(),
+            message.clone(),
+            workspace_revision.clone(),
+            base_content.clone(),
+            base_content_hash.clone(),
+            monaco_version,
+            candidate_content.clone(),
+            validation_errors.clone(),
+            fragments.clone(),
+            max_response_bytes,
+            max_context_tokens,
+        );
+        let generated = tokio::select! {
+            _ = cancellation.changed() => {
+                return Ok(WorkflowOutcome::failed(
+                    "cancelled",
+                    localize(&request.locale, "Operation cancelled."),
+                    false,
+                ));
+            }
+            generated = tasks.join_next() => {
+                match generated {
+                    Some(Ok(Ok(generated))) => generated,
+                    Some(Ok(Err(error))) => return Ok(provider_failure(&request.locale, error)),
+                    Some(Err(_)) | None => {
+                        return Ok(WorkflowOutcome::failed(
+                            "indicator_subagent_failed",
+                            localize(&request.locale, "The indicator assistant could not complete the request."),
+                            true,
+                        ));
                     }
                 }
             }
+        };
+
+        let Some(proposal) = generated.proposal else {
+            return Ok(WorkflowOutcome {
+                status: "completed",
+                stage: "completed",
+                result: Some(json!({
+                    "kind": "message",
+                    "message": generated.message,
+                })),
+                error: None,
+            });
+        };
+        let Some(next_candidate) = generated.candidate_content else {
+            return Ok(WorkflowOutcome::failed(
+                "provider_output_invalid",
+                localize(
+                    &request.locale,
+                    "The indicator assistant returned a proposal without candidate source.",
+                ),
+                false,
+            ));
+        };
+        if next_candidate.len() > config.knowledge.max_source_bytes_per_file {
+            return Ok(WorkflowOutcome::failed(
+                "provider_output_invalid",
+                localize(
+                    &request.locale,
+                    "The generated indicator exceeds the configured source size limit.",
+                ),
+                false,
+            ));
         }
+        if contains_secret_material(&next_candidate) {
+            return Ok(WorkflowOutcome::failed(
+                "possible_secret_in_candidate",
+                localize(
+                    &request.locale,
+                    "A likely credential was detected in the generated candidate; it was not validated or sent for another repair.",
+                ),
+                false,
+            ));
+        }
+
+        store.update_stage(
+            operation_id,
+            "engine_validation",
+            (60 + validation_attempt.saturating_mul(15).min(38)) as u8,
+        )?;
+        let validation = tokio::select! {
+            _ = cancellation.changed() => {
+                return Ok(WorkflowOutcome::failed(
+                    "cancelled",
+                    localize(&request.locale, "Operation cancelled."),
+                    false,
+                ));
+            }
+            validation = engine_validation::validate_indicator_candidate(
+                &config.engine,
+                &workspace_revision,
+                &next_candidate,
+            ) => validation,
+        };
+        let validation = match validation {
+            Ok(validation) => validation,
+            Err(error) => {
+                let message = if request.locale.to_lowercase().starts_with("es") {
+                    format!("No se pudo completar la validación del Engine: {error:#}")
+                } else {
+                    format!("Engine validation could not be completed: {error:#}")
+                };
+                return Ok(WorkflowOutcome::failed(
+                    "engine_validation_unavailable",
+                    message,
+                    true,
+                ));
+            }
+        };
+        if validation.valid {
+            let message = if request.locale.to_lowercase().starts_with("es") {
+                format!(
+                    "{}\nEl indicador pasó la validación del motor. ¿Quieres que lo aplique?",
+                    proposal.summary
+                )
+            } else {
+                format!(
+                    "{}\nThe indicator passed Engine validation. Do you want me to apply it?",
+                    proposal.summary
+                )
+            };
+            let value = json!({
+                "kind": "proposal",
+                "message": message,
+                "proposal": proposal,
+            });
+            return Ok(WorkflowOutcome {
+                status: "awaiting_user",
+                stage: "awaiting_user",
+                result: Some(value),
+                error: None,
+            });
+        }
+
+        if validation.errors.is_empty()
+            || validation
+                .errors
+                .iter()
+                .any(|error| contains_secret_material(error))
+        {
+            return Ok(WorkflowOutcome::failed(
+                "engine_validation_failed",
+                localize(
+                    &request.locale,
+                    "Engine rejected the indicator but returned diagnostics that cannot be safely used for an automatic repair.",
+                ),
+                false,
+            ));
+        }
+        if validation
+            .errors
+            .iter()
+            .any(|error| error.contains("strategy.ts") || error.starts_with("Aggregator:"))
+        {
+            return Ok(WorkflowOutcome::failed(
+                "workspace_validation_failed",
+                localize(
+                    &request.locale,
+                    "Engine found validation errors outside indicators.ts; fix the strategy or timeframe configuration before requesting this indicator again.",
+                ),
+                false,
+            ));
+        }
+        candidate_content = next_candidate;
+        validation_errors = validation.errors;
+        validation_attempt = validation_attempt.saturating_add(1);
     }
 }
 
@@ -497,6 +624,21 @@ fn localize(locale: &str, english: &str) -> String {
     if locale.to_lowercase().starts_with("es") {
         match english {
             "Operation cancelled." => "Operación cancelada.".to_owned(),
+            "A likely credential was detected in the generated candidate; it was not validated or sent for another repair." => {
+                "Se detectó una posible credencial en el código generado; no se validó ni se envió para otra corrección.".to_owned()
+            }
+            "The indicator assistant returned a proposal without candidate source." => {
+                "El asistente de indicadores devolvió una propuesta sin código candidato.".to_owned()
+            }
+            "The generated indicator exceeds the configured source size limit." => {
+                "El indicador generado supera el límite de tamaño configurado.".to_owned()
+            }
+            "Engine rejected the indicator but returned diagnostics that cannot be safely used for an automatic repair." => {
+                "El Engine rechazó el indicador, pero devolvió diagnósticos que no se pueden usar de forma segura para corregirlo automáticamente.".to_owned()
+            }
+            "Engine found validation errors outside indicators.ts; fix the strategy or timeframe configuration before requesting this indicator again." => {
+                "El Engine encontró errores de validación fuera de indicators.ts; corrige la estrategia o la configuración de timeframes antes de volver a pedir este indicador.".to_owned()
+            }
             "Speed must be between 1 and 100." => {
                 "La velocidad debe estar entre 1 y 100.".to_owned()
             }

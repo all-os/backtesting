@@ -77,11 +77,16 @@ El contrato TypeScript completo se incluye como tipos globales en Monaco y se va
 
 El flujo es **Guardar → Validar → Aplicar y reiniciar**. Aplicar calcula un SHA-256 del código, guarda una revisión inmutable en `BACKTEST_WORKSPACE_DIR/revisions/<hash>` y activa un nuevo `backtest_id` desde el principio del mismo dataset. El hash viaja en el evento y el snapshot del engine. Los resultados de indicadores y señales se guardan por backtest para que la UI los consulte y dibuje sin ejecutar código del usuario en el navegador.
 
+Al pedir a `/agent` un indicador, el agente valida cada candidato contra el
+Engine antes de mostrarlo. Si falla, usa los diagnósticos para corregirlo y
+reintenta dentro del tiempo límite de la operación. La validación no guarda ni
+activa el código; el usuario sigue aprobando su aplicación al editor.
+
 El Engine sirve la API del editor en el puerto `WORKSPACE_PORT` (por defecto `3101`):
 
 - `GET /workspace/files`
 - `PUT /workspace/files/indicators` y `PUT /workspace/files/strategy`
-- `POST /workspace/validate`
+- `POST /workspace/validate` (acepta opcionalmente `indicators` para validar un candidato sin guardarlo)
 - `POST /workspace/apply`
 - `GET /workspace/revisions/<revision_id>/visuals`: manifiesto de estilos visuales declarativos de la revisión activa.
 

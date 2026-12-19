@@ -1,5 +1,6 @@
 mod api;
 mod config;
+mod engine_validation;
 mod knowledge;
 mod provider;
 mod resources;

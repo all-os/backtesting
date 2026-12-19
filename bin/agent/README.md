@@ -27,9 +27,13 @@ match the UI origin. The runtime token is private to the local user and removed
 when the agent exits; do not put it in TOML, source files, browser storage, or
 persistent logs. In the development profile, indicator generation can send the
 user message, the current `indicators.ts`, and relevant local engine/TA-Lib
-references. Playback intent fallback sends only the user message. Neither flow
-sends market data or backtest results. The UI displays the provider and the
-types of data that may be sent.
+references. If validation fails, repair attempts also send the generated
+candidate and Engine diagnostics. Playback intent fallback sends only the user
+message. Neither flow sends market data or backtest results. The UI displays the
+provider and the types of data that may be sent.
+OpenRouter transport failures and non-success HTTP statuses are logged to
+stderr with only the operation category and, when available, the HTTP status;
+request and response contents are not logged.
 
 The service creates its SQLite database at `bin/agent/data/agent.sqlite3` by
 default. Set `AGENT_DATABASE` to use another local path. Database files are
@@ -70,17 +74,22 @@ warning-only mode as meeting the memory acceptance criterion.
   workspace revision, file hash, Monaco model version, ranges, and expected
   text. Applying to the editor does not save or activate it. The user must
   separately save/validate and explicitly activate code.
+- Indicator proposals are validated by the local Engine before they are shown
+  for approval. Failed diagnostics are sent back to the generator for repair and
+  revalidation, without saving candidate code to the workspace. The operation's
+  configured deadline bounds the retry loop; an unvalidated candidate is never
+  delivered as a proposal.
 - The agent never writes workspace files and does not execute generated code.
   Engine validation remains the source of truth; static validation does not
   demonstrate runtime correctness.
 
 The enterprise provider contract is not available, so no production AI adapter
-is enabled. Point edits to `strategy.ts`, isolated code validation, a production
-same-origin proxy, and a general-purpose multilingual playback classifier remain
-outside this initial integration. For an unclear playback-like request, the
-agent uses message-only model classification; if the provider is unavailable or
-confidence is low, it asks for clarification. It never routes a playback
-request to the indicator generator.
+is enabled. Point edits to `strategy.ts`, production same-origin proxying, and a
+general-purpose multilingual playback classifier remain outside this
+integration. For an unclear playback-like request, the agent uses message-only
+model classification; if the provider is unavailable or confidence is low, it
+asks for clarification. It never routes a playback request to the indicator
+generator.
 
 ## Checks
 

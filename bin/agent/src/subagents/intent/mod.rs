@@ -10,7 +10,7 @@ use crate::{
         backtest_status,
         playback::{self, MAX_UI_PLAYBACK_BATCH_SIZE, PlaybackAction},
     },
-    utils::contains_secret_material,
+    utils::{contains_secret_material, log_openrouter_failure},
 };
 
 /// Typed result of the first-stage interpretation. It contains intent only;
@@ -166,29 +166,50 @@ async fn interpret_playback_intent(
             ],
             "temperature": 0.0,
             "max_tokens": config.max_output_tokens.min(256),
+            "reasoning": {"effort": "none", "exclude": true},
             "response_format": {"type": "json_object"}
         }))
         .send()
         .await
         .map_err(|error| {
-            if error.is_timeout() {
-                provider_error("provider_timeout", "Provider request timed out", true)
+            let (category, message, retryable) = if error.is_timeout() {
+                ("request_timeout", "Provider request timed out", true)
             } else if error.is_connect() {
-                provider_error("provider_unavailable", "Provider is unavailable", true)
+                ("connection_failed", "Provider is unavailable", true)
             } else {
-                provider_error("provider_request_failed", "Provider request failed", false)
-            }
+                ("request_failed", "Provider request failed", false)
+            };
+            log_openrouter_failure("intent_classification", category, None);
+            provider_error(
+                match category {
+                    "request_timeout" => "provider_timeout",
+                    "connection_failed" => "provider_unavailable",
+                    _ => "provider_request_failed",
+                },
+                message,
+                retryable,
+            )
         })?;
 
     if !response.status().is_success() {
-        let retryable = response.status().is_server_error() || response.status().as_u16() == 429;
+        let status = response.status();
+        let retryable = status.is_server_error() || status.as_u16() == 429;
+        log_openrouter_failure(
+            "intent_classification",
+            if retryable {
+                "http_transient"
+            } else {
+                "http_rejected"
+            },
+            Some(status.as_u16()),
+        );
         return Err(provider_error(
             if retryable {
                 "provider_transient"
             } else {
                 "provider_rejected"
             },
-            &format!("Provider returned HTTP {}", response.status().as_u16()),
+            &format!("Provider returned HTTP {}", status.as_u16()),
             retryable,
         ));
     }

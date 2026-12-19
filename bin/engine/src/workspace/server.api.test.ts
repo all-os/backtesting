@@ -230,6 +230,32 @@ test("validation returns the exact revision and rejects a stale target", async (
   });
 });
 
+test("validation checks candidate indicators without changing the saved draft", async () => {
+  await withWorkspaceServer(async (baseUrl) => {
+    const initial = await requestJson(`${baseUrl}/workspace/files`);
+    const revision = String(initial.body.workspace_revision);
+    const originalIndicators = initial.body.indicators;
+
+    const candidateValidation = await requestJson(`${baseUrl}/workspace/validate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        expected_revision: revision,
+        indicators: "export function createIndicators( {",
+      }),
+    });
+
+    assert.equal(candidateValidation.response.status, 200);
+    assert.equal(candidateValidation.body.valid, false);
+    assert.equal(candidateValidation.body.validated_revision, revision);
+    assert.ok(Array.isArray(candidateValidation.body.errors));
+
+    const current = await requestJson(`${baseUrl}/workspace/files`);
+    assert.equal(current.body.workspace_revision, revision);
+    assert.equal(current.body.indicators, originalIndicators);
+  });
+});
+
 test("apply rejects a stale revision before contacting Master", async () => {
   await withWorkspaceServer(async (baseUrl) => {
     const result = await requestJson(`${baseUrl}/workspace/apply`, {

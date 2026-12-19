@@ -20,6 +20,19 @@ pub(crate) fn validate_sha256(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
+pub(crate) fn log_openrouter_failure(
+    operation: &str,
+    category: &'static str,
+    http_status: Option<u16>,
+) {
+    match http_status {
+        Some(status) => eprintln!(
+            "OpenRouter request failed: operation={operation} category={category} http_status={status}"
+        ),
+        None => eprintln!("OpenRouter request failed: operation={operation} category={category}"),
+    }
+}
+
 pub(crate) fn contains_secret_material(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     [

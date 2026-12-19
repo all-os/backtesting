@@ -287,20 +287,30 @@ async function route(
 
   if (url.pathname === "/workspace/validate" && request.method === "POST") {
     const body = await readJsonBody(request);
-    assertAllowedKeys(body, ["expected_revision"]);
+    assertAllowedKeys(body, ["expected_revision", "indicators"]);
     if (!isSha256(body.expected_revision)) {
       throw new WorkspaceHttpError(400, "expected_revision must be a SHA-256 hash");
+    }
+    if (body.indicators !== undefined) {
+      if (typeof body.indicators !== "string") {
+        throw new WorkspaceHttpError(400, "indicators must be a string");
+      }
+      assertSourceSize(body.indicators);
     }
     const snapshot = await withWorkspaceLock(context, async () => {
       const draft = await readDraft(context);
       assertWorkspaceRevision(draft, body.expected_revision);
       return {
         draft,
+        indicators:
+          typeof body.indicators === "string"
+            ? body.indicators
+            : draft.indicators,
         validatedRevision: workspaceRevisionInfo(draft).workspace_revision,
       };
     });
     const errors = await validateSources(
-      snapshot.draft.indicators,
+      snapshot.indicators,
       snapshot.draft.strategy,
       snapshot.draft.aggregator.timeframes,
       context.validationDir,

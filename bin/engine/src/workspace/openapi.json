@@ -260,6 +260,12 @@
                 "properties": {
                   "expected_revision": {
                     "$ref": "#/components/schemas/Sha256"
+                  },
+                  "indicators": {
+                    "type": "string",
+                    "maxLength": 262144,
+                    "description": "Optional candidate indicators.ts source to validate without saving it.",
+                    "x-maxBytes": 262144
                   }
                 }
               }
@@ -268,7 +274,7 @@
         },
         "responses": {
           "200": {
-            "description": "Validation result tied to the exact captured revision.",
+            "description": "Validation result tied to the exact captured revision. When indicators is supplied, that candidate is validated without saving it.",
             "content": {
               "application/json": {
                 "schema": {
