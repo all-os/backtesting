@@ -315,6 +315,44 @@ validación estática.
 - Registrar operaciones, duración, versión del engine/proveedor y errores sin
   almacenar secretos ni contenido privado innecesario.
 
+### Tareas atascadas, timeouts y reintentos
+
+- Asignar a cada operación un identificador y registrar su etapa, hora de inicio,
+  plazo límite y último progreso. Un watchdog debe detectar plazos vencidos y
+  falta de progreso en tareas locales; las tareas largas deben reportar progreso
+  entre unidades de trabajo acotadas.
+- Definir plazos máximos configurables por etapa y para la operación completa.
+  Las llamadas de red deben tener timeout y seleccionar concurrentemente entre
+  completar, vencer el plazo o recibir cancelación. Los valores por defecto deben
+  establecerse y probarse antes de desplegar el agente.
+- Ante timeout o cancelación, propagar una señal de cancelación a las tareas
+  hijas, esperar su terminación y liberar sus recursos. No dejar tareas
+  desvinculadas ejecutándose en segundo plano. La cancelación del usuario no se
+  reintenta automáticamente.
+- Reintentar como máximo dos veces los fallos transitorios, con espera
+  exponencial y *jitter*, solo cuando la operación sea idempotente. Reutilizar la
+  misma clave de idempotencia. No reintentar errores de validación ni repetir a
+  ciegas una operación cuyo resultado sea incierto; consultar su estado primero.
+- Si una operación vence, cancelar o falla, informar el identificador, la última
+  etapa completada y el motivo. Conservar los borradores y dejar el backtest
+  activo sin cambios; nunca aplicar una revisión parcial.
+
+### Resiliencia y estabilidad
+
+- Aislar los fallos por operación: un error del proveedor, del índice o del
+  engine no debe tumbar el agente ni corromper otras tareas o el conocimiento
+  local. Mantener acotadas las colas y la concurrencia.
+- Persistir las actualizaciones locales de forma transaccional y conservar el
+  último estado válido. Al reiniciar, identificar las operaciones que quedaron
+  interrumpidas; no reanudar automáticamente acciones con efectos externos y
+  permitir reconstruir los índices derivados.
+- Degradarse de forma controlada: si OpenCode no está disponible, mantener la
+  consulta del conocimiento local y explicar que la generación no está
+  disponible, sin cambiar de proveedor implícitamente.
+- Probar la estabilidad ante timeouts, cancelaciones, indisponibilidad de
+  servicios, errores de almacenamiento y cambios concurrentes; verificar que no
+  haya corrupción, tareas huérfanas ni cambios parciales en el backtest.
+
 ## 11. Criterios de aceptación del MVP
 
 1. El agente puede recuperar conocimiento local y generar un indicador que
@@ -340,3 +378,9 @@ validación estática.
 13. Comprende solicitudes y ejecuta intenciones equivalentes en distintos
     idiomas; responde en el idioma detectado y usa inglés cuando no pueda
     identificarlo.
+14. Un watchdog detecta tareas vencidas o locales sin progreso, permite
+    cancelarlas y garantiza que un timeout, fallo o cancelación no deje tareas
+    huérfanas ni active una revisión parcial.
+15. Pruebas de fallos y recuperación demuestran que el agente conserva el último
+    estado válido, no corrompe el índice o los borradores y se degrada de forma
+    controlada cuando OpenCode o el engine no están disponibles.
