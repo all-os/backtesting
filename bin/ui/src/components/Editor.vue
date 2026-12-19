@@ -33,11 +33,36 @@ import {
   type WorkspaceAggregator,
   type WorkspaceFileId,
 } from "@/services/workspace";
+import {
+  cancelAgentOperation,
+  createAgentOperation,
+  deleteLocalAgentData,
+  getAgentOperation,
+  getRemoteConsentRemembered,
+  setAgentRemoteConsent,
+  setRemoteConsentRemembered,
+  submitAgentApproval,
+  verifyProposalHash,
+  type AgentOperationResult,
+  type AgentProposal,
+} from "@/services/agent";
 
 interface AgentMessage {
   id: string;
   role: "user" | "assistant";
   parts: { type: "text"; text: string }[];
+}
+
+interface PendingAgentProposal {
+  operationId: string;
+  proposal: AgentProposal;
+  baseContent: string;
+  baseVersion: number;
+}
+
+interface AgentProposalUndo {
+  file: WorkspaceFileId;
+  edits: Array<{ expectedText: string; restoreText: string }>;
 }
 
 type FloatingSize = "medium" | "large";
@@ -134,6 +159,33 @@ const diagnostics = ref<string[]>([]);
 const statusKind = ref<"success" | "error" | "info">("info");
 const agentInput = ref("");
 const agentStatus = ref<"ready" | "submitted">("ready");
+const agentConversationLocale = ref("en");
+const remoteConsentOpen = ref(false);
+const deleteAgentDataOpen = ref(false);
+const remoteConsentAccepted = ref(false);
+const rememberRemoteConsent = ref(false);
+const rememberedRemoteConsent = ref(false);
+const pendingAgentMessage = ref("");
+const agentOperationId = ref<string | null>(null);
+const agentStopRequested = ref(false);
+const pendingAgentProposal = ref<PendingAgentProposal | null>(null);
+const showProposalCode = ref(false);
+const proposalUndo = ref<AgentProposalUndo | null>(null);
+const proposalCode = computed(() => {
+  const pending = pendingAgentProposal.value;
+  const file = pending?.proposal.files.find((entry) => entry.path === "indicators.ts");
+  if (!pending || !file) return "";
+  let content = pending.baseContent;
+  for (const edit of [...file.edits].sort((left, right) =>
+    right.range.startLineNumber - left.range.startLineNumber ||
+    right.range.startColumn - left.range.startColumn,
+  )) {
+    const start = monacoOffset(content, edit.range.startLineNumber, edit.range.startColumn);
+    const end = monacoOffset(content, edit.range.endLineNumber, edit.range.endColumn);
+    content = `${content.slice(0, start)}${edit.replacement_text}${content.slice(end)}`;
+  }
+  return content;
+});
 const agentMessages = ref<AgentMessage[]>([
   {
     id: "agent-welcome",
@@ -194,7 +246,6 @@ const floatingEditorMenuItems = computed<DropdownMenuItem[][]>(() => {
 let editorInstance: monaco.editor.IStandaloneCodeEditor | undefined;
 let resizeCleanup: (() => void) | undefined;
 let sdkTypes: monaco.IDisposable | undefined;
-let agentReplyTimeout: number | undefined;
 const models = new Map<WorkspaceFileId, monaco.editor.ITextModel>();
 
 function clampPanelWidth(width: number) {
@@ -466,43 +517,27 @@ function addAgentMessage(role: AgentMessage["role"], text: string) {
   });
 }
 
-function agentReply(question: string): string {
-  const normalized = question
-    .toLocaleLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "");
-
-  if (/indicador|indicator|ema|media movil|marca|marcador/.test(normalized)) {
-    return "En indicators.ts, createIndicators() devuelve una lista de calculadores. Cada uno define un name, un timeframe configurado para el backtest y un update(bar, previousState) que devuelve { value, state }. Si quieres anotar un evento, añade markers: [{ position: 'aboveBar', shape: 'circle', color: '#089981' }]. Usa position 'atPrice' junto con price para anclarlo a un precio exacto. Se permiten hasta 16 marcas por actualización.";
-  }
-  if (/estrategia|strategy|senal|signal/.test(normalized)) {
-    return "En strategy.ts, createStrategy() devuelve un objeto con update(values), applyOldState(state) y getOldState(). update debe devolver intenciones StrategyOrderIntent con side, effect y type (market, limit o stop). La configuración execution.pyramiding permite activar entradas escalonadas; está desactivada por defecto.";
-  }
-  if (/timeframe|time frame|intervalo|marco temporal|periodo/.test(normalized)) {
-    return "Cada indicador debe usar exactamente uno de los timeframes configurados para el backtest (por ejemplo, 5m o 1h). Comprueba que el valor de timeframe en indicators.ts coincida con uno de ellos; la validación del workspace detecta los que no estén disponibles.";
-  }
-  if (/validar|validation|error|aplicar|guardar|reiniciar/.test(normalized)) {
-    return "Pulsa Validate para guardar el borrador y ver los errores de configuración. Cuando la validación pase, Apply guarda una revisión y reinicia el backtest con esos cambios. Si estás preparando un backtest nuevo, usa Save and go back.";
-  }
-  if (/stop.?loss|riesgo|perdida/.test(normalized)) {
-    return "Las intenciones StrategyOrderIntent de compra pueden incluir stopLossPercent como porcentaje negativo respecto al precio de ejecución. Por ejemplo, -1 coloca el stop-loss un 1% por debajo. La propiedad es opcional y se guarda por tramo.";
-  }
-
-  return "Puedo ayudar con indicadores, estrategias, timeframes, stop-loss y validación del workspace. Este asistente funciona en modo local con respuestas orientativas; todavía no está conectado a un modelo de IA.";
-}
-
 function sendAgentMessage() {
   const text = agentInput.value.trim();
   if (!text || agentStatus.value !== "ready") return;
 
   agentInput.value = "";
   addAgentMessage("user", text);
-  agentStatus.value = "submitted";
-  agentReplyTimeout = window.setTimeout(() => {
-    addAgentMessage("assistant", agentReply(text));
-    agentStatus.value = "ready";
-    agentReplyTimeout = undefined;
-  }, 300);
+  if (pendingAgentProposal.value) {
+    void handleProposalReply(text);
+    return;
+  }
+  agentConversationLocale.value = detectRequestLocale(text);
+  pendingAgentMessage.value = text;
+  if (rememberedRemoteConsent.value) {
+    rememberRemoteConsent.value = true;
+    void startAgentOperation(text);
+  } else {
+    remoteConsentAccepted.value = false;
+    rememberRemoteConsent.value = false;
+    agentStatus.value = "submitted";
+    remoteConsentOpen.value = true;
+  }
 }
 
 function sendAgentSuggestion(suggestion: string) {
@@ -511,11 +546,468 @@ function sendAgentSuggestion(suggestion: string) {
 }
 
 function stopAgentReply() {
-  if (agentReplyTimeout !== undefined) {
-    window.clearTimeout(agentReplyTimeout);
-    agentReplyTimeout = undefined;
+  if (remoteConsentOpen.value) {
+    cancelRemoteConsent();
+    return;
   }
+  agentStopRequested.value = true;
+  const operationId = agentOperationId.value;
+  if (operationId) {
+    void cancelAgentOperation(operationId).catch(() => undefined);
+  }
+}
+
+async function confirmRemoteConsent() {
+  if (!remoteConsentAccepted.value || !pendingAgentMessage.value) return;
+  remoteConsentOpen.value = false;
+  try {
+    await setAgentRemoteConsent(true, rememberRemoteConsent.value);
+    await startAgentOperation(pendingAgentMessage.value, true);
+  } catch (error) {
+    addAgentMessage(
+      "assistant",
+      error instanceof Error ? error.message : "Could not save your consent.",
+    );
+    agentStatus.value = "ready";
+    remoteConsentOpen.value = true;
+  }
+}
+
+async function revokeRemoteConsent() {
+  agentStopRequested.value = true;
+  if (agentOperationId.value) {
+    await cancelAgentOperation(agentOperationId.value).catch(() => undefined);
+  }
+  let revoked = false;
+  try {
+    await setAgentRemoteConsent(false);
+    revoked = true;
+  } catch (error) {
+    statusKind.value = "error";
+    statusMessage.value =
+      error instanceof Error ? error.message : "Could not revoke remote consent.";
+  } finally {
+    rememberedRemoteConsent.value = false;
+    setRemoteConsentRemembered(false);
+    addAgentMessage("assistant", revoked
+      ? "Remote consent was revoked. If the request had already reached OpenRouter, it cannot be recalled."
+      : "Remembered consent is disabled in this UI, but the agent could not confirm revocation. No new request will be sent until you explicitly consent again.");
+  }
+}
+
+async function confirmDeleteAgentData() {
+  if (agentStatus.value === "submitted") return;
+  agentStatus.value = "submitted";
+  try {
+    await deleteLocalAgentData();
+    rememberedRemoteConsent.value = false;
+    setRemoteConsentRemembered(false);
+    pendingAgentProposal.value = null;
+    proposalUndo.value = null;
+    showProposalCode.value = false;
+    agentMessages.value = [
+      {
+        id: "agent-welcome",
+        role: "assistant",
+        parts: [{
+          type: "text",
+          text: "Los metadatos locales y el índice de conocimiento del agente se eliminaron. Los borradores del workspace no se modificaron.",
+        }],
+      },
+    ];
+    deleteAgentDataOpen.value = false;
+  } catch (error) {
+    addAgentMessage(
+      "assistant",
+      error instanceof Error ? error.message : "Could not delete agent data.",
+    );
+  } finally {
+    agentStatus.value = "ready";
+  }
+}
+
+async function startAgentOperation(message: string, temporaryConsentGranted = false) {
+  agentStatus.value = "submitted";
+  agentStopRequested.value = false;
+  agentOperationId.value = null;
+  try {
+    const draft = await getWorkspaceDraft();
+    const model = modelForFile("indicators");
+    const baseContent = model.getValue();
+    const baseVersion = model.getVersionId();
+    const accepted = await createAgentOperation(
+      message,
+      detectRequestLocale(message),
+      draft,
+      baseContent,
+      baseVersion,
+    );
+    agentOperationId.value = accepted.operation_id;
+    let completed = false;
+    while (!completed) {
+      if (agentStopRequested.value) {
+        await cancelAgentOperation(accepted.operation_id).catch(() => undefined);
+        throw new Error("Operation cancelled.");
+      }
+      const state = await getAgentOperation(accepted.operation_id);
+      if (state.status === "failed" || state.status === "cancelled" || state.status === "expired") {
+        if (state.error?.code === "remote_consent_required") {
+          rememberedRemoteConsent.value = false;
+          setRemoteConsentRemembered(false);
+          rememberRemoteConsent.value = false;
+          remoteConsentAccepted.value = false;
+          pendingAgentMessage.value = message;
+          remoteConsentOpen.value = true;
+        }
+        throw new Error(state.error?.message ?? "The agent operation did not complete.");
+      }
+      if (state.status === "awaiting_user" || state.status === "completed") {
+        if (!state.result) throw new Error("The agent returned an incomplete operation result.");
+        await displayAgentResult(state.operation_id, state.result, baseContent, baseVersion);
+        completed = true;
+      } else {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 350));
+      }
+    }
+    pendingAgentMessage.value = "";
+  } catch (error) {
+    addAgentMessage(
+      "assistant",
+      error instanceof Error ? error.message : "The agent operation failed.",
+    );
+  } finally {
+    if (temporaryConsentGranted && !rememberRemoteConsent.value) {
+      await setAgentRemoteConsent(false).catch(() => undefined);
+    }
+    if (temporaryConsentGranted && rememberRemoteConsent.value) {
+      rememberedRemoteConsent.value = true;
+      setRemoteConsentRemembered(true);
+    }
+    agentOperationId.value = null;
+    agentStatus.value = "ready";
+    agentStopRequested.value = false;
+  }
+}
+
+async function displayAgentResult(
+  operationId: string,
+  result: AgentOperationResult,
+  baseContent: string,
+  baseVersion: number,
+) {
+  if (result.kind === "proposal" && result.proposal) {
+    if (!(await verifyProposalHash(result.proposal))) {
+      throw new Error("The proposal integrity hash is invalid; no changes were applied.");
+    }
+    const file = result.proposal.files.find((entry) => entry.path === "indicators.ts");
+    if (!file || result.proposal.files.length !== 1) {
+      throw new Error("The agent proposed a file outside this indicator request.");
+    }
+    pendingAgentProposal.value = {
+      operationId,
+      proposal: result.proposal,
+      baseContent,
+      baseVersion,
+    };
+    const preview = file.edits[0]?.replacement_text ?? "";
+    const previewLines = preview.split("\n").slice(0, 7).join("\n");
+    const truncated = preview.split("\n").length > 7 ? "\n…" : "";
+    addAgentMessage(
+      "assistant",
+      `${result.message}\n\n${agentCopy("Preview:", "Vista previa:")}\n\`\`\`ts\n${previewLines}${truncated}\n\`\`\``,
+    );
+    return;
+  }
+  addAgentMessage("assistant", result.message);
+}
+
+function viewProposalInCode() {
+  if (!pendingAgentProposal.value) return;
+  activeFile.value = "indicators";
+  showProposalCode.value = true;
+  activeTab.value = "code";
+}
+
+async function handleProposalReply(message: string) {
+  const decision = classifyApprovalReply(message);
+  if (decision === "approve") {
+    await applyAgentProposal();
+  } else if (decision === "reject") {
+    await rejectAgentProposal();
+  } else {
+    addAgentMessage(
+      "assistant",
+      agentCopy(
+        "Please confirm clearly with “apply” or “reject”, or use the proposal buttons. No editor changes were made.",
+        "Confirma claramente con «aplicar» o «rechazar», o usa los botones de la propuesta. No se modificó el editor.",
+      ),
+    );
+  }
+}
+
+async function applyAgentProposal() {
+  const pending = pendingAgentProposal.value;
+  if (!pending) return;
+  agentStatus.value = "submitted";
+  try {
+    const prepared = await prepareProposalEdits(pending);
+    await submitAgentApproval(
+      pending.operationId,
+      pending.proposal,
+      "approve",
+      "editor.apply",
+    );
+    const latestDraft = await getWorkspaceDraft();
+    if (latestDraft.workspace_revision !== pending.proposal.base_revision) {
+      throw new Error("The workspace changed while approval was recorded; proposal is stale.");
+    }
+    const verifiedAgain = await prepareProposalEdits(pending);
+    if (verifiedAgain.model !== prepared.model) {
+      throw new Error("The editor model changed; no proposal edits were applied.");
+    }
+    prepared.model.pushEditOperations(
+      [],
+      prepared.edits,
+      () => null,
+    );
+    sources.indicators = prepared.model.getValue();
+    proposalUndo.value = {
+      file: "indicators",
+      edits: pending.proposal.files[0]!.edits.map((edit) => ({
+        expectedText: edit.replacement_text,
+        restoreText: edit.expected_text,
+      })),
+    };
+    pendingAgentProposal.value = null;
+    showProposalCode.value = false;
+    statusKind.value = "success";
+    statusMessage.value = "Proposal applied to the editor only; it is still unsaved and inactive.";
+    addAgentMessage(
+      "assistant",
+      agentCopy(
+        "Applied to indicators.ts in the editor. The change is still unsaved and has not been activated.",
+        "Se aplicó a indicators.ts en el editor. El cambio sigue sin guardarse y no se ha activado.",
+      ),
+    );
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      /changed|stale|hash|range|expected text/i.test(error.message)
+    ) {
+      pendingAgentProposal.value = null;
+      showProposalCode.value = false;
+    }
+    addAgentMessage(
+      "assistant",
+      error instanceof Error
+        ? error.message
+        : agentCopy("The proposal could not be applied.", "No se pudo aplicar la propuesta."),
+    );
+  } finally {
+    agentStatus.value = "ready";
+  }
+}
+
+async function prepareProposalEdits(pending: PendingAgentProposal) {
+  const draft = await getWorkspaceDraft();
+  const model = modelForFile("indicators");
+  const proposedFile = pending.proposal.files[0];
+  if (
+    draft.workspace_revision !== pending.proposal.base_revision ||
+    proposedFile?.path !== "indicators.ts" ||
+    proposedFile.base_sha256 !== (await hashEditorText(pending.baseContent)) ||
+    proposedFile.monaco_version !== pending.baseVersion ||
+    model.getVersionId() !== pending.baseVersion ||
+    model.getValue() !== pending.baseContent ||
+    !(await verifyProposalHash(pending.proposal))
+  ) {
+    throw new Error("The editor or workspace changed. Review or regenerate this proposal before applying it.");
+  }
+  const edits = proposedFile.edits.map((edit) => {
+    const range = new monaco.Range(
+      edit.range.startLineNumber,
+      edit.range.startColumn,
+      edit.range.endLineNumber,
+      edit.range.endColumn,
+    );
+    if (
+      edit.range.startLineNumber < 1 ||
+      edit.range.startColumn < 1 ||
+      edit.range.endLineNumber < edit.range.startLineNumber ||
+      edit.range.endColumn < 1 ||
+      !model.validateRange(range).equalsRange(range) ||
+      model.getValueInRange(range) !== edit.expected_text
+    ) {
+      throw new Error("A proposal edit range or expected text did not match Monaco.");
+    }
+    return { range, text: edit.replacement_text };
+  });
+  const ordered = [...proposedFile.edits].sort((left, right) =>
+    left.range.startLineNumber - right.range.startLineNumber ||
+    left.range.startColumn - right.range.startColumn,
+  );
+  for (let index = 1; index < ordered.length; index += 1) {
+    const previous = ordered[index - 1]!;
+    const current = ordered[index]!;
+    const previousEnd = [previous.range.endLineNumber, previous.range.endColumn];
+    const currentStart = [current.range.startLineNumber, current.range.startColumn];
+    const overlaps =
+      currentStart[0]! < previousEnd[0]! ||
+      (currentStart[0] === previousEnd[0] && currentStart[1]! < previousEnd[1]!);
+    const duplicateInsertion =
+      previous.range.startLineNumber === current.range.startLineNumber &&
+      previous.range.startColumn === current.range.startColumn &&
+      previous.range.endLineNumber === previous.range.startLineNumber &&
+      previous.range.endColumn === previous.range.startColumn &&
+      current.range.endLineNumber === current.range.startLineNumber &&
+      current.range.endColumn === current.range.startColumn;
+    if (overlaps || duplicateInsertion) {
+      throw new Error("The proposal contains overlapping or duplicate edits.");
+    }
+  }
+  return { model, edits };
+}
+
+async function rejectAgentProposal() {
+  const pending = pendingAgentProposal.value;
+  if (!pending) return;
+  agentStatus.value = "submitted";
+  try {
+    await submitAgentApproval(
+      pending.operationId,
+      pending.proposal,
+      "reject",
+      "editor.apply",
+    );
+    pendingAgentProposal.value = null;
+    showProposalCode.value = false;
+    addAgentMessage(
+      "assistant",
+      agentCopy(
+        "Proposal rejected. The editor was left unchanged.",
+        "Se rechazó la propuesta. El editor no se modificó.",
+      ),
+    );
+  } catch (error) {
+    addAgentMessage(
+      "assistant",
+      error instanceof Error
+        ? error.message
+        : agentCopy("The proposal could not be rejected.", "No se pudo rechazar la propuesta."),
+    );
+  } finally {
+    agentStatus.value = "ready";
+  }
+}
+
+function undoAgentProposal() {
+  const undo = proposalUndo.value;
+  if (!undo) return;
+  const model = modelForFile(undo.file);
+  const inverseEdits: monaco.editor.IIdentifiedSingleEditOperation[] = [];
+  for (const edit of undo.edits) {
+    if (!edit.expectedText) {
+      statusKind.value = "error";
+      statusMessage.value = "Undo is unsafe because the proposed edit removed text and its location is no longer identifiable.";
+      return;
+    }
+    const matches = model.findMatches(edit.expectedText, false, false, true, null, false);
+    if (matches.length !== 1) {
+      statusKind.value = "error";
+      statusMessage.value = "Undo was not applied because the proposal text was edited or is no longer unique. Your later edits were preserved.";
+      return;
+    }
+    inverseEdits.push({
+      range: matches[0]!.range,
+      text: edit.restoreText,
+    });
+  }
+  model.pushEditOperations([], inverseEdits, () => null);
+  sources[undo.file] = model.getValue();
+  proposalUndo.value = null;
+  statusKind.value = "success";
+  statusMessage.value = "The proposal change was undone without removing later edits.";
+}
+
+function cancelRemoteConsent() {
+  remoteConsentOpen.value = false;
+  pendingAgentMessage.value = "";
   agentStatus.value = "ready";
+}
+
+async function hashEditorText(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function monacoOffset(text: string, lineNumber: number, column: number): number {
+  const lines = text.split("\n");
+  if (lineNumber < 1 || lineNumber > lines.length || column < 1) {
+    throw new Error("Proposal contains an invalid Monaco position.");
+  }
+  let offset = 0;
+  for (let index = 0; index < lineNumber - 1; index += 1) {
+    offset += lines[index]!.length + 1;
+  }
+  const line = lines[lineNumber - 1]!;
+  if (column - 1 > line.length) {
+    throw new Error("Proposal column is outside the Monaco line.");
+  }
+  return offset + column - 1;
+}
+
+function detectRequestLocale(message: string): string {
+  if (
+    /[áéíóúñ¿¡]/i.test(message) ||
+    /\b(crea|crear|indicador|indicadores|estrategia|por favor|quiero|agrega|añade|aplica|velocidad|lote|siguiente|anterior|pausa|reanuda)\b/i.test(message)
+  ) return "es";
+  if (/[\u3040-\u30ff]/u.test(message)) return "ja";
+  if (/[\u4e00-\u9fff]/u.test(message)) return "zh";
+  if (/[\u0600-\u06ff]/u.test(message)) return "ar";
+  if (/[\u0400-\u04ff]/u.test(message)) return "ru";
+  if (/\b(oui|bonjour|créer|indicateur|vitesse)\b/i.test(message)) return "fr";
+  if (/\b(ja|bitte|indikator|geschwindigkeit)\b/i.test(message)) return "de";
+  if (/\b(sì|per favore|indicatore|velocità)\b/i.test(message)) return "it";
+  return "en";
+}
+
+function agentCopy(english: string, spanish: string): string {
+  return agentConversationLocale.value.toLowerCase().startsWith("es")
+    ? spanish
+    : english;
+}
+
+function classifyApprovalReply(message: string): "approve" | "reject" | "ambiguous" {
+  const normalized = message
+    .trim()
+    .toLocaleLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[.!?¿¡,]/g, "")
+    .trim();
+  const approvals = new Set([
+    "yes", "yes apply", "apply", "apply it", "go ahead", "sure", "y",
+    "si", "si aplicalo", "dale", "hazlo", "aplicalo",
+    "oui", "oui applique", "appliquer", "d accord",
+    "ja", "anwenden", "mach das",
+    "sim", "aplique", "pode aplicar",
+    "sì", "applica", "va bene",
+    "да", "применить", "да применить",
+    "是", "应用", "好的",
+    "はい", "適用", "お願いします",
+    "نعم", "طبق", "طبقه",
+  ]);
+  const rejections = new Set([
+    "no", "no thanks", "reject", "cancel",
+    "no aplicarlo", "no lo apliques", "rechazar", "rechazo",
+    "non", "refuser", "nein", "ablehnen", "nao", "não", "rejeitar",
+    "нет", "отклонить", "不", "拒绝", "いいえ", "拒否", "لا",
+  ]);
+  if (approvals.has(normalized)) return "approve";
+  if (rejections.has(normalized)) return "reject";
+  return "ambiguous";
 }
 
 function formatTimeframe(minutes: number): string {
@@ -740,6 +1232,7 @@ function refreshSdkTypes() {
 }
 
 onMounted(async () => {
+  rememberedRemoteConsent.value = getRemoteConsentRemembered();
   updatePanelWidthStyle(panelWidth.value);
 
   const workerScope = globalThis as typeof globalThis & {
@@ -838,7 +1331,9 @@ watch(isOpen, async (open) => {
 
 onUnmounted(() => {
   resizeCleanup?.();
-  if (agentReplyTimeout !== undefined) window.clearTimeout(agentReplyTimeout);
+  if (agentOperationId.value) {
+    void cancelAgentOperation(agentOperationId.value).catch(() => undefined);
+  }
   window.removeEventListener("resize", onWindowResize);
   document.documentElement.style.removeProperty("--editor-panel-width");
   document.documentElement.style.removeProperty("--editor-floating-top");
@@ -893,7 +1388,7 @@ onUnmounted(() => {
               aria-label="Editor workspace tabs"
             />
             <div class="editor-actions">
-              <template v-if="activeTab === 'code'">
+              <template v-if="activeTab === 'code' && !showProposalCode">
                 <USelect
                   v-if="!isFloating"
                   v-model="selectedPreset"
@@ -1026,6 +1521,72 @@ onUnmounted(() => {
             >
               <template #footer>
                 <div class="agent-chat-footer">
+                  <UAlert
+                    v-if="pendingAgentProposal"
+                    color="info"
+                    variant="subtle"
+                    title="Indicator proposal ready"
+                    description="Review the complete diff before applying it to the editor. It will remain unsaved and inactive."
+                  >
+                    <template #actions>
+                      <div class="agent-proposal-actions">
+                        <UButton
+                          type="button"
+                          size="xs"
+                          color="neutral"
+                          variant="outline"
+                          @click="viewProposalInCode"
+                        >
+                          View in Code
+                        </UButton>
+                        <UButton
+                          type="button"
+                          size="xs"
+                          color="primary"
+                          :disabled="agentStatus !== 'ready'"
+                          @click="applyAgentProposal"
+                        >
+                          Apply to editor
+                        </UButton>
+                        <UButton
+                          type="button"
+                          size="xs"
+                          color="neutral"
+                          variant="ghost"
+                          :disabled="agentStatus !== 'ready'"
+                          @click="rejectAgentProposal"
+                        >
+                          Reject
+                        </UButton>
+                      </div>
+                    </template>
+                  </UAlert>
+                  <div class="agent-privacy-notice">
+                    <span>Provider: OpenRouter. Data sent: your request, current indicators.ts and relevant local technical-reference excerpts; no market data/results are attached.</span>
+                    <div class="agent-proposal-actions">
+                      <UButton
+                        v-if="rememberedRemoteConsent"
+                        type="button"
+                        size="xs"
+                        color="neutral"
+                        variant="link"
+                        :disabled="agentStatus === 'submitted'"
+                        @click="revokeRemoteConsent"
+                      >
+                        Revoke consent
+                      </UButton>
+                      <UButton
+                        type="button"
+                        size="xs"
+                        color="neutral"
+                        variant="link"
+                        :disabled="agentStatus === 'submitted'"
+                        @click="deleteAgentDataOpen = true"
+                      >
+                        Delete local agent data
+                      </UButton>
+                    </div>
+                  </div>
                   <div
                     v-if="agentMessages.length === 1"
                     class="agent-suggestions"
@@ -1084,7 +1645,65 @@ onUnmounted(() => {
                 aria-label="Code files"
               />
             </div>
-            <div ref="editorHost" class="monaco-host" />
+            <div
+              v-if="showProposalCode && pendingAgentProposal"
+              class="proposal-code-preview"
+            >
+              <div class="proposal-code-toolbar">
+                <span>Proposed indicators.ts — read-only</span>
+                <div class="agent-proposal-actions">
+                  <UButton
+                    type="button"
+                    size="xs"
+                    color="neutral"
+                    variant="outline"
+                    @click="showProposalCode = false"
+                  >
+                    Back to editor
+                  </UButton>
+                  <UButton
+                    type="button"
+                    size="xs"
+                    color="primary"
+                    :disabled="agentStatus !== 'ready'"
+                    @click="applyAgentProposal"
+                  >
+                    Apply to editor
+                  </UButton>
+                  <UButton
+                    type="button"
+                    size="xs"
+                    color="neutral"
+                    variant="ghost"
+                    :disabled="agentStatus !== 'ready'"
+                    @click="rejectAgentProposal"
+                  >
+                    Reject
+                  </UButton>
+                </div>
+              </div>
+              <pre class="proposal-code">{{ proposalCode }}</pre>
+              <details class="proposal-diff">
+                <summary>Full diff</summary>
+                <pre>{{ pendingAgentProposal.proposal.diff }}</pre>
+              </details>
+            </div>
+            <div
+              ref="editorHost"
+              class="monaco-host"
+              :class="{ 'monaco-host--hidden': showProposalCode && pendingAgentProposal }"
+            />
+            <div v-if="proposalUndo" class="proposal-undo">
+              <UButton
+                type="button"
+                size="xs"
+                color="neutral"
+                variant="outline"
+                @click="undoAgentProposal"
+              >
+                Undo agent change
+              </UButton>
+            </div>
             <div v-if="statusMessage || diagnostics.length" class="editor-status">
               <UAlert
                 v-if="statusMessage"
@@ -1150,6 +1769,81 @@ onUnmounted(() => {
         @click="saveAndClose"
       >
         Save and close
+      </UButton>
+    </template>
+  </UModal>
+  <UModal
+    v-model:open="remoteConsentOpen"
+    title="Enable remote generation?"
+    description="Before this operation, review the provider and data categories that may leave this device."
+    :dismissible="false"
+    :close="false"
+    :ui="{ footer: 'justify-end' }"
+  >
+    <template #body>
+      <UAlert
+        color="warning"
+        variant="subtle"
+        title="OpenRouter (DeepSeek)"
+        description="The agent may send your request text, current indicators.ts source and relevant local engine/TA-Lib reference excerpts to OpenRouter. Market data and backtest results are not included. The agent will not send anything until you confirm."
+      />
+      <div class="consent-options">
+        <UCheckbox
+          v-model="remoteConsentAccepted"
+          label="I explicitly consent to sending this request, indicators.ts and relevant local technical references to OpenRouter."
+          description="You can revoke this permission at any time."
+        />
+        <UCheckbox
+          v-model="rememberRemoteConsent"
+          label="Remember this consent for this local workspace and provider."
+        />
+      </div>
+    </template>
+    <template #footer>
+      <UButton
+        type="button"
+        color="neutral"
+        variant="outline"
+        @click="cancelRemoteConsent"
+      >
+        Cancel
+      </UButton>
+      <UButton
+        type="button"
+        color="primary"
+        :disabled="!remoteConsentAccepted"
+        @click="confirmRemoteConsent"
+      >
+        Allow and continue
+      </UButton>
+    </template>
+  </UModal>
+  <UModal
+    v-model:open="deleteAgentDataOpen"
+    title="Delete local agent data?"
+    description="This removes agent operation metadata, approvals, saved consent and the derived local knowledge index. Workspace drafts and active backtests are not changed."
+    :dismissible="agentStatus !== 'submitted'"
+    :close="false"
+    :ui="{ footer: 'justify-end' }"
+  >
+    <template #footer>
+      <UButton
+        type="button"
+        color="neutral"
+        variant="outline"
+        :disabled="agentStatus === 'submitted'"
+        @click="deleteAgentDataOpen = false"
+      >
+        Cancel
+      </UButton>
+      <UButton
+        type="button"
+        color="error"
+        :loading="agentStatus === 'submitted'"
+        :disabled="agentStatus === 'submitted'"
+        @click="confirmDeleteAgentData"
+      >
+        Delete local data
       </UButton>
     </template>
   </UModal>
@@ -1348,6 +2042,84 @@ onUnmounted(() => {
   backdrop-filter: blur(12px);
 }
 
+.agent-proposal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.agent-privacy-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--color-muted);
+  font-size: var(--text-chart-legend);
+}
+
+.proposal-code-preview {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  overflow: auto;
+  background: var(--color-background);
+}
+
+.proposal-code-toolbar {
+  display: flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-muted);
+  font-size: var(--text-small);
+}
+
+.proposal-code,
+.proposal-diff pre {
+  margin: 0;
+  padding: 14px;
+  overflow: auto;
+  color: var(--color-foreground);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.proposal-code {
+  min-height: 0;
+  flex: 1;
+}
+
+.proposal-diff {
+  border-top: 1px solid var(--color-border);
+  color: var(--color-muted);
+}
+
+.proposal-diff summary {
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+.proposal-undo {
+  padding: 8px 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.consent-options {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-top: 16px;
+}
+
 .agent-suggestions {
   display: flex;
   flex-wrap: wrap;
@@ -1445,6 +2217,10 @@ onUnmounted(() => {
   min-width: 0;
   min-height: 0;
   flex: 1;
+}
+
+.monaco-host--hidden {
+  display: none;
 }
 
 .editor-status {

@@ -1,19 +1,29 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-PYTHON_BIN="${PYTHON:-python3}"
-TEST_SCRIPT="${SCRIPT_DIR}/test.py"
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT_DIR"
 
-if [[ ! -f "${TEST_SCRIPT}" ]]; then
-    echo "Error: no se encontró ${TEST_SCRIPT}." >&2
-    echo "Guarda el código como bin/agent/test.py y vuelve a ejecutar este script." >&2
+for command in cargo od; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    printf 'Error: se requiere %s para iniciar la aplicación.\n' "$command" >&2
     exit 1
+  fi
+done
+
+CONFIG_FILE="$ROOT_DIR/bin/agent/config.toml"
+if [[ ! -f "$CONFIG_FILE" ]]; then
+  umask 077
+  cp "$ROOT_DIR/bin/agent/config.example.toml" "$CONFIG_FILE"
+  printf 'Configuración creada: %s\n' "$CONFIG_FILE"
 fi
 
-if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
-    echo "Error: no se encontró ${PYTHON_BIN}. Instala Python 3 o define PYTHON." >&2
-    exit 1
+export AGENT_CONFIG="$CONFIG_FILE"
+if [[ -z "${AGENT_SESSION_TOKEN:-}" ]]; then
+  AGENT_SESSION_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  printf 'Token temporal del agente (necesario si conectas la UI por separado): %s\n' \
+    "$AGENT_SESSION_TOKEN"
 fi
+export AGENT_SESSION_TOKEN
 
-exec "${PYTHON_BIN}" "${TEST_SCRIPT}" "$@"
+exec cargo run --manifest-path "$ROOT_DIR/bin/agent/Cargo.toml"

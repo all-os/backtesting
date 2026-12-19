@@ -1,3 +1,4 @@
 talib
 .venv/
 .secret
+/data

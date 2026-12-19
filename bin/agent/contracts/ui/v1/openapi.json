@@ -162,6 +162,92 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          }
+        }
+      }
+    },
+    "/agent/v1/consent": {
+      "post": {
+        "operationId": "setRemoteGenerationConsent",
+        "summary": "Grant or revoke per-workspace consent for specified data categories",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConsentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Consent state recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsentResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          }
+        }
+      }
+    },
+    "/agent/v1/data": {
+      "delete": {
+        "operationId": "deleteLocalAgentData",
+        "summary": "Delete local operation metadata, approvals, consent and derived knowledge",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteDataRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Local agent data was deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteDataResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
           }
         }
       }
@@ -281,6 +367,12 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 16384
+          },
+          "workspace_id": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 128,
+            "description": "Stable local workspace identity used to scope consent."
           },
           "editor_snapshot": {
             "$ref": "#/components/schemas/EditorSnapshot"
@@ -828,6 +920,125 @@
               "recorded",
               "rejected"
             ]
+          }
+        }
+      },
+      "ConsentRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "session_id",
+          "workspace_id",
+          "provider_id",
+          "categories",
+          "enabled",
+          "remember"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "workspace_id": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 128
+          },
+          "provider_id": {
+            "const": "openrouter"
+          },
+          "categories": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "user_message",
+                "source_code",
+                "market_data",
+                "results"
+              ]
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "remember": {
+            "type": "boolean",
+            "description": "Persist consent for this workspace/provider/model; false grants an in-memory one-operation consent."
+          }
+        }
+      },
+      "ConsentResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "workspace_id",
+          "provider_id",
+          "categories",
+          "enabled"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "provider_id": {
+            "const": "openrouter"
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "user_message",
+                "source_code",
+                "market_data",
+                "results"
+              ]
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "DeleteDataRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "session_id"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "DeleteDataResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "deleted"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "deleted": {
+            "const": true
           }
         }
       },
