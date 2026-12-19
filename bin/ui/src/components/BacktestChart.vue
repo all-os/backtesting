@@ -179,6 +179,7 @@ const chartMarkers = computed<ChartMarker[]>(() => {
   ) {
     const marker = store.indicatorMarkers[index]!;
     if (marker.completedAtIndex > store.cursor) break;
+    if (marker.timeframe !== props.timeframe) continue;
     const bar = chartBarForEventIndex(
       source,
       visibleSourceCount,
