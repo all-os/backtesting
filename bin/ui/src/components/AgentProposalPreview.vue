@@ -192,8 +192,8 @@ async function createPreview(): Promise<void> {
         <div>
           <div class="preview-title">Vista previa de indicadores</div>
           <p class="preview-description">
-            Datos del chart hasta la vela {{ (previewCursor ?? -1) + 1 }} ·
-            últimas 1.000 velas por timeframe
+            Datos del chart hasta el Bar {{ (previewCursor ?? -1) + 1 }} ·
+            últimas 1.000 Bars por timeframe
           </p>
         </div>
         <UBadge color="info" variant="subtle" size="xs">
@@ -210,7 +210,7 @@ async function createPreview(): Promise<void> {
       :description="
         previewCursor === null
           ? ''
-          : `Reproduciendo ${previewCursor + 1} velas del chart hasta el cursor actual.`
+          : `Reproduciendo ${previewCursor + 1} Bars del chart hasta el cursor actual.`
       "
     />
     <div v-else-if="!previewReady" class="preview-warmup" role="status">
@@ -225,7 +225,7 @@ async function createPreview(): Promise<void> {
         </span>
         <span>
           {{ warmupProgress.toLocaleString("es-ES") }} /
-          {{ MIN_PREVIEW_BARS.toLocaleString("es-ES") }} velas
+          {{ MIN_PREVIEW_BARS.toLocaleString("es-ES") }} Bars
         </span>
       </div>
       <UProgress
