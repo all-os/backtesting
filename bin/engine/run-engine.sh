@@ -22,6 +22,8 @@ command -v runuser >/dev/null 2>&1 || fail "runuser is required."
 command -v docker >/dev/null 2>&1 || fail "Docker CLI is required."
 command -v flock >/dev/null 2>&1 || fail "flock is required."
 
+runuser -u "$ENGINE_USER" -- "$ENGINE_DIR/repomix.sh"
+
 ENGINE_HOME="$(getent passwd "$ENGINE_USER" | cut -d: -f6)"
 BUN_BIN="${BUN_BIN:-$ENGINE_HOME/.bun/bin/bun}"
 if [[ ! -x "$BUN_BIN" ]]; then
