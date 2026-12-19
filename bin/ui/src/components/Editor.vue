@@ -880,9 +880,6 @@ onUnmounted(() => {
             :class="{ 'editor-tabbar--draggable': isFloating }"
             @pointerdown="startFloatingMove"
           >
-            <span v-if="isFloating" class="editor-drag-handle" aria-hidden="true">
-              <UIcon name="i-lucide-grip" />
-            </span>
             <UTabs
               v-model="activeTab"
               :items="editorTabs"
@@ -1223,15 +1220,6 @@ onUnmounted(() => {
 
 .editor-tabbar--draggable:active {
   cursor: grabbing;
-}
-
-.editor-drag-handle {
-  display: grid;
-  width: 18px;
-  flex: 0 0 18px;
-  place-items: center;
-  color: var(--color-muted);
-  cursor: grab;
 }
 
 .floating-size-bar {
