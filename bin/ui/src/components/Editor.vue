@@ -688,11 +688,11 @@ function sendAgentMessage() {
   rememberAgentMessage(text);
   agentInput.value = "";
   addAgentMessage("user", text);
+  agentConversationLocale.value = detectRequestLocale(text);
   if (pendingAgentProposal.value) {
     void handleProposalReply(text);
     return;
   }
-  agentConversationLocale.value = detectRequestLocale(text);
   void startAgentOperation(text);
 }
 
@@ -841,13 +841,51 @@ async function handleProposalReply(message: string) {
   } else if (decision === "reject") {
     await cancelAgentProposal();
   } else {
+    await reviseAgentProposal(message);
+  }
+}
+
+async function reviseAgentProposal(message: string) {
+  const pending = pendingAgentProposal.value;
+  if (!pending || agentStatus.value !== "ready") return;
+
+  agentStatus.value = "submitted";
+  try {
+    if (!pending.approvalRecorded) {
+      try {
+        await submitAgentApproval(
+          pending.operationId,
+          pending.proposal,
+          "reject",
+          "backtest.activate",
+        );
+      } catch (error) {
+        // An expired or otherwise terminal proposal can no longer be approved;
+        // it should not prevent the agent from preparing the requested revision.
+        const operation = await getAgentOperation(pending.operationId);
+        if (operation.status === "awaiting_user") throw error;
+      }
+    }
+
+    for (const chatMessage of agentMessages.value) {
+      if (chatMessage.proposal?.proposal_id === pending.proposal.proposal_id) {
+        chatMessage.proposalState = "rejected";
+      }
+    }
+    pendingAgentProposal.value = null;
+    closeProposalCode();
+    await startAgentOperation(message);
+  } catch (error) {
     addAgentMessage(
       "assistant",
-      agentCopy(
-        "Please confirm clearly with “apply” or “cancel”, or use the proposal buttons. No editor changes were made.",
-        "Confirma claramente con «aplicar» o «cancelar», o usa los botones de la propuesta. No se modificó el editor.",
-      ),
+      error instanceof Error
+        ? error.message
+        : agentCopy(
+            "The proposal could not be revised.",
+            "No se pudo corregir la propuesta.",
+          ),
     );
+    agentStatus.value = "ready";
   }
 }
 
@@ -1178,7 +1216,8 @@ function monacoOffset(text: string, lineNumber: number, column: number): number 
 function detectRequestLocale(message: string): string {
   if (
     /[áéíóúñ¿¡]/i.test(message) ||
-    /\b(crea|crear|indicador|indicadores|estrategia|por favor|quiero|agrega|añade|aplica|velocidad|lote|siguiente|anterior|pausa|reanuda)\b/i.test(message)
+    /\b(crea|crear|indicador|indicadores|estrategia|por favor|quiero|agrega|añade|aplica|velocidad|lote|siguiente|anterior|pausa|reanuda)\b/i.test(message) ||
+    /\b(no\s+debe|debe\s+estar|pane\s+propio|en\s+el\s+pane)\b/i.test(message)
   ) return "es";
   if (/[\u3040-\u30ff]/u.test(message)) return "ja";
   if (/[\u4e00-\u9fff]/u.test(message)) return "zh";
