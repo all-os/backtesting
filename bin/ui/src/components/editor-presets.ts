@@ -52,12 +52,6 @@ function calculateRsi(averageGain: number, averageLoss: number): number {
 export function createIndicators(): BacktestIndicatorCalculator[] {
   return [
     {
-      // Helper value used by the strategy to track its +1% take-profit.
-      name: "Price 1m",
-      timeframe: "1m",
-      update: (bar) => ({ value: bar.close, state: null }),
-    },
-    {
       name: "RSI 14",
       timeframe: "30m",
       visual: {
@@ -159,17 +153,12 @@ export function createStrategy(): BacktestStrategy {
     },
 
     update(values, context) {
-      const priceValue = values.find(
-        (value) => value.name === "Price 1m" && value.timeframe === "1m",
-      );
-      const price = priceValue?.value ?? null;
+      const price = context.candle.close;
       const position = context.portfolio.long;
 
       if (
         position.quantity > 0 &&
         position.averageEntryPrice !== null &&
-        priceValue &&
-        price !== null &&
         price >= position.averageEntryPrice * (1 + TAKE_PROFIT_PERCENT / 100)
       ) {
         const averageEntry = position.averageEntryPrice;
@@ -177,13 +166,13 @@ export function createStrategy(): BacktestStrategy {
 
         return [{
           kind: "order",
-          id: \`tp1-\${priceValue.completedAtIndex}\`,
+          id: \`tp1-\${context.index}\`,
           strategy: "RSI 30 + TP1 1%",
           positionSide: "long",
           action: "close",
           type: "market",
           timeframe: "1m",
-          completedAtIndex: priceValue.completedAtIndex,
+          completedAtIndex: context.index,
           fastValue: averageEntry,
           slowValue: target,
         }];
@@ -198,7 +187,7 @@ export function createStrategy(): BacktestStrategy {
         armed = true;
         return [];
       }
-      if (!armed || price === null) return [];
+      if (!armed) return [];
 
       armed = false;
       return [{
