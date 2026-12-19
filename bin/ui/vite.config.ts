@@ -1,9 +1,29 @@
 import { fileURLToPath, URL } from 'node:url'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import ui from '@nuxt/ui/vite'
 import vueDevTools from 'vite-plugin-vue-devtools'
+
+function getAgentSessionToken(): string | undefined {
+  const userId = process.getuid?.()
+  if (userId !== undefined) {
+    try {
+      const runtimeDirectory = process.env.XDG_RUNTIME_DIR ?? '/tmp'
+      const token = readFileSync(
+        join(runtimeDirectory, `backtesting-agent-${userId}`, 'session-token'),
+        'utf8',
+      ).trim()
+      if (token) return token
+    } catch {
+      // Fall back to an explicitly configured development token below.
+    }
+  }
+  const configuredToken = process.env.AGENT_SESSION_TOKEN?.trim()
+  return configuredToken || undefined
+}
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -42,13 +62,16 @@ export default defineConfig({
       '/agent': {
         target: process.env.AGENT_URL ?? 'http://127.0.0.1:3200',
         changeOrigin: true,
-        ...(process.env.AGENT_SESSION_TOKEN
-          ? {
-              headers: {
-                authorization: `Bearer ${process.env.AGENT_SESSION_TOKEN}`,
-              },
+        configure(proxy) {
+          proxy.on('proxyReq', (proxyRequest) => {
+            const token = getAgentSessionToken()
+            if (token) {
+              proxyRequest.setHeader('authorization', `Bearer ${token}`)
+            } else {
+              proxyRequest.removeHeader('authorization')
             }
-          : {}),
+          })
+        },
       },
     },
     fs: {

@@ -2,8 +2,8 @@
 
 The Rust service listens on loopback only (`127.0.0.1:3200` by default). Its
 HTTP/JSON contract is in `contracts/ui/v1/openapi.json`. The Vite development
-proxy forwards `/agent/*` and injects `AGENT_SESSION_TOKEN`; the token must be
-the same for the UI and agent processes and must not be put in browser code.
+proxy forwards `/agent/*` and injects the agent's session token from its private
+runtime file; it must not be put in browser code.
 
 ## Start the agent
 
@@ -14,34 +14,18 @@ From the repository root, run:
 ```
 
 The launcher creates `bin/agent/config.toml` from the example when needed,
-generates a temporary session token, and starts only the Rust agent. To connect
-the UI separately, pass the printed token to Vite as `AGENT_SESSION_TOKEN`.
+generates a temporary session token, and starts only the Rust agent. It keeps
+the token in a private runtime directory while running; Vite's `/agent` proxy
+reads it automatically when forwarding requests, so no manual token copying is
+needed. Start the UI separately as usual.
 To enable actual remote generation, export `OPENROUTER_API_KEY` before starting;
 the launcher never prompts for it. The UI still requires explicit consent
 before sending a request to OpenRouter.
 
-## Manual startup
-
-```sh
-cp bin/agent/config.example.toml bin/agent/config.toml
-export AGENT_CONFIG="$PWD/bin/agent/config.toml"
-export AGENT_SESSION_TOKEN="$(openssl rand -hex 32)"
-printf 'Copy this ephemeral token into the Vite terminal: %s\n' "$AGENT_SESSION_TOKEN"
-export OPENROUTER_API_KEY="..." # only needed for development generation
-cargo run --manifest-path bin/agent/Cargo.toml
-```
-
-In another terminal, paste the token printed by the first terminal:
-
-```sh
-cd bin/ui
-export AGENT_SESSION_TOKEN='paste-the-token-from-the-agent-terminal'
-npm run dev -- --host 127.0.0.1
-```
-
 Open `http://localhost:5173`. The configured `allowed_ui_origin` must exactly
-match the UI origin. Keep the token in the launcher environment; do not put it
-in TOML, source files, browser storage, or persistent logs. `OPENROUTER_API_KEY` is read
+match the UI origin. The runtime token is private to the local user and removed
+when the agent exits; do not put it in TOML, source files, browser storage, or
+persistent logs. `OPENROUTER_API_KEY` is read
 only by the development profile, and only after workspace consent for both the
 user message and source code has been granted. The source-code category includes
 the current `indicators.ts` and relevant excerpts retrieved from local engine and
