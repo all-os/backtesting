@@ -8,6 +8,8 @@ import {
 } from "@/services/workspace";
 import { useBacktestStore } from "@/stores/backtest";
 
+const MIN_PREVIEW_BARS = 10_000;
+
 const props = defineProps<{
   source: string;
   expectedRevision: string;
@@ -25,6 +27,12 @@ const loading = ref(false);
 const error = ref("");
 const previewCursor = ref<number | null>(null);
 const previewChartBars = shallowRef<Record<string, AggregatedOhlcvBar[]>>({});
+const previewReady = computed(
+  () => store.cursor + 1 >= MIN_PREVIEW_BARS,
+);
+const warmupProgress = computed(() =>
+  Math.max(0, Math.min(store.cursor + 1, MIN_PREVIEW_BARS)),
+);
 let requestVersion = 0;
 
 const timeframes = computed(() => {
@@ -105,7 +113,7 @@ const timeframes = computed(() => {
 });
 
 watch(
-  [() => props.source, () => props.expectedRevision],
+  [() => props.source, () => props.expectedRevision, previewReady],
   () => void createPreview(),
   { immediate: true },
 );
@@ -118,10 +126,12 @@ async function createPreview(): Promise<void> {
   const version = ++requestVersion;
   emit("availability-change", false);
   const cursor = store.cursor;
-  if (cursor < 0) {
+  if (!previewReady.value) {
     preview.value = null;
-    previewCursor.value = null;
-    error.value = "Todavía no hay velas cargadas para previsualizar.";
+    previewCursor.value = cursor >= 0 ? cursor : null;
+    previewChartBars.value = {};
+    loading.value = false;
+    error.value = "";
     return;
   }
 
@@ -203,27 +213,35 @@ async function createPreview(): Promise<void> {
           : `Reproduciendo ${previewCursor + 1} velas del chart hasta el cursor actual.`
       "
     />
+    <div v-else-if="!previewReady" class="preview-warmup" role="status">
+      <div class="preview-warmup-heading">
+        <span class="preview-warmup-label">
+          <UIcon
+            name="i-lucide-triangle-alert"
+            class="preview-warmup-icon"
+            aria-hidden="true"
+          />
+          Calentando vista previa
+        </span>
+        <span>
+          {{ warmupProgress.toLocaleString("es-ES") }} /
+          {{ MIN_PREVIEW_BARS.toLocaleString("es-ES") }} velas
+        </span>
+      </div>
+      <UProgress
+        :model-value="warmupProgress"
+        :max="MIN_PREVIEW_BARS"
+        color="info"
+        size="sm"
+      />
+    </div>
     <UAlert
       v-else-if="error"
       color="neutral"
       variant="subtle"
       title="Vista previa no disponible"
       :description="error"
-    >
-      <template #actions>
-        <UButton
-          type="button"
-          size="xs"
-          color="neutral"
-          variant="outline"
-          icon="i-lucide-rotate-cw"
-          :disabled="store.cursor < 0"
-          @click="createPreview"
-        >
-          Reintentar
-        </UButton>
-      </template>
-    </UAlert>
+    />
     <div v-else-if="preview" class="preview-charts">
       <BacktestChart
         v-for="timeframe in timeframes"
@@ -269,6 +287,31 @@ async function createPreview(): Promise<void> {
   color: var(--color-muted);
   font-size: var(--text-chart-legend);
   line-height: var(--text-chart-legend--line-height);
+}
+
+.preview-warmup {
+  display: grid;
+  gap: 8px;
+  padding: 8px 2px;
+}
+
+.preview-warmup-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--color-muted);
+  font-size: var(--text-chart-legend);
+  line-height: var(--text-chart-legend--line-height);
+}
+
+.preview-warmup-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.preview-warmup-icon {
+  color: var(--color-warning);
 }
 
 .preview-charts {
