@@ -13,7 +13,10 @@ use crate::{
     subagents,
     subagents::intent::IntentAnalysis,
     subagents::memory::MemoryAgent,
-    tools::playback::PlaybackAction,
+    tools::{
+        backtest_status::{self, CurrentBacktestState},
+        playback::PlaybackAction,
+    },
     utils::{contains_secret_material, sha256_hex, validate_sha256},
 };
 
@@ -80,6 +83,29 @@ pub async fn run(
 ) -> WorkflowOutcome {
     let task = async {
         store.mark_running(&operation_id)?;
+        store.update_stage(&operation_id, "status", 5)?;
+        let mut status_tasks = JoinSet::new();
+        subagents::status::spawn_read(
+            &mut status_tasks,
+            config.master.clone(),
+            request.locale.clone(),
+        );
+        let current_backtest = tokio::select! {
+            _ = cancellation.changed() => {
+                return Ok(WorkflowOutcome::failed(
+                    "cancelled",
+                    localize(&request.locale, "Operation cancelled."),
+                    false,
+                ));
+            }
+            result = status_tasks.join_next() => {
+                match result {
+                    Some(Ok(Ok(state))) => Some(state),
+                    Some(Ok(Err(_))) | Some(Err(_)) | None => None,
+                }
+            }
+        };
+
         store.update_stage(&operation_id, "interpret", 10)?;
         let mut intent_tasks = JoinSet::new();
         subagents::intent::spawn_analysis(
@@ -113,10 +139,18 @@ pub async fn run(
         store.update_stage(&operation_id, "plan", 20)?;
 
         match analysis {
-            IntentAnalysis::BacktestStatus => {
-                run_backtest_status(&config, &store, &operation_id, &request, &mut cancellation)
-                    .await
-            }
+            IntentAnalysis::BacktestStatus => match current_backtest {
+                Some(state) => Ok(message_outcome(state.summary)),
+                None => Ok(WorkflowOutcome::failed(
+                    "master_unavailable",
+                    if request.locale.to_lowercase().starts_with("es") {
+                        "No pude consultar el estado actual del backtest en Master.".to_owned()
+                    } else {
+                        "Could not read the current backtest status from Master.".to_owned()
+                    },
+                    true,
+                )),
+            },
             IntentAnalysis::Playback(action) => {
                 run_playback(
                     &config,
@@ -129,12 +163,21 @@ pub async fn run(
                 .await
             }
             IntentAnalysis::IndicatorAssistant => {
+                let requested_timeframes = backtest_status::requested_timeframes(&request.message);
+                if let Some(question) = backtest_status::timeframe_clarification(
+                    &request.locale,
+                    &requested_timeframes,
+                    current_backtest.as_ref(),
+                ) {
+                    return Ok(message_outcome(question));
+                }
                 run_generation(
                     &config,
                     &store,
                     &memory_agent,
                     &operation_id,
                     &request,
+                    current_backtest.as_ref(),
                     &mut cancellation,
                 )
                 .await
@@ -166,47 +209,12 @@ pub async fn run(
     }
 }
 
-async fn run_backtest_status(
-    config: &Config,
-    store: &Store,
-    operation_id: &str,
-    request: &OperationRequest,
-    cancellation: &mut watch::Receiver<bool>,
-) -> Result<WorkflowOutcome> {
-    store.update_stage(operation_id, "status", 35)?;
-    let mut tasks = JoinSet::new();
-    subagents::status::spawn_read(&mut tasks, config.master.clone(), request.locale.clone());
-    tokio::select! {
-        _ = cancellation.changed() => {
-            Ok(WorkflowOutcome::failed(
-                "cancelled",
-                localize(&request.locale, "Operation cancelled."),
-                false,
-            ))
-        }
-        result = tasks.join_next() => {
-            let result = match result {
-                Some(Ok(result)) => result,
-                Some(Err(_)) | None => Err(anyhow::anyhow!("status subagent task failed")),
-            };
-            match result {
-                Ok(message) => Ok(WorkflowOutcome {
-                    status: "completed",
-                    stage: "completed",
-                    result: Some(json!({"kind": "message", "message": message})),
-                    error: None,
-                }),
-                Err(_) => Ok(WorkflowOutcome::failed(
-                    "master_unavailable",
-                    if request.locale.to_lowercase().starts_with("es") {
-                        "No pude consultar el estado actual del backtest en Master.".to_owned()
-                    } else {
-                        "Could not read the current backtest status from Master.".to_owned()
-                    },
-                    true,
-                )),
-            }
-        }
+fn message_outcome(message: String) -> WorkflowOutcome {
+    WorkflowOutcome {
+        status: "completed",
+        stage: "completed",
+        result: Some(json!({"kind": "message", "message": message})),
+        error: None,
     }
 }
 
@@ -318,6 +326,7 @@ async fn run_generation(
     memory_agent: &MemoryAgent,
     operation_id: &str,
     request: &OperationRequest,
+    current_backtest: Option<&CurrentBacktestState>,
     cancellation: &mut watch::Receiver<bool>,
 ) -> Result<WorkflowOutcome> {
     if config.active_profile == "production_mock" {
@@ -488,6 +497,19 @@ async fn run_generation(
             api_key.clone(),
             request_id.clone(),
             locale.clone(),
+            current_backtest.map_or_else(
+                || "The current backtest state could not be queried.".to_owned(),
+                |state| match &state.configured_timeframes {
+                    Some(timeframes) => format!(
+                        "Configured indicator timeframes: {}.",
+                        timeframes.join(", ")
+                    ),
+                    None => {
+                        "The current state was queried, but its configured timeframes are unavailable."
+                            .to_owned()
+                    }
+                },
+            ),
             message.clone(),
             request.conversation_history.clone(),
             workspace_revision.clone(),
@@ -603,12 +625,12 @@ async fn run_generation(
         if validation.valid {
             let message = if request.locale.to_lowercase().starts_with("es") {
                 format!(
-                    "{}\nEl indicador pasó la validación del motor. ¿Quieres que lo aplique?",
+                    "{}\nEl código pasó la comprobación estática de TypeScript. Revisa la vista previa antes de aplicarlo. ¿Quieres que lo aplique?",
                     proposal.summary
                 )
             } else {
                 format!(
-                    "{}\nThe indicator passed Engine validation. Do you want me to apply it?",
+                    "{}\nThe code passed the Engine's static TypeScript check. Review the preview before applying it. Do you want me to apply it?",
                     proposal.summary
                 )
             };

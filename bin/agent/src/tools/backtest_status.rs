@@ -5,6 +5,12 @@ use std::time::Duration;
 
 use crate::config::MasterConfig;
 
+#[derive(Clone, Debug)]
+pub struct CurrentBacktestState {
+    pub summary: String,
+    pub configured_timeframes: Option<Vec<String>>,
+}
+
 /// Recognize direct status questions so they are answered locally instead of
 /// being mistaken for indicator-generation requests.
 pub fn is_status_request(message: &str) -> bool {
@@ -77,7 +83,7 @@ pub fn is_status_request(message: &str) -> bool {
     (has_status_term && (has_backtest_context || words.len() <= 4)) || asks_how_it_is_going
 }
 
-pub async fn execute(config: &MasterConfig, locale: &str) -> Result<String> {
+pub async fn read_current(config: &MasterConfig, locale: &str) -> Result<CurrentBacktestState> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(config.timeout_seconds))
         .no_proxy()
@@ -107,7 +113,155 @@ pub async fn execute(config: &MasterConfig, locale: &str) -> Result<String> {
         .await
         .context("Master returned invalid playback settings")?;
 
-    format_snapshot(&snapshot, &playback, locale)
+    let configured_timeframes = configured_timeframes(&snapshot);
+    let mut summary = format_snapshot(&snapshot, &playback, locale)?;
+    if let Some(timeframes) = &configured_timeframes {
+        let label = if locale.to_lowercase().starts_with("es") {
+            "Timeframes configurados en el backtest actual"
+        } else {
+            "Timeframes configured in the current backtest"
+        };
+        summary.push_str(&format!(" {label}: {}.", timeframes.join(", ")));
+    }
+
+    Ok(CurrentBacktestState {
+        summary,
+        configured_timeframes,
+    })
+}
+
+fn configured_timeframes(snapshot: &Value) -> Option<Vec<String>> {
+    let entries = snapshot
+        .pointer("/engine_state/aggregator/timeframes")?
+        .as_array()?;
+    let mut timeframes = vec!["1m".to_owned()];
+    for entry in entries {
+        let minutes = entry.get("minutes")?.as_u64()?;
+        if minutes <= 1 {
+            return None;
+        }
+        timeframes.push(format_timeframe(minutes));
+    }
+    timeframes.dedup();
+    Some(timeframes)
+}
+
+fn format_timeframe(minutes: u64) -> String {
+    if minutes % 1_440 == 0 {
+        format!("{}d", minutes / 1_440)
+    } else if minutes % 60 == 0 {
+        format!("{}h", minutes / 60)
+    } else {
+        format!("{minutes}m")
+    }
+}
+
+pub fn requested_timeframes(message: &str) -> Vec<String> {
+    let normalized = message
+        .to_lowercase()
+        .replace('á', "a")
+        .replace('é', "e")
+        .replace('í', "i")
+        .replace('ó', "o")
+        .replace('ú', "u");
+    let tokens: Vec<String> = normalized
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let mut requested = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if let Some(timeframe) = parse_timeframe_token(token) {
+            requested.push(timeframe);
+            continue;
+        }
+        if let Ok(value) = token.parse::<u64>()
+            && let Some(unit) = tokens.get(index + 1)
+            && let Some(timeframe) = format_timeframe_with_unit(value, unit)
+        {
+            requested.push(timeframe);
+        }
+    }
+    requested.sort();
+    requested.dedup();
+    requested
+}
+
+fn parse_timeframe_token(token: &str) -> Option<String> {
+    let digit_count = token.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_count == 0 || digit_count == token.len() {
+        return None;
+    }
+    let value = token[..digit_count].parse::<u64>().ok()?;
+    format_timeframe_with_unit(value, &token[digit_count..])
+}
+
+fn format_timeframe_with_unit(value: u64, unit: &str) -> Option<String> {
+    let multiplier = match unit {
+        "m" | "min" | "mins" | "minute" | "minutes" | "minuto" | "minutos" => 1,
+        "h" | "hr" | "hrs" | "hour" | "hours" | "hora" | "horas" => 60,
+        "d" | "day" | "days" | "dia" | "dias" => 1_440,
+        "w" | "week" | "weeks" | "semana" | "semanas" => 10_080,
+        _ => return None,
+    };
+    let minutes = value.checked_mul(multiplier)?;
+    if minutes == 0 {
+        return None;
+    }
+    Some(format_timeframe(minutes))
+}
+
+pub fn timeframe_clarification(
+    locale: &str,
+    requested: &[String],
+    current_state: Option<&CurrentBacktestState>,
+) -> Option<String> {
+    let timeframe = requested.first()?;
+    let spanish = locale.to_lowercase().starts_with("es");
+    let Some(state) = current_state else {
+        return Some(if spanish {
+            format!(
+                "No pude consultar el estado actual del backtest, así que no puedo confirmar si {timeframe} está configurado. ¿Quieres indicar un timeframe que ya esté configurado o revisar primero la configuración?"
+            )
+        } else {
+            format!(
+                "I couldn't check the current backtest state, so I can't confirm whether {timeframe} is configured. Would you like to specify a configured timeframe or check the configuration first?"
+            )
+        });
+    };
+    let Some(configured) = state.configured_timeframes.as_ref() else {
+        return Some(if spanish {
+            format!(
+                "No pude confirmar los timeframes configurados del backtest actual. ¿Quieres verificar si {timeframe} está disponible o prefieres indicarme otro timeframe?"
+            )
+        } else {
+            format!(
+                "I couldn't confirm the timeframes configured for the current backtest. Would you like to verify whether {timeframe} is available, or specify another timeframe?"
+            )
+        });
+    };
+    let unsupported: Vec<_> = requested
+        .iter()
+        .filter(|timeframe| !configured.contains(timeframe))
+        .collect();
+    if unsupported.is_empty() {
+        return None;
+    }
+    let available = configured.join(", ");
+    let requested = unsupported
+        .iter()
+        .map(|timeframe| timeframe.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(if spanish {
+        format!(
+            "El timeframe {requested} no aparece configurado en el backtest actual ({available}). ¿Quieres configurar ese timeframe o prefieres que use uno de los disponibles?"
+        )
+    } else {
+        format!(
+            "The {requested} timeframe isn't configured in the current backtest ({available}). Would you like to configure it, or should I use one of the available timeframes?"
+        )
+    })
 }
 
 fn format_snapshot(snapshot: &Value, playback: &Value, locale: &str) -> Result<String> {
@@ -348,6 +502,54 @@ mod tests {
         assert!(is_status_request("¿Cómo está el backtest ahora?"));
         assert!(!is_status_request("Añade un indicador RSI"));
         assert!(!is_status_request("Show me progress on the RSI indicator"));
+    }
+
+    #[test]
+    fn reads_current_backtest_timeframes_from_engine_state() {
+        let snapshot = json!({
+            "engine_state": {
+                "aggregator": {
+                    "timeframes": [
+                        {"label": "30m", "minutes": 30},
+                        {"label": "1h", "minutes": 60}
+                    ]
+                }
+            }
+        });
+
+        assert_eq!(
+            configured_timeframes(&snapshot),
+            Some(vec!["1m".to_owned(), "30m".to_owned(), "1h".to_owned()])
+        );
+    }
+
+    #[test]
+    fn parses_requested_timeframes_in_compact_and_spelled_forms() {
+        assert_eq!(
+            requested_timeframes("Crea un indicador para timeframe 50m y otro para 2 horas"),
+            vec!["2h".to_owned(), "50m".to_owned()]
+        );
+    }
+
+    #[test]
+    fn asks_before_proposing_an_unconfigured_timeframe() {
+        let state = CurrentBacktestState {
+            summary: "Backtest active".to_owned(),
+            configured_timeframes: Some(vec!["1m".to_owned(), "30m".to_owned()]),
+        };
+        let question = timeframe_clarification("es", &["50m".to_owned()], Some(&state)).unwrap();
+
+        assert!(question.contains("50m"));
+        assert!(question.contains("¿Quieres"));
+        assert!(!question.contains("pasó la validación"));
+    }
+
+    #[test]
+    fn asks_when_the_current_state_cannot_confirm_timeframes() {
+        let question = timeframe_clarification("es", &["50m".to_owned()], None).unwrap();
+
+        assert!(question.contains("consultar el estado actual"));
+        assert!(question.contains("¿Quieres"));
     }
 
     #[test]

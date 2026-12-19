@@ -1,12 +1,15 @@
 use tokio::task::JoinSet;
 
-use crate::{config::MasterConfig, tools::backtest_status};
+use crate::{
+    config::MasterConfig,
+    tools::backtest_status::{self, CurrentBacktestState},
+};
 
-/// Read and format local Master status in its own Tokio task.
+/// Read the current Master status and configured chart timeframes.
 pub(crate) fn spawn_read(
-    tasks: &mut JoinSet<anyhow::Result<String>>,
+    tasks: &mut JoinSet<anyhow::Result<CurrentBacktestState>>,
     config: MasterConfig,
     locale: String,
 ) {
-    tasks.spawn(async move { backtest_status::execute(&config, &locale).await });
+    tasks.spawn(async move { backtest_status::read_current(&config, &locale).await });
 }
