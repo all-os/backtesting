@@ -221,6 +221,15 @@ idempotentes.
 - La carpeta `bin/agent/library` puede contener TA-Lib y otras librerías
   autorizadas. Registrar para cada una su versión, licencia, API y compatibilidad
   con el runtime TypeScript del backtester.
+- Para cada indicador que TA-Lib implemente o especifique, consultar siempre
+  primero esa fuente en `bin/agent/library/ta-lib-*` y tratar su implementación
+  y especificación como la referencia prioritaria para la fórmula, parámetros,
+  inicialización, resultados y casos límite. Esta prioridad se mantiene frente
+  al conocimiento del modelo, ejemplos y fuentes secundarias, incluso si la
+  solicitud no menciona TA-Lib. Si no se puede seguir directamente porque la API
+  no es compatible o no está aprobada por el engine, reproducir su semántica en
+  TypeScript cuando sea posible y explicar cualquier diferencia. El contrato de
+  integración y ejecución del engine sigue siendo obligatorio.
 - Analizar e indexar dependencias no equivale a confiar en ellas: no ejecutar
   código de librerías durante la ingesta. Solo usar dependencias disponibles y
   aprobadas por el engine.
