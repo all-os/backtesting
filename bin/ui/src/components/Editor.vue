@@ -57,6 +57,8 @@ interface PendingAgentProposal {
   proposal: AgentProposal;
   baseContent: string;
   baseVersion: number;
+  approvalRecorded: boolean;
+  restored: boolean;
 }
 
 interface AgentProposalUndo {
@@ -509,12 +511,26 @@ function showError(error: unknown) {
     error instanceof Error ? error.message : "Unexpected error";
 }
 
-function addAgentMessage(role: AgentMessage["role"], text: string) {
+function addAgentMessage(
+  role: AgentMessage["role"],
+  text: string,
+  metadata: Partial<AgentMessage> = {},
+) {
   agentMessages.value.push({
     id: `agent-${Date.now()}-${agentMessages.value.length}`,
     role,
     parts: [{ type: "text", text }],
+    ...metadata,
   });
+}
+
+function fencedAgentCode(code: string): string {
+  const longestBacktickRun = Math.max(
+    0,
+    ...Array.from(code.matchAll(/`+/g), ([run]) => run.length),
+  );
+  const fence = "`".repeat(Math.max(3, longestBacktickRun + 1));
+  return `${fence}ts\n${code}\n${fence}`;
 }
 
 function sendAgentMessage() {
@@ -630,13 +646,20 @@ async function displayAgentResult(
       proposal: result.proposal,
       baseContent,
       baseVersion,
+      approvalRecorded: false,
+      restored: false,
     };
-    const preview = file.edits[0]?.replacement_text ?? "";
-    const previewLines = preview.split("\n").slice(0, 7).join("\n");
-    const truncated = preview.split("\n").length > 7 ? "\n…" : "";
+    const code = result.generated_code ?? proposalCode.value;
     addAgentMessage(
       "assistant",
-      `${result.message}\n\n${agentCopy("Preview:", "Vista previa:")}\n\`\`\`ts\n${previewLines}${truncated}\n\`\`\``,
+      `${result.message}\n\n${agentCopy("Generated code:", "Código generado:")}\n${fencedAgentCode(code)}`,
+      {
+        operationId,
+        proposal: result.proposal,
+        proposalState: "pending",
+        generatedCode: code,
+        baseContent,
+      },
     );
     return;
   }
@@ -672,18 +695,21 @@ async function applyAgentProposal() {
   if (!pending || busy.value || props.backtestBusy) return;
   agentStatus.value = "submitted";
   busy.value = true;
-  let approvalRecorded = false;
+  let approvalRecorded = pending.approvalRecorded;
   try {
     const previousDraft = await getWorkspaceDraft();
     const previousBacktest = await getStatus();
     const prepared = await prepareProposalEdits(pending);
-    await submitAgentApproval(
-      pending.operationId,
-      pending.proposal,
-      "approve",
-      "backtest.activate",
-    );
-    approvalRecorded = true;
+    if (!approvalRecorded) {
+      await submitAgentApproval(
+        pending.operationId,
+        pending.proposal,
+        "approve",
+        "backtest.activate",
+      );
+      approvalRecorded = true;
+      pending.approvalRecorded = true;
+    }
     const latestDraft = await getWorkspaceDraft();
     if (latestDraft.workspace_revision !== pending.proposal.base_revision) {
       throw new Error("The workspace changed while approval was recorded; proposal is stale.");
@@ -781,8 +807,9 @@ async function prepareProposalEdits(pending: PendingAgentProposal) {
     draft.workspace_revision !== pending.proposal.base_revision ||
     proposedFile?.path !== "indicators.ts" ||
     proposedFile.base_sha256 !== (await hashEditorText(pending.baseContent)) ||
-    proposedFile.monaco_version !== pending.baseVersion ||
-    model.getVersionId() !== pending.baseVersion ||
+    (!pending.restored &&
+      (proposedFile.monaco_version !== pending.baseVersion ||
+        model.getVersionId() !== pending.baseVersion)) ||
     model.getValue() !== pending.baseContent ||
     !(await verifyProposalHash(pending.proposal))
   ) {
@@ -835,7 +862,12 @@ async function prepareProposalEdits(pending: PendingAgentProposal) {
 
 async function cancelAgentProposal() {
   const pending = pendingAgentProposal.value;
-  if (!pending || agentStatus.value !== "ready" || busy.value) return;
+  if (
+    !pending ||
+    pending.approvalRecorded ||
+    agentStatus.value !== "ready" ||
+    busy.value
+  ) return;
   agentStatus.value = "submitted";
   try {
     await submitAgentApproval(
@@ -1258,9 +1290,51 @@ function refreshSdkTypes() {
 onMounted(async () => {
   updatePanelWidthStyle(panelWidth.value);
   void loadCurrentAgentSession()
-    .then((currentSession) => {
+    .then(async (currentSession) => {
       if (currentSession.messages.length > 0) {
         agentMessages.value = currentSession.messages;
+      }
+      const lastProposalMessage = [...currentSession.messages]
+        .reverse()
+        .find((message) => message.proposal !== undefined);
+      if (
+        !lastProposalMessage?.proposal ||
+        (lastProposalMessage.proposalState !== "pending" &&
+          lastProposalMessage.proposalState !== "approved") ||
+        !lastProposalMessage.operationId ||
+        lastProposalMessage.baseContent === undefined
+      ) {
+        return;
+      }
+
+      const proposal = lastProposalMessage.proposal;
+      const proposalFile = proposal.files.find(
+        (file) => file.path === "indicators.ts",
+      );
+      if (!proposalFile || !(await verifyProposalHash(proposal))) return;
+      try {
+        const draft = await getWorkspaceDraft();
+        if (
+          draft.workspace_revision !== proposal.base_revision ||
+          draft.indicators !== lastProposalMessage.baseContent
+        ) return;
+        const operation = await getAgentOperation(lastProposalMessage.operationId);
+        if (
+          operation.status !== "awaiting_user" ||
+          operation.result?.proposal?.proposal_sha256 !== proposal.proposal_sha256
+        ) {
+          return;
+        }
+        pendingAgentProposal.value = {
+          operationId: lastProposalMessage.operationId,
+          proposal,
+          baseContent: lastProposalMessage.baseContent,
+          baseVersion: proposalFile.monaco_version,
+          approvalRecorded: lastProposalMessage.proposalState === "approved",
+          restored: true,
+        };
+      } catch {
+        // The transcript still displays the generated code if its approval expired.
       }
     })
     .catch(() => {
@@ -1618,7 +1692,11 @@ onUnmounted(() => {
                             size="xs"
                             color="neutral"
                             variant="ghost"
-                            :disabled="agentStatus !== 'ready' || busy"
+                            :disabled="
+                              agentStatus !== 'ready' ||
+                              busy ||
+                              pendingAgentProposal.approvalRecorded
+                            "
                             @click="cancelAgentProposal"
                           >
                             Cancel

@@ -27,6 +27,8 @@ export type AgentOperationResult = {
   kind: "message" | "proposal" | "playback";
   message: string;
   proposal?: AgentProposal;
+  generated_code?: string;
+  base_content?: string;
   playback?: {
     action: "prev" | "next" | "play" | "pause" | "speed" | "batch";
     success: boolean;
@@ -58,12 +60,22 @@ export type AgentChatMessage = {
   id: string;
   role: "user" | "assistant";
   parts: { type: "text"; text: string }[];
+  operationId?: string;
+  proposal?: AgentProposal;
+  proposalState?: "pending" | "approved" | "rejected";
+  generatedCode?: string;
+  baseContent?: string;
 };
 
 type StoredAgentMessage = {
   id: string;
   role: "user" | "assistant";
   text: string;
+  operation_id?: string;
+  proposal?: AgentProposal;
+  proposal_state?: "pending" | "approved" | "rejected";
+  generated_code?: string;
+  base_content?: string;
 };
 
 const SESSION_ID_PATTERN =
@@ -94,7 +106,18 @@ export async function loadCurrentAgentSession(): Promise<{
         !isRecord(message) ||
         typeof message.id !== "string" ||
         (message.role !== "user" && message.role !== "assistant") ||
-        typeof message.text !== "string",
+        typeof message.text !== "string" ||
+        (message.operation_id !== undefined &&
+          typeof message.operation_id !== "string") ||
+        (message.proposal !== undefined && !isAgentProposal(message.proposal)) ||
+        (message.proposal_state !== undefined &&
+          message.proposal_state !== "pending" &&
+          message.proposal_state !== "approved" &&
+          message.proposal_state !== "rejected") ||
+        (message.generated_code !== undefined &&
+          typeof message.generated_code !== "string") ||
+        (message.base_content !== undefined &&
+          typeof message.base_content !== "string"),
     )
   ) {
     throw new Error("The agent returned an invalid chat session.");
@@ -102,11 +125,26 @@ export async function loadCurrentAgentSession(): Promise<{
   agentSessionId = response.session_id;
   return {
     sessionId: response.session_id,
-    messages: response.messages.map((message) => ({
-      id: message.id,
-      role: message.role,
-      parts: [{ type: "text", text: message.text }],
-    })),
+    messages: response.messages.map((message) => {
+      const code = message.generated_code;
+      const text = code === undefined
+        ? message.text
+        : `${message.text}\n\n${fencedCode(code)}`;
+      return {
+        id: message.id,
+        role: message.role,
+        parts: [{ type: "text" as const, text }],
+        ...(message.operation_id ? { operationId: message.operation_id } : {}),
+        ...(message.proposal ? { proposal: message.proposal } : {}),
+        ...(message.proposal_state
+          ? { proposalState: message.proposal_state }
+          : {}),
+        ...(code !== undefined ? { generatedCode: code } : {}),
+        ...(message.base_content !== undefined
+          ? { baseContent: message.base_content }
+          : {}),
+      };
+    }),
   };
 }
 
@@ -262,4 +300,44 @@ async function requestAgentJson<T = unknown>(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isAgentProposal(value: unknown): value is AgentProposal {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.proposal_id === "string" &&
+    typeof value.proposal_sha256 === "string" &&
+    typeof value.base_revision === "string" &&
+    typeof value.summary === "string" &&
+    typeof value.diff === "string" &&
+    Array.isArray(value.files) &&
+    value.files.every(
+      (file) =>
+        isRecord(file) &&
+        (file.path === "indicators.ts" || file.path === "strategy.ts") &&
+        typeof file.base_sha256 === "string" &&
+        Number.isInteger(file.monaco_version) &&
+        Array.isArray(file.edits) &&
+        file.edits.every(
+          (edit) =>
+            isRecord(edit) &&
+            isRecord(edit.range) &&
+            Number.isInteger(edit.range.startLineNumber) &&
+            Number.isInteger(edit.range.startColumn) &&
+            Number.isInteger(edit.range.endLineNumber) &&
+            Number.isInteger(edit.range.endColumn) &&
+            typeof edit.expected_text === "string" &&
+            typeof edit.replacement_text === "string",
+        ),
+    )
+  );
+}
+
+function fencedCode(code: string): string {
+  const longestBacktickRun = Math.max(
+    0,
+    ...Array.from(code.matchAll(/`+/g), ([run]) => run.length),
+  );
+  const fence = "`".repeat(Math.max(3, longestBacktickRun + 1));
+  return `${fence}ts\n${code}\n${fence}`;
 }

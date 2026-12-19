@@ -25,7 +25,6 @@ pub enum ConversationRole {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct ConversationMessage {
     pub id: String,
     pub role: ConversationRole,
@@ -617,6 +616,8 @@ async fn run_generation(
                 "kind": "proposal",
                 "message": message,
                 "proposal": proposal,
+                "generated_code": next_candidate,
+                "base_content": base_content,
             });
             return Ok(WorkflowOutcome {
                 status: "awaiting_user",

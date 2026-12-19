@@ -536,13 +536,38 @@ impl Store {
                 .and_then(|value| value.get("message").and_then(Value::as_str))
                 .or_else(|| error.map(|value| value.message.as_str()))
         {
-            append_chat_message(
-                &transaction,
-                &session_id,
-                &format!("{operation_id}-assistant"),
-                "assistant",
-                message,
-            )?;
+            let proposal = result
+                .filter(|value| value.get("kind").and_then(Value::as_str) == Some("proposal"))
+                .and_then(|value| value.get("proposal"));
+            if let Some(proposal) = proposal {
+                let mut metadata = json!({
+                    "operation_id": operation_id,
+                    "proposal": proposal,
+                    "proposal_state": "pending",
+                });
+                if let Some(code) = result.and_then(|value| value.get("generated_code")) {
+                    metadata["generated_code"] = code.clone();
+                }
+                if let Some(base_content) = result.and_then(|value| value.get("base_content")) {
+                    metadata["base_content"] = base_content.clone();
+                }
+                append_chat_message_with_metadata(
+                    &transaction,
+                    &session_id,
+                    &format!("{operation_id}-assistant"),
+                    "assistant",
+                    message,
+                    &metadata,
+                )?;
+            } else {
+                append_chat_message(
+                    &transaction,
+                    &session_id,
+                    &format!("{operation_id}-assistant"),
+                    "assistant",
+                    message,
+                )?;
+            }
         }
         transaction.commit()?;
         Ok(())
@@ -687,6 +712,16 @@ impl Store {
             &format!("{operation_id}-{action}-approval-assistant"),
             "assistant",
             assistant_message,
+        )?;
+        set_proposal_state(
+            &transaction,
+            session_id,
+            operation_id,
+            if decision == "approve" {
+                "approved"
+            } else {
+                "rejected"
+            },
         )?;
         transaction.commit()?;
         Ok(true)
@@ -994,6 +1029,17 @@ fn append_chat_message(
     role: &str,
     text: &str,
 ) -> Result<bool> {
+    append_chat_message_with_metadata(connection, session_id, message_id, role, text, &Value::Null)
+}
+
+fn append_chat_message_with_metadata(
+    connection: &Connection,
+    session_id: &str,
+    message_id: &str,
+    role: &str,
+    text: &str,
+    metadata: &Value,
+) -> Result<bool> {
     let transcript_json: Option<String> = connection
         .query_row(
             "SELECT transcript_json FROM agent_sessions
@@ -1006,11 +1052,51 @@ fn append_chat_message(
         return Ok(false);
     };
     let mut transcript: Vec<Value> = serde_json::from_str(&transcript_json)?;
-    transcript.push(json!({
+    let mut message = json!({
         "id": message_id,
         "role": role,
         "text": text,
-    }));
+    });
+    if let (Some(message), Some(metadata)) = (message.as_object_mut(), metadata.as_object()) {
+        for (key, value) in metadata {
+            message.insert(key.clone(), value.clone());
+        }
+    }
+    transcript.push(message);
+    let changed = connection.execute(
+        "UPDATE agent_sessions SET transcript_json=?2, updated_at=?3
+         WHERE session_id=?1 AND closed_at IS NULL",
+        params![session_id, serde_json::to_string(&transcript)?, unix_now()],
+    )?;
+    Ok(changed != 0)
+}
+
+fn set_proposal_state(
+    connection: &Connection,
+    session_id: &str,
+    operation_id: &str,
+    state: &str,
+) -> Result<bool> {
+    let transcript_json: Option<String> = connection
+        .query_row(
+            "SELECT transcript_json FROM agent_sessions
+             WHERE session_id=?1 AND closed_at IS NULL",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(transcript_json) = transcript_json else {
+        return Ok(false);
+    };
+    let mut transcript: Vec<Value> = serde_json::from_str(&transcript_json)?;
+    let message_id = format!("{operation_id}-assistant");
+    let Some(message) = transcript.iter_mut().find(|message| {
+        message.get("id").and_then(Value::as_str) == Some(message_id.as_str())
+            && message.get("proposal").is_some()
+    }) else {
+        return Ok(false);
+    };
+    message["proposal_state"] = Value::String(state.to_owned());
     let changed = connection.execute(
         "UPDATE agent_sessions SET transcript_json=?2, updated_at=?3
          WHERE session_id=?1 AND closed_at IS NULL",
@@ -1406,6 +1492,91 @@ mod tests {
                 }
             ])
         );
+
+        drop(store);
+        remove_database_files(&temp);
+    }
+
+    #[test]
+    fn proposal_code_and_approval_state_survive_in_the_session_transcript() {
+        let temp = std::env::temp_dir().join(format!(
+            "agent-proposal-chat-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let operation_id = uuid::Uuid::new_v4().to_string();
+        store.create_session(&session_id).unwrap();
+        store
+            .create_operation(
+                &operation_id,
+                &session_id,
+                &uuid::Uuid::new_v4().to_string(),
+                &"e".repeat(64),
+                unix_now() + 120,
+                "development",
+                "openrouter",
+                "test-model",
+                "openrouter.chat-completions.v1",
+                "workspace.v1",
+                "Crea un indicador.",
+            )
+            .unwrap();
+        let proposal = json!({
+            "proposal_id": "proposal-id",
+            "proposal_sha256": "f".repeat(64),
+            "base_revision": "b".repeat(64),
+            "summary": "New indicator",
+            "diff": "diff",
+            "files": [],
+        });
+        store
+            .finish(
+                &operation_id,
+                "awaiting_user",
+                "awaiting_user",
+                Some(&json!({
+                    "kind": "proposal",
+                    "message": "Proposal ready.",
+                    "proposal": proposal,
+                    "generated_code": "export function createIndicators() {}",
+                    "base_content": "export function createIndicators() { return []; }",
+                })),
+                None,
+                600,
+            )
+            .unwrap();
+
+        let (_, transcript) = store.current_session_transcript().unwrap().unwrap();
+        let proposal_message = &transcript[1];
+        assert_eq!(
+            proposal_message["generated_code"],
+            "export function createIndicators() {}"
+        );
+        assert_eq!(
+            proposal_message["base_content"],
+            "export function createIndicators() { return []; }"
+        );
+        assert_eq!(proposal_message["proposal_state"], "pending");
+        assert_eq!(proposal_message["proposal"], proposal);
+        assert_eq!(proposal_message["operation_id"], operation_id);
+
+        assert!(
+            store
+                .record_approval(
+                    &session_id,
+                    &operation_id,
+                    "approve",
+                    "backtest.activate",
+                    "proposal-id",
+                    &"f".repeat(64),
+                    &"b".repeat(64),
+                    600,
+                )
+                .unwrap()
+        );
+        let (_, transcript) = store.current_session_transcript().unwrap().unwrap();
+        assert_eq!(transcript[1]["proposal_state"], "approved");
 
         drop(store);
         remove_database_files(&temp);
