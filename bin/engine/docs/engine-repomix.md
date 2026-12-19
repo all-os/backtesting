@@ -28,7 +28,7 @@ The content is organized as follows:
 ## Notes
 - Some files may have been excluded based on .gitignore rules and Repomix's configuration
 - Binary files are not included in this packed representation. Please refer to the Repository Structure section for a complete list of file paths, including binary files
-- Files matching these patterns are excluded: workspace/**, docs/engine-repomix.md
+- Files matching these patterns are excluded: workspace/**, node_modules/**, dist/**, docs/engine-repomix.md
 - Files matching patterns in .gitignore are excluded
 - Files matching default ignore patterns are excluded
 - Files are sorted by Git change count (files with more changes are at the bottom)
@@ -12808,7 +12808,7 @@ Public License instead of this License.  But first, please read
     "start:server": "bun dist/server.js",
     "typecheck": "bun ./node_modules/typescript/bin/tsc --noEmit",
     "test": "bun test src",
-    "repomix": "OUTPUT_PATH=\"${REPOMIX_OUTPUT:-docs/engine-repomix.md}\"; mkdir -p \"$(dirname \"$OUTPUT_PATH\")\"; repomix . --style markdown --output \"$OUTPUT_PATH\" --ignore 'workspace/**,docs/engine-repomix.md'"
+    "repomix": "OUTPUT_PATH=\"${REPOMIX_OUTPUT:-docs/engine-repomix.md}\"; mkdir -p \"$(dirname \"$OUTPUT_PATH\")\"; repomix . --style markdown --output \"$OUTPUT_PATH\" --ignore 'workspace/**,node_modules/**,dist/**,docs/engine-repomix.md'"
   },
   "keywords": [],
   "author": "",
