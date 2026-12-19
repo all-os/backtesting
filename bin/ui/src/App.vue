@@ -46,6 +46,7 @@ import {
   subscribeMasterUpdates,
   type FinishProgress,
   type MasterUpdate,
+  type MasterUpdateMessage,
   type PlaybackSettings,
   type CursorReplayProgress,
 } from "@/services/master";
@@ -1144,15 +1145,21 @@ async function updateViewUpdateLimit(enabled: boolean) {
 }
 
 function applyPlaybackSettings(settings: PlaybackSettings) {
+  applyPlaybackSettingValues(settings);
   isPlaying.value = settings.playing;
   store.setAnimationPaused(false);
-  replaySpeed.value = settings.speed;
-  batchSize.value = settings.batch_size;
+  playbackReady.value = true;
+}
+
+function applyPlaybackSettingValues(settings: PlaybackSettings) {
+  // Update the confirmed values first so the watchers don't echo server
+  // updates back as if they were local slider changes.
   confirmedSpeed = settings.speed;
   confirmedBatchSize = settings.batch_size;
-  store.setAnimationDelay(replayCandleDelayMs.value);
+  replaySpeed.value = settings.speed;
+  batchSize.value = settings.batch_size;
   limitViewUpdates.value = settings.limit_view_updates;
-  playbackReady.value = true;
+  store.setAnimationDelay(replayCandleDelayMs.value);
 }
 
 function cancelPendingPlaybackSettingUpdates() {
@@ -1339,7 +1346,14 @@ function messageFrom(error: unknown): string {
   return error instanceof Error ? error.message : "Unexpected error";
 }
 
-function enqueueMasterUpdate(update: MasterUpdate) {
+function enqueueMasterUpdate(update: MasterUpdateMessage) {
+  if (update.type === "playback_settings") {
+    applyPlaybackSettingValues(update.settings);
+    isPlaying.value = update.settings.playing;
+    return;
+  }
+
+  applyPlaybackSettingValues(update.playback_settings);
   const isSameFinishedBacktest =
     store.finishCompleted &&
     update.status.backtest_id === store.view?.backtest_id;
@@ -2083,24 +2097,6 @@ watch(timeframeRemovalOpen, (open) => {
             color="neutral"
             variant="outline"
             aria-haspopup="dialog"
-            :aria-expanded="editorOpen"
-            :disabled="
-              isResetting ||
-              aggregatorApplyBusy ||
-              workspaceReplayBusy
-            "
-            @click="openEditor"
-            aria-label="Editor"
-          >
-            <CodeXml class="header-action-icon" aria-hidden="true" />
-            <span class="header-action-label">Editor</span>
-          </UButton>
-          <UButton
-            type="button"
-            size="xs"
-            color="neutral"
-            variant="outline"
-            aria-haspopup="dialog"
             :aria-expanded="settingsOpen"
             :disabled="isResetting"
             @click="settingsOpen = true"
@@ -2416,6 +2412,25 @@ watch(timeframeRemovalOpen, (open) => {
             </div>
           </div>
 
+          <UButton
+            type="button"
+            class="replay-button"
+            color="neutral"
+            variant="outline"
+            size="sm"
+            aria-haspopup="dialog"
+            :aria-expanded="editorOpen"
+            :disabled="
+              isResetting ||
+              aggregatorApplyBusy ||
+              workspaceReplayBusy
+            "
+            aria-label="Editor"
+            @click="openEditor"
+          >
+            <CodeXml class="replay-icon" aria-hidden="true" />
+            Editor
+          </UButton>
           <UButton
             type="button"
             class="replay-button replay-reset-button"

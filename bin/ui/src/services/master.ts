@@ -185,6 +185,7 @@ export interface MasterUpdate {
   type: "update";
   sequence: number;
   playing: boolean;
+  playback_settings: PlaybackSettings;
   connectionId: number;
   status: MasterView;
   engine_state: EngineState | null;
@@ -193,6 +194,15 @@ export interface MasterUpdate {
   strategy_signals: StrategySignal[];
   finish_progress: FinishProgress | null;
 }
+
+export interface MasterPlaybackSettingsUpdate {
+  type: "playback_settings";
+  sequence: number;
+  settings: PlaybackSettings;
+  connectionId: number;
+}
+
+export type MasterUpdateMessage = MasterUpdate | MasterPlaybackSettingsUpdate;
 
 export interface FinishProgress {
   finish_id: string;
@@ -224,7 +234,7 @@ export const MAX_FINISH_BATCH_SIZE = MAX_ADVANCE_BATCH_SIZE * 100;
 const MAX_CONCURRENT_DATA_PAGES = 4;
 
 export function subscribeMasterUpdates(
-  onUpdate: (update: MasterUpdate) => void,
+  onUpdate: (update: MasterUpdateMessage) => void,
 ): () => void {
   let stopped = false;
   let connectionId = 0;
@@ -1503,11 +1513,20 @@ function compareIndicatorMarkers(
   );
 }
 
-function parseMasterUpdate(value: unknown): MasterUpdate {
+function parseMasterUpdate(value: unknown): MasterUpdateMessage {
+  if (!isRecord(value) || !Number.isSafeInteger(value.sequence)) {
+    throw new Error("Invalid WebSocket update");
+  }
+  if (value.type === "playback_settings") {
+    return {
+      type: "playback_settings",
+      sequence: value.sequence as number,
+      settings: parsePlaybackSettings(value.settings),
+      connectionId: 0,
+    };
+  }
   if (
-    !isRecord(value) ||
     value.type !== "update" ||
-    !Number.isSafeInteger(value.sequence) ||
     typeof value.playing !== "boolean" ||
     !Array.isArray(value.indicator_values) ||
     !Array.isArray(value.strategy_signals)
@@ -1557,6 +1576,7 @@ function parseMasterUpdate(value: unknown): MasterUpdate {
     type: "update",
     sequence: value.sequence as number,
     playing: value.playing,
+    playback_settings: parsePlaybackSettings(value.playback_settings),
     connectionId: 0,
     status: parseMasterView(value.status),
     engine_state: engineState,

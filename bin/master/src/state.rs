@@ -341,17 +341,31 @@ pub struct EngineRecoveryState {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct MasterUpdate {
-    #[serde(rename = "type")]
-    pub message_type: &'static str,
-    pub sequence: u64,
-    pub playing: bool,
-    pub status: BacktestView,
-    pub engine_state: Option<Value>,
-    pub indicator_values: Vec<IndicatorValuePoint>,
-    pub indicator_markers: Vec<Value>,
-    pub strategy_signals: Vec<Value>,
-    pub finish_progress: Option<FinishProgress>,
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MasterUpdate {
+    Update {
+        sequence: u64,
+        playing: bool,
+        playback_settings: PlaybackSettings,
+        status: BacktestView,
+        engine_state: Option<Value>,
+        indicator_values: Vec<IndicatorValuePoint>,
+        indicator_markers: Vec<Value>,
+        strategy_signals: Vec<Value>,
+        finish_progress: Option<FinishProgress>,
+    },
+    PlaybackSettings {
+        sequence: u64,
+        settings: PlaybackSettings,
+    },
+}
+
+impl MasterUpdate {
+    pub fn sequence(&self) -> u64 {
+        match self {
+            Self::Update { sequence, .. } | Self::PlaybackSettings { sequence, .. } => *sequence,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -853,13 +867,20 @@ impl AppState {
             );
         }
 
-        let mut settings = self.playback.lock().await;
-        if settings.playing != playing {
-            settings.playing = playing;
-            self.playback_is_playing.store(playing, Ordering::Release);
-            self.playback_changed.notify_one();
+        let (settings, changed) = {
+            let mut settings = self.playback.lock().await;
+            let changed = settings.playing != playing;
+            if changed {
+                settings.playing = playing;
+                self.playback_is_playing.store(playing, Ordering::Release);
+                self.playback_changed.notify_one();
+            }
+            (settings.clone(), changed)
+        };
+        if changed {
+            self.publish_playback_settings(settings.clone());
         }
-        Ok(settings.clone())
+        Ok(settings)
     }
 
     pub async fn set_playback_speed(&self, speed: u8) -> Result<PlaybackSettings> {
@@ -867,13 +888,20 @@ impl AppState {
             (1..=100).contains(&speed),
             "playback speed must be between 1 and 100"
         );
-        let mut settings = self.playback.lock().await;
-        if settings.speed != speed {
-            settings.speed = speed;
-            self.playback_speed.store(speed, Ordering::Release);
-            self.playback_changed.notify_one();
+        let (settings, changed) = {
+            let mut settings = self.playback.lock().await;
+            let changed = settings.speed != speed;
+            if changed {
+                settings.speed = speed;
+                self.playback_speed.store(speed, Ordering::Release);
+                self.playback_changed.notify_one();
+            }
+            (settings.clone(), changed)
+        };
+        if changed {
+            self.publish_playback_settings(settings.clone());
         }
-        Ok(settings.clone())
+        Ok(settings)
     }
 
     pub async fn set_playback_batch_size(&self, batch_size: usize) -> Result<PlaybackSettings> {
@@ -881,22 +909,36 @@ impl AppState {
             (MIN_ADVANCE_BATCH_SIZE..=MAX_FINISH_BATCH_SIZE).contains(&batch_size),
             "batch size must be between {MIN_ADVANCE_BATCH_SIZE} and {MAX_FINISH_BATCH_SIZE}"
         );
-        let mut settings = self.playback.lock().await;
-        if settings.batch_size != batch_size {
-            settings.batch_size = batch_size;
-            self.playback_batch_size
-                .store(batch_size, Ordering::Release);
+        let (settings, changed) = {
+            let mut settings = self.playback.lock().await;
+            let changed = settings.batch_size != batch_size;
+            if changed {
+                settings.batch_size = batch_size;
+                self.playback_batch_size
+                    .store(batch_size, Ordering::Release);
+            }
+            (settings.clone(), changed)
+        };
+        if changed {
+            self.publish_playback_settings(settings.clone());
         }
-        Ok(settings.clone())
+        Ok(settings)
     }
 
     pub async fn set_view_update_limit(&self, enabled: bool) -> PlaybackSettings {
-        let mut settings = self.playback.lock().await;
-        if settings.limit_view_updates != enabled {
-            settings.limit_view_updates = enabled;
-            self.limit_view_updates.store(enabled, Ordering::Release);
+        let (settings, changed) = {
+            let mut settings = self.playback.lock().await;
+            let changed = settings.limit_view_updates != enabled;
+            if changed {
+                settings.limit_view_updates = enabled;
+                self.limit_view_updates.store(enabled, Ordering::Release);
+            }
+            (settings.clone(), changed)
+        };
+        if changed {
+            self.publish_playback_settings(settings.clone());
         }
-        settings.clone()
+        settings
     }
 
     pub async fn wait_for_playback_idle(&self) {
@@ -3098,10 +3140,10 @@ impl AppState {
             indicator_markers = store.indicator_markers(backtest_id, index, to)?;
         }
 
-        Ok(MasterUpdate {
-            message_type: "update",
+        Ok(MasterUpdate::Update {
             sequence,
             playing: self.playback_is_playing.load(Ordering::Acquire),
+            playback_settings: self.playback_settings_snapshot(),
             status,
             engine_state: snapshot.engine_state.clone(),
             indicator_values,
@@ -3109,6 +3151,22 @@ impl AppState {
             strategy_signals,
             finish_progress: snapshot.finish_job.as_ref().map(|job| job.progress.clone()),
         })
+    }
+
+    fn playback_settings_snapshot(&self) -> PlaybackSettings {
+        PlaybackSettings {
+            playing: self.playback_is_playing.load(Ordering::Acquire),
+            speed: self.playback_speed.load(Ordering::Acquire),
+            batch_size: self.playback_batch_size.load(Ordering::Acquire),
+            limit_view_updates: self.limit_view_updates.load(Ordering::Acquire),
+        }
+    }
+
+    fn publish_playback_settings(&self, settings: PlaybackSettings) {
+        let sequence = self.update_sequence.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self
+            .updates
+            .send(MasterUpdate::PlaybackSettings { sequence, settings });
     }
 
     fn engine_snapshot(&self, backtest_id: Uuid, index: usize) -> Result<Option<Value>> {
@@ -5327,6 +5385,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playback_setting_changes_are_published_to_subscribers() {
+        let prefix = temporary_redis_prefix();
+        let state = open_test_state(prefix.clone());
+        let mut updates = state.subscribe_updates();
+
+        let settings = state.set_playback_batch_size(100).await.unwrap();
+        assert_eq!(settings.batch_size, 100);
+        let update = updates.recv().await.unwrap();
+        let encoded = serde_json::to_value(update).unwrap();
+        assert_eq!(encoded["type"], "playback_settings");
+        assert_eq!(encoded["settings"]["batch_size"], 100);
+
+        state.set_playback_speed(25).await.unwrap();
+        let update = updates.recv().await.unwrap();
+        let encoded = serde_json::to_value(update).unwrap();
+        assert_eq!(encoded["type"], "playback_settings");
+        assert_eq!(encoded["settings"]["speed"], 25);
+
+        state.set_view_update_limit(false).await;
+        let update = updates.recv().await.unwrap();
+        let encoded = serde_json::to_value(update).unwrap();
+        assert_eq!(encoded["type"], "playback_settings");
+        assert_eq!(encoded["settings"]["limit_view_updates"], false);
+
+        drop(state);
+        clear_test_prefix(&prefix);
+    }
+
+    #[tokio::test]
     async fn navigation_uses_the_configured_batch_size() {
         let prefix = temporary_redis_prefix();
         let state = std::sync::Arc::new(open_test_state(prefix.clone()));
@@ -5538,10 +5625,23 @@ mod tests {
                 .unwrap()
         );
         let update = updates.recv().await.unwrap();
-        assert_eq!(update.message_type, "update");
-        assert_eq!(update.sequence, 1);
-        assert_eq!(update.status.backtest_id, parsed.state.backtest_id);
-        assert!(update.engine_state.is_some());
+        match update {
+            MasterUpdate::Update {
+                sequence,
+                status,
+                engine_state,
+                playback_settings,
+                ..
+            } => {
+                assert_eq!(sequence, 1);
+                assert_eq!(status.backtest_id, parsed.state.backtest_id);
+                assert!(engine_state.is_some());
+                assert_eq!(playback_settings.batch_size, DEFAULT_ADVANCE_BATCH_SIZE);
+            }
+            MasterUpdate::PlaybackSettings { .. } => {
+                panic!("expected a full state update")
+            }
+        }
         assert_eq!(
             activation_state
                 .current_update()
@@ -5549,7 +5649,7 @@ mod tests {
                 .unwrap()
                 .1
                 .unwrap()
-                .sequence,
+                .sequence(),
             1
         );
         assert!(
