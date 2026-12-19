@@ -43,7 +43,8 @@ asesoramiento financiero.
   integral de estrategias sigue fuera del MVP.
 - Al crear un indicador, mostrar en el chat una vista previa breve del código,
   con acceso a la pestaña **Code** para revisar la propuesta completa, y
-  preguntar: «¿Quieres que lo aplique?».
+  preguntar en el idioma detectado la versión equivalente de «¿Quieres que lo
+  aplique?».
 - Consultar el conocimiento local antes de generar código.
 - Guardar cambios como borrador, validarlos y mostrar al usuario el resultado.
 - Aplicar una revisión únicamente después de recibir confirmación explícita.
@@ -156,8 +157,9 @@ Para crear un indicador, el agente debe devolver una propuesta estructurada a la
 UI, no escribir directamente en el workspace. El chat muestra una vista previa
 truncada y una acción «Ver en Code»; esta abre `indicators.ts` en la pestaña
 **Code** y permite revisar el código completo y su diff sin modificar todavía el
-borrador. Debajo de la vista previa, el agente pregunta literalmente:
-«¿Quieres que lo aplique?».
+borrador. Debajo de la vista previa, el agente pregunta en el idioma detectado
+la versión equivalente de «¿Quieres que lo aplique?». Si el usuario está
+hablando español, debe usar exactamente esa frase.
 
 En este contexto, «aplicarlo» significa incorporar el indicador propuesto a
 `indicators.ts` en el editor, no guardarlo en el workspace ni activarlo en el
@@ -190,8 +192,8 @@ archivos fuente de la aplicación).
    respete los contratos y convenciones del engine, sin escribirlo directamente
    al workspace.
 6. **Previsualizar:** mostrar una vista previa breve en el chat y ofrecer abrir
-   el código completo y su diff en la pestaña **Code**. Preguntar «¿Quieres que
-   lo aplique?».
+   el código completo y su diff en la pestaña **Code**. Preguntar en el idioma
+   detectado la versión equivalente de «¿Quieres que lo aplique?».
 7. **Aplicar al editor:** solo tras una respuesta afirmativa, modificar el
    modelo de Monaco y marcarlo como pendiente de guardar. Una respuesta negativa
    deja el borrador intacto.
