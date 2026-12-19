@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { ref } from "vue";
 import AgentProposalPreview from "@/components/AgentProposalPreview.vue";
 import type { AgentProposal } from "@/services/agent";
 
@@ -15,6 +16,8 @@ defineProps<{
   undoDisabled?: boolean;
   redoDisabled?: boolean;
 }>();
+
+const previewAvailable = ref(false);
 
 const emit = defineEmits<{
   "view-in-code": [];
@@ -36,6 +39,7 @@ const emit = defineEmits<{
     <AgentProposalPreview
       :source="source"
       :expected-revision="proposal.base_revision"
+      @availability-change="previewAvailable = $event"
     />
     <div class="proposal-message-actions">
       <UButton
@@ -44,7 +48,7 @@ const emit = defineEmits<{
         color="neutral"
         variant="outline"
         icon="i-lucide-code-xml"
-        :disabled="!source"
+        :disabled="!source || !previewAvailable"
         @click="emit('view-in-code')"
       >
         Code
@@ -55,7 +59,7 @@ const emit = defineEmits<{
           size="xs"
           color="neutral"
           variant="ghost"
-          :disabled="cancelDisabled"
+          :disabled="cancelDisabled || !previewAvailable"
           @click="emit('cancel-proposal')"
         >
           Cancel
@@ -64,7 +68,7 @@ const emit = defineEmits<{
           type="button"
           size="xs"
           color="primary"
-          :disabled="applyDisabled"
+          :disabled="applyDisabled || !previewAvailable"
           @click="emit('apply-proposal')"
         >
           Apply

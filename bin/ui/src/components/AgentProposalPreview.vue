@@ -13,6 +13,10 @@ const props = defineProps<{
   expectedRevision: string;
 }>();
 
+const emit = defineEmits<{
+  "availability-change": [available: boolean];
+}>();
+
 const store = useBacktestStore();
 const preview = ref<Awaited<
   ReturnType<typeof previewWorkspaceIndicators>
@@ -112,6 +116,7 @@ onBeforeUnmount(() => {
 
 async function createPreview(): Promise<void> {
   const version = ++requestVersion;
+  emit("availability-change", false);
   const cursor = store.cursor;
   if (cursor < 0) {
     preview.value = null;
@@ -147,6 +152,7 @@ async function createPreview(): Promise<void> {
     );
     if (version !== requestVersion) return;
     preview.value = result;
+    emit("availability-change", true);
   } catch (previewError) {
     if (version !== requestVersion) return;
     error.value = previewError instanceof WorkspaceError &&
@@ -199,11 +205,25 @@ async function createPreview(): Promise<void> {
     />
     <UAlert
       v-else-if="error"
-      color="warning"
+      color="neutral"
       variant="subtle"
       title="Vista previa no disponible"
       :description="error"
-    />
+    >
+      <template #actions>
+        <UButton
+          type="button"
+          size="xs"
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-rotate-cw"
+          :disabled="store.cursor < 0"
+          @click="createPreview"
+        >
+          Reintentar
+        </UButton>
+      </template>
+    </UAlert>
     <div v-else-if="preview" class="preview-charts">
       <BacktestChart
         v-for="timeframe in timeframes"
