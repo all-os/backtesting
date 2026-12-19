@@ -53,9 +53,12 @@ User memories use a separate Rust crate and SQLite/FTS5 database under
 `bin/agent/memory/data/memory.sqlite3`; set `AGENT_MEMORY_DATABASE` to override
 it. The database is created with mode `0600` inside a private data directory
 and is excluded from version control.
-Memories are only stored through the authenticated memory API; the agent does
-not automatically persist conversation transcripts. The API supports listing,
-creating, updating, and deleting memories. When relevant memories are retrieved
+Memories are only stored through the authenticated memory API. The agent stores
+chat messages as it accepts operations and records results; transcripts are not
+sent from the UI as a separate payload. Closed-session transcripts remain in the
+local agent database but cannot be listed or reopened through the UI. The UI
+reads only the current session. The API supports listing, creating, updating,
+and deleting memories. When relevant memories are retrieved
 for indicator generation, their title and content are included in the remote
 provider prompt, so only save non-sensitive information that may be shared with
 the configured provider. The `/agent/v1/data` deletion endpoint removes both

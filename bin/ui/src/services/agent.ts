@@ -54,21 +54,69 @@ export type AgentOperationStatus = {
   error?: { code: string; message: string; retryable: boolean };
 };
 
+export type AgentChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  parts: { type: "text"; text: string }[];
+};
+
+type StoredAgentMessage = {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+};
+
+const SESSION_ID_PATTERN =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+
 let agentSessionId: string | null = null;
 let pendingSessionCreation: Promise<string> | null = null;
-
-localStorage.removeItem("backtesting-agent-session-id-v1");
-localStorage.removeItem("backtesting-agent-openrouter-consent-v1");
-localStorage.removeItem("backtesting-agent-workspace-id-v1");
 
 export async function createAgentSession(): Promise<void> {
   agentSessionId = await requestNewAgentSession();
 }
 
+export async function loadCurrentAgentSession(): Promise<{
+  sessionId: string | null;
+  messages: AgentChatMessage[];
+}> {
+  const response = await requestAgentJson<{
+    protocol_version: string;
+    session_id: string | null;
+    messages: StoredAgentMessage[];
+  }>("/agent/v1/sessions/current");
+  if (
+    response.protocol_version !== "1" ||
+    (response.session_id !== null && !SESSION_ID_PATTERN.test(response.session_id)) ||
+    !Array.isArray(response.messages) ||
+    response.messages.some(
+      (message) =>
+        !isRecord(message) ||
+        typeof message.id !== "string" ||
+        (message.role !== "user" && message.role !== "assistant") ||
+        typeof message.text !== "string",
+    )
+  ) {
+    throw new Error("The agent returned an invalid chat session.");
+  }
+  agentSessionId = response.session_id;
+  return {
+    sessionId: response.session_id,
+    messages: response.messages.map((message) => ({
+      id: message.id,
+      role: message.role,
+      parts: [{ type: "text", text: message.text }],
+    })),
+  };
+}
+
 async function ensureAgentSession(): Promise<string> {
   if (agentSessionId) return agentSessionId;
   if (!pendingSessionCreation) {
-    pendingSessionCreation = requestNewAgentSession();
+    pendingSessionCreation = (async () => {
+      const current = await loadCurrentAgentSession();
+      return current.sessionId ?? requestNewAgentSession();
+    })();
   }
   try {
     agentSessionId = await pendingSessionCreation;
@@ -85,9 +133,7 @@ async function requestNewAgentSession(): Promise<string> {
   );
   if (
     response.protocol_version !== "1" ||
-    !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(
-      response.session_id,
-    )
+    !SESSION_ID_PATTERN.test(response.session_id)
   ) {
     throw new Error("The agent returned an invalid session.");
   }

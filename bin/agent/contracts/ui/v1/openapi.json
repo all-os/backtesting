@@ -21,7 +21,7 @@
       "post": {
         "operationId": "createSession",
         "summary": "Create a persistent chat session",
-        "description": "Creates and activates a new session. Previous sessions remain local for debugging, but this protocol does not expose a way to list or recover them. Only the latest 100 sessions are retained.",
+        "description": "Creates and activates a new session, closing the previous active session. The agent stores the transcript as it processes chat operations. This protocol does not expose a way to list or recover closed sessions; the UI recovers only its current session. Only the latest 100 sessions are retained.",
         "responses": {
           "201": {
             "description": "Session created and activated.",
@@ -29,6 +29,28 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/SessionCreated"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/agent/v1/sessions/current": {
+      "get": {
+        "operationId": "getCurrentSession",
+        "summary": "Read the current session transcript",
+        "description": "Returns only the active session and its transcript. Closed sessions cannot be listed or recovered.",
+        "responses": {
+          "200": {
+            "description": "Current session, or an empty result if none exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentSession"
                 }
               }
             }
@@ -608,6 +630,57 @@
           "session_id": {
             "type": "string",
             "format": "uuid"
+          }
+        }
+      },
+      "CurrentSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "session_id",
+          "messages"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentChatMessage"
+            }
+          }
+        }
+      },
+      "AgentChatMessage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "role",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ]
+          },
+          "text": {
+            "type": "string"
           }
         }
       },

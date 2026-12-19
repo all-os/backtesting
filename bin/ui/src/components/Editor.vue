@@ -38,17 +38,15 @@ import {
   createAgentSession,
   createAgentOperation,
   getAgentOperation,
+  loadCurrentAgentSession,
   submitAgentApproval,
   verifyProposalHash,
+  type AgentChatMessage,
   type AgentOperationResult,
   type AgentProposal,
 } from "@/services/agent";
 
-interface AgentMessage {
-  id: string;
-  role: "user" | "assistant";
-  parts: { type: "text"; text: string }[];
-}
+type AgentMessage = AgentChatMessage;
 
 interface PendingAgentProposal {
   operationId: string;
@@ -155,7 +153,7 @@ const statusMessage = ref("");
 const diagnostics = ref<string[]>([]);
 const statusKind = ref<"success" | "error" | "info">("info");
 const agentInput = ref("");
-const agentStatus = ref<"ready" | "submitted">("ready");
+const agentStatus = ref<"ready" | "submitted">("submitted");
 const creatingAgentSession = ref(false);
 const agentConversationLocale = ref("en");
 const agentOperationId = ref<string | null>(null);
@@ -1138,6 +1136,18 @@ function refreshSdkTypes() {
 
 onMounted(async () => {
   updatePanelWidthStyle(panelWidth.value);
+  void loadCurrentAgentSession()
+    .then((currentSession) => {
+      if (currentSession.messages.length > 0) {
+        agentMessages.value = currentSession.messages;
+      }
+    })
+    .catch(() => {
+      // Keep the welcome message visible if the local agent cannot restore chat.
+    })
+    .finally(() => {
+      agentStatus.value = "ready";
+    });
 
   const workerScope = globalThis as typeof globalThis & {
     MonacoEnvironment?: {

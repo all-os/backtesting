@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, backup::Backup, params};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
@@ -15,6 +15,8 @@ const STATE_MIGRATION: &str = include_str!("../migrations/0002_agent_state.sql")
 const CONSENT_REMOVAL_MIGRATION: &str =
     include_str!("../migrations/0003_remove_remote_consents.sql");
 const SESSION_MIGRATION: &str = include_str!("../migrations/0004_agent_sessions.sql");
+const SESSION_TRANSCRIPTS_MIGRATION: &str =
+    include_str!("../migrations/0005_session_transcripts.sql");
 const MAX_SESSIONS: i64 = 100;
 
 #[derive(Clone)]
@@ -90,8 +92,13 @@ impl Store {
         let transaction = connection.transaction()?;
         let now = unix_now();
         transaction.execute(
-            "INSERT INTO agent_sessions(session_id, created_at, updated_at)
-             VALUES (?1, ?2, ?2)",
+            "UPDATE agent_sessions SET closed_at=?1, updated_at=?1
+             WHERE closed_at IS NULL",
+            [now],
+        )?;
+        transaction.execute(
+            "INSERT INTO agent_sessions(session_id, created_at, updated_at, transcript_json)
+             VALUES (?1, ?2, ?2, '[]')",
             params![session_id, now],
         )?;
         prune_sessions(&transaction)?;
@@ -99,10 +106,38 @@ impl Store {
         Ok(())
     }
 
+    pub fn current_session_transcript(&self) -> Result<Option<(String, Vec<Value>)>> {
+        let connection = self.lock()?;
+        let row: Option<(String, String)> = connection
+            .query_row(
+                "SELECT session_id, transcript_json FROM agent_sessions
+                 WHERE closed_at IS NULL ORDER BY session_order DESC LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(session_id, transcript)| Ok((session_id, serde_json::from_str(&transcript)?)))
+            .transpose()
+    }
+
+    #[cfg(test)]
+    pub fn append_chat_message(
+        &self,
+        session_id: &str,
+        message_id: &str,
+        role: &str,
+        text: &str,
+    ) -> Result<bool> {
+        self.ensure_capacity(text.len().saturating_mul(2).saturating_add(1024) as u64)?;
+        let connection = self.lock()?;
+        append_chat_message(&connection, session_id, message_id, role, text)
+    }
+
     pub fn touch_session(&self, session_id: &str) -> Result<bool> {
         let connection = self.lock()?;
         let changed = connection.execute(
-            "UPDATE agent_sessions SET updated_at=?2 WHERE session_id=?1",
+            "UPDATE agent_sessions SET updated_at=?2
+             WHERE session_id=?1 AND closed_at IS NULL",
             params![session_id, unix_now()],
         )?;
         Ok(changed != 0)
@@ -120,10 +155,12 @@ impl Store {
         model_id: &str,
         provider_contract: &str,
         engine_contract: &str,
+        user_message: &str,
     ) -> Result<CreateOperation> {
-        self.ensure_capacity(4096)?;
-        let connection = self.lock()?;
-        let existing = connection
+        self.ensure_capacity(4096 + user_message.len() as u64)?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        let existing = transaction
             .query_row(
                 "SELECT operation_id, session_id, request_id, request_sha256,
                         protocol_version, status, stage, progress, deadline_at,
@@ -167,7 +204,7 @@ impl Store {
                 bail!("request_id has already been used with a different request body");
             }
             return Ok(CreateOperation::Existing(load_operation_by_id(
-                &connection,
+                &transaction,
                 &id,
                 &session,
                 &request,
@@ -183,7 +220,7 @@ impl Store {
             )?));
         }
         let now = unix_now();
-        connection.execute(
+        transaction.execute(
             "INSERT INTO operations (
                 operation_id, session_id, request_id, request_sha256,
                 protocol_version, operation_kind, status, stage, progress,
@@ -206,6 +243,12 @@ impl Store {
                 engine_contract
             ],
         )?;
+        if !user_message.is_empty()
+            && !append_chat_message(&transaction, session_id, request_id, "user", user_message)?
+        {
+            bail!("agent session is no longer active");
+        }
+        transaction.commit()?;
         Ok(CreateOperation::New)
     }
 
@@ -302,7 +345,15 @@ impl Store {
             .transpose()?
             .map_or(0, |value| value.len().saturating_mul(2));
         self.ensure_capacity(result_bytes.saturating_add(4096) as u64)?;
-        let connection = self.lock()?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        let session_id: Option<String> = transaction
+            .query_row(
+                "SELECT session_id FROM operations WHERE operation_id=?1",
+                [operation_id],
+                |row| row.get(0),
+            )
+            .optional()?;
         let now = unix_now();
         let progress = if status == "completed" || status == "awaiting_user" {
             100
@@ -310,7 +361,7 @@ impl Store {
             0
         };
         let result_expires_at = now.saturating_add(result_ttl_seconds as i64);
-        let changed = connection.execute(
+        let changed = transaction.execute(
             "UPDATE operations SET status=?2, stage=?3, progress=?4,
              error_code=?5, error_message=?6, error_retryable=?7,
              deadline_at=CASE WHEN ?9 THEN ?10 ELSE deadline_at END,
@@ -333,7 +384,7 @@ impl Store {
         if changed != 0
             && let Some(value) = result
         {
-            connection.execute(
+            transaction.execute(
                 "INSERT INTO operation_results(operation_id, result_json, expires_at)
                  VALUES (?1, ?2, ?3)
                  ON CONFLICT(operation_id) DO UPDATE SET
@@ -345,6 +396,21 @@ impl Store {
                 ],
             )?;
         }
+        if changed != 0
+            && let Some(session_id) = session_id
+            && let Some(message) = result
+                .and_then(|value| value.get("message").and_then(Value::as_str))
+                .or_else(|| error.map(|value| value.message.as_str()))
+        {
+            append_chat_message(
+                &transaction,
+                &session_id,
+                &format!("{operation_id}-assistant"),
+                "assistant",
+                message,
+            )?;
+        }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -374,6 +440,13 @@ impl Store {
                 "UPDATE approvals SET status='invalidated'
                  WHERE operation_id=?1 AND status IN ('pending','recorded')",
                 [operation_id],
+            )?;
+            append_chat_message(
+                &transaction,
+                session_id,
+                &format!("{operation_id}-cancelled"),
+                "assistant",
+                "Operation cancelled by user",
             )?;
         }
         let operation = read_operation(&transaction, session_id, operation_id)?;
@@ -459,18 +532,52 @@ impl Store {
                 now
             ],
         )?;
+        let (user_message, assistant_message) = if decision == "approve" {
+            (
+                "Approve the proposed change.",
+                "Approval recorded; the UI will validate and apply the proposal.",
+            )
+        } else {
+            ("Reject the proposed change.", "The proposal was rejected.")
+        };
+        append_chat_message(
+            &transaction,
+            session_id,
+            &format!("{operation_id}-{action}-approval-user"),
+            "user",
+            user_message,
+        )?;
+        append_chat_message(
+            &transaction,
+            session_id,
+            &format!("{operation_id}-{action}-approval-assistant"),
+            "assistant",
+            assistant_message,
+        )?;
         transaction.commit()?;
         Ok(true)
     }
 
     pub fn interrupted_operations(&self) -> Result<()> {
-        let connection = self.lock()?;
-        connection.execute(
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        let interrupted = {
+            let mut statement = transaction.prepare(
+                "SELECT operation_id, session_id FROM operations
+                 WHERE status IN ('queued','running','awaiting_user')",
+            )?;
+            statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        transaction.execute(
             "UPDATE approvals SET status='invalidated'
              WHERE status IN ('pending','recorded')",
             [],
         )?;
-        connection.execute(
+        transaction.execute(
             "UPDATE operations SET status='failed', stage='interrupted',
              error_code='agent_restarted',
              error_message='Operation interrupted by agent restart',
@@ -478,6 +585,16 @@ impl Store {
              WHERE status IN ('queued','running','awaiting_user')",
             [unix_now()],
         )?;
+        for (operation_id, session_id) in interrupted {
+            append_chat_message(
+                &transaction,
+                &session_id,
+                &format!("{operation_id}-interrupted"),
+                "assistant",
+                "Operation interrupted by agent restart",
+            )?;
+        }
+        transaction.commit()?;
         Ok(())
     }
 
@@ -673,10 +790,10 @@ impl Store {
 
 fn migrate(connection: Connection, path: &Path) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version > 4 {
+    if version > 5 {
         bail!("database schema version {version} is newer than this binary; refusing downgrade");
     }
-    let backup_path = if version > 0 && version < 4 {
+    let backup_path = if version > 0 && version < 5 {
         Some(backup_path(path))
     } else {
         None
@@ -705,6 +822,10 @@ fn migrate(connection: Connection, path: &Path) -> Result<()> {
     if version == 3 {
         connection.execute_batch(SESSION_MIGRATION)?;
     }
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version == 4 {
+        connection.execute_batch(SESSION_TRANSCRIPTS_MIGRATION)?;
+    }
     if let Some(backup_path) = backup_path {
         drop(connection);
         fs::remove_file(backup_path)?;
@@ -730,6 +851,38 @@ fn prune_sessions(connection: &rusqlite::Connection) -> Result<()> {
         [MAX_SESSIONS],
     )?;
     Ok(())
+}
+
+fn append_chat_message(
+    connection: &Connection,
+    session_id: &str,
+    message_id: &str,
+    role: &str,
+    text: &str,
+) -> Result<bool> {
+    let transcript_json: Option<String> = connection
+        .query_row(
+            "SELECT transcript_json FROM agent_sessions
+             WHERE session_id=?1 AND closed_at IS NULL",
+            [session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(transcript_json) = transcript_json else {
+        return Ok(false);
+    };
+    let mut transcript: Vec<Value> = serde_json::from_str(&transcript_json)?;
+    transcript.push(json!({
+        "id": message_id,
+        "role": role,
+        "text": text,
+    }));
+    let changed = connection.execute(
+        "UPDATE agent_sessions SET transcript_json=?2, updated_at=?3
+         WHERE session_id=?1 AND closed_at IS NULL",
+        params![session_id, serde_json::to_string(&transcript)?, unix_now()],
+    )?;
+    Ok(changed != 0)
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -894,7 +1047,7 @@ mod tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         let consent_tables: usize = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='remote_consents'",
@@ -937,7 +1090,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
         assert_eq!(consent_tables, 0);
         drop(connection);
         drop(store);
@@ -963,6 +1116,7 @@ mod tests {
                 "test-model",
                 "openrouter.chat-completions.v1",
                 "workspace.v1",
+                "",
             )
             .unwrap();
 
@@ -999,6 +1153,97 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_session_persists_its_transcript_and_prevents_reuse() {
+        let temp =
+            std::env::temp_dir().join(format!("agent-transcript-{}.sqlite3", uuid::Uuid::new_v4()));
+        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
+        let previous_session_id = uuid::Uuid::new_v4().to_string();
+        let new_session_id = uuid::Uuid::new_v4().to_string();
+        store.create_session(&previous_session_id).unwrap();
+        store
+            .append_chat_message(&previous_session_id, "message-1", "user", "Hola")
+            .unwrap();
+        store.create_session(&new_session_id).unwrap();
+
+        let connection = store.lock().unwrap();
+        let (stored_transcript, closed_at): (String, Option<i64>) = connection
+            .query_row(
+                "SELECT transcript_json, closed_at FROM agent_sessions WHERE session_id=?1",
+                [&previous_session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&stored_transcript).unwrap(),
+            serde_json::json!([{"id":"message-1","role":"user","text":"Hola"}])
+        );
+        assert!(closed_at.is_some());
+        drop(connection);
+        assert!(!store.touch_session(&previous_session_id).unwrap());
+        assert!(store.touch_session(&new_session_id).unwrap());
+
+        drop(store);
+        remove_database_files(&temp);
+    }
+
+    #[test]
+    fn accepted_operations_and_results_build_the_session_transcript_in_agent() {
+        let temp =
+            std::env::temp_dir().join(format!("agent-chat-{}.sqlite3", uuid::Uuid::new_v4()));
+        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let operation_id = uuid::Uuid::new_v4().to_string();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        store.create_session(&session_id).unwrap();
+        store
+            .create_operation(
+                &operation_id,
+                &session_id,
+                &request_id,
+                &"d".repeat(64),
+                unix_now() + 60,
+                "development",
+                "openrouter",
+                "test-model",
+                "openrouter.chat-completions.v1",
+                "workspace.v1",
+                "Explícame el indicador.",
+            )
+            .unwrap();
+        store
+            .finish(
+                &operation_id,
+                "completed",
+                "completed",
+                Some(&serde_json::json!({"message": "Calcula un valor por vela."})),
+                None,
+                600,
+            )
+            .unwrap();
+
+        let (current_id, transcript) = store.current_session_transcript().unwrap().unwrap();
+        assert_eq!(current_id, session_id);
+        assert_eq!(
+            Value::Array(transcript),
+            serde_json::json!([
+                {
+                    "id": request_id,
+                    "role": "user",
+                    "text": "Explícame el indicador."
+                },
+                {
+                    "id": format!("{operation_id}-assistant"),
+                    "role": "assistant",
+                    "text": "Calcula un valor por vela."
+                }
+            ])
+        );
+
+        drop(store);
+        remove_database_files(&temp);
+    }
+
+    #[test]
     fn pending_proposal_can_be_cancelled_once_and_clears_its_result() {
         let temp =
             std::env::temp_dir().join(format!("agent-cancel-{}.sqlite3", uuid::Uuid::new_v4()));
@@ -1017,6 +1262,7 @@ mod tests {
                 "test-model",
                 "openrouter.chat-completions.v1",
                 "workspace.v1",
+                "",
             )
             .unwrap();
         store
@@ -1061,6 +1307,7 @@ mod tests {
                 "test-model",
                 "openrouter.chat-completions.v1",
                 "workspace.v1",
+                "",
             )
             .unwrap();
         store

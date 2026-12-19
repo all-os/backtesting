@@ -89,6 +89,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     let max_request_bytes = state.config.agent.max_request_body_bytes;
     Router::new()
         .route("/agent/v1/sessions", post(create_session))
+        .route("/agent/v1/sessions/current", get(get_current_session))
         .route("/agent/v1/operations", post(create_operation))
         .route("/agent/v1/operations/{operation_id}", get(get_operation))
         .route(
@@ -128,6 +129,30 @@ async fn create_session(State(state): State<Arc<AppState>>) -> Response {
         })),
     )
         .into_response()
+}
+
+async fn get_current_session(State(state): State<Arc<AppState>>) -> Response {
+    let (session_id, messages) = match state.store.current_session_transcript() {
+        Ok(Some(session)) => session,
+        Ok(None) => {
+            return Json(json!({
+                "protocol_version": "1",
+                "session_id": null,
+                "messages": [],
+            }))
+            .into_response();
+        }
+        Err(_) => return ApiError::internal("Could not read current chat session").into_response(),
+    };
+    if let Err(error) = state.bind_session(&session_id) {
+        return error.into_response();
+    }
+    Json(json!({
+        "protocol_version": "1",
+        "session_id": session_id,
+        "messages": messages,
+    }))
+    .into_response()
 }
 
 async fn authenticate(
@@ -228,6 +253,7 @@ async fn create_operation(
         model_id,
         provider_contract,
         &state.config.engine.contract_version,
+        &request.message,
     ) {
         Ok(CreateOperation::Existing(existing)) => {
             return accepted_http_response(&existing.operation_id);
@@ -863,6 +889,29 @@ mod tests {
         .unwrap();
         let operation_id = accepted["operation_id"].as_str().unwrap();
 
+        let current_chat = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/agent/v1/sessions/current")
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let current_chat: Value = serde_json::from_slice(
+            &axum::body::to_bytes(current_chat.into_body(), 16_384)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            current_chat["messages"][0]["text"],
+            "Explain what an indicator is."
+        );
+        assert_eq!(current_chat["messages"][0]["role"], "user");
+
         let duplicate = app
             .clone()
             .oneshot(
@@ -920,6 +969,53 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(old_operation.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn new_session_rotates_the_current_session_without_transcript_payloads() {
+        let app = router(test_state());
+        let previous_session_id = create_test_session(&app).await;
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/agent/v1/sessions")
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let new_session_id = body["session_id"].as_str().unwrap();
+        assert_ne!(new_session_id, previous_session_id);
+
+        let current = app
+            .oneshot(
+                Request::builder()
+                    .uri("/agent/v1/sessions/current")
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(current.status(), StatusCode::OK);
+        let current: Value = serde_json::from_slice(
+            &axum::body::to_bytes(current.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(current["session_id"], new_session_id);
+        assert_eq!(current["messages"], json!([]));
     }
 
     #[tokio::test]
