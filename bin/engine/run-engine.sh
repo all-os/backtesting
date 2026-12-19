@@ -71,10 +71,29 @@ RUNTIMES="$(docker info --format '{{json .Runtimes}}')" ||
 [[ "$RUNTIMES" == *runsc* ]] ||
   fail "Docker runtime 'runsc' is not configured."
 
-if ! docker image inspect "$USER_CODE_VALIDATOR_IMAGE" >/dev/null 2>&1; then
+USER_CODE_VALIDATOR_SOURCE_HASH="$(
+  find \
+    "$ENGINE_DIR/src" \
+    "$ENGINE_DIR/package.json" \
+    "$ENGINE_DIR/bun.lock" \
+    "$ENGINE_DIR/Dockerfile.user-code-validator" \
+    "$REPO_ROOT/bin/open-charts/visual" \
+    -type f -print0 |
+    sort -z |
+    xargs -0 sha256sum |
+    sha256sum |
+    cut -d' ' -f1
+)"
+CURRENT_VALIDATOR_SOURCE_HASH="$(
+  docker image inspect \
+    --format '{{ index .Config.Labels "org.backtest.validator.source-sha256" }}' \
+    "$USER_CODE_VALIDATOR_IMAGE" 2>/dev/null || true
+)"
+if [[ "$CURRENT_VALIDATOR_SOURCE_HASH" != "$USER_CODE_VALIDATOR_SOURCE_HASH" ]]; then
   echo "Building validator image $USER_CODE_VALIDATOR_IMAGE..."
   docker build \
     -f "$ENGINE_DIR/Dockerfile.user-code-validator" \
+    --build-arg "USER_CODE_VALIDATOR_SOURCE_HASH=$USER_CODE_VALIDATOR_SOURCE_HASH" \
     -t "$USER_CODE_VALIDATOR_IMAGE" \
     "$REPO_ROOT"
 fi

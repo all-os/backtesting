@@ -32,6 +32,7 @@ import type {
   IndicatorValuePoint,
   StrategySignal,
 } from "@/services/master";
+import type { WorkspaceIndicatorPreview } from "@/services/workspace";
 import { useBacktestStore } from "@/stores/backtest";
 import {
   COLOR_THEME,
@@ -70,6 +71,10 @@ const props = defineProps<{
   timeframe: string;
   followLatest?: boolean;
   removeDisabled?: boolean;
+  previewMode?: boolean;
+  previewCursor?: number;
+  indicatorPreview?: WorkspaceIndicatorPreview | null;
+  previewChartBars?: Record<string, AggregatedOhlcvBar[]>;
 }>();
 const emit = defineEmits<{
   indicators: [];
@@ -90,7 +95,14 @@ function handleDragHandleKeydown(event: KeyboardEvent): void {
 
 const indicatorPanes = computed<IndicatorPane[]>(() => {
   const panes = new Map<string, IndicatorPane>();
-  for (const entry of store.indicatorVisuals) {
+  const visuals = props.previewMode
+    ? (props.indicatorPreview?.indicators ?? []).flatMap((entry) =>
+        entry.visual === undefined
+          ? []
+          : [{ timeframe: entry.timeframe, visual: entry.visual }],
+      )
+    : store.indicatorVisuals;
+  for (const entry of visuals) {
     const paneId = entry.visual.paneId;
     if (
       entry.timeframe !== props.timeframe ||
@@ -129,9 +141,17 @@ let indexedIndicatorPointCount = 0;
 let chartUpdateFrame: number | null = null;
 let synchronizingCharts = false;
 const chartTitle = computed(() => props.timeframe.toLowerCase());
+const chartBars = computed(() =>
+  props.previewMode ? (props.previewChartBars ?? {}) : store.chartBars,
+);
+const chartCursor = computed(() =>
+  props.previewMode && props.previewCursor !== undefined
+    ? props.previewCursor
+    : store.cursor,
+);
 const chartMarkers = computed<ChartMarker[]>(() => {
-  const source = store.chartBars[props.timeframe] ?? [];
-  const visibleSourceCount = upperBoundCompletedAtIndex(source, store.cursor);
+  const source = chartBars.value[props.timeframe] ?? [];
+  const visibleSourceCount = upperBoundCompletedAtIndex(source, chartCursor.value);
   const firstVisibleSourceIndex = Math.max(
     0,
     visibleSourceCount - MAX_RETAINED_CHART_BARS,
@@ -142,6 +162,29 @@ const chartMarkers = computed<ChartMarker[]>(() => {
       : source[firstVisibleSourceIndex - 1]!.completedAtIndex + 1;
   const markers: ChartMarker[] = [];
 
+  if (props.previewMode) {
+    for (const marker of props.indicatorPreview?.markers ?? []) {
+      if (
+        marker.timeframe !== props.timeframe ||
+        marker.completedAtIndex > chartCursor.value
+      ) {
+        continue;
+      }
+      const bar = chartBarForEventIndex(
+        source,
+        visibleSourceCount,
+        marker.completedAtIndex,
+      );
+      if (!bar) continue;
+      markers.push({
+        ...marker,
+        time: bar.time,
+        group: `indicator:${marker.name}`,
+      });
+    }
+    return markers;
+  }
+
   for (
     let index = lowerBoundSignalIndex(
       store.strategySignals,
@@ -151,7 +194,7 @@ const chartMarkers = computed<ChartMarker[]>(() => {
     index++
   ) {
     const signal = store.strategySignals[index]!;
-    if (signal.completedAtIndex > store.cursor) break;
+    if (signal.completedAtIndex > chartCursor.value) break;
     const bar = chartBarForEventIndex(
       source,
       visibleSourceCount,
@@ -179,7 +222,7 @@ const chartMarkers = computed<ChartMarker[]>(() => {
     index++
   ) {
     const marker = store.indicatorMarkers[index]!;
-    if (marker.completedAtIndex > store.cursor) break;
+    if (marker.completedAtIndex > chartCursor.value) break;
     if (marker.timeframe !== props.timeframe) continue;
     const bar = chartBarForEventIndex(
       source,
@@ -204,7 +247,7 @@ const chartMarkers = computed<ChartMarker[]>(() => {
   ) {
     const intent = store.executionIntents[index]!;
     const fill = intent.payload;
-    if (fill.index > store.cursor) break;
+    if (fill.index > chartCursor.value) break;
     const bar = chartBarForEventIndex(source, visibleSourceCount, fill.index);
     if (!bar) continue;
     const isBuy = fill.action === "buy";
@@ -442,8 +485,8 @@ function scheduleChartDataUpdate(): void {
 
 function flushChartDataUpdate(): void {
   if (!chart.value || !chartEnabled.value) return;
-  const source = store.chartBars[props.timeframe] ?? [];
-  const cursor = store.cursor;
+  const source = chartBars.value[props.timeframe] ?? [];
+  const cursor = chartCursor.value;
   const sourceWasExtended =
     chartDataSource !== null &&
     source !== chartDataSource &&
@@ -530,7 +573,7 @@ function isAppendOnlyExtension(
 }
 
 function refreshIndicatorValues(): void {
-  const source = store.chartBars[props.timeframe] ?? [];
+  const source = chartBars.value[props.timeframe] ?? [];
   const barsChanged = indicatorBarSource !== source;
   let barsWereReset = false;
   if (barsChanged) {
@@ -551,7 +594,9 @@ function refreshIndicatorValues(): void {
     indicatorBarSource = source;
   }
 
-  const points = store.indicatorPoints;
+  const points = props.previewMode
+    ? (props.indicatorPreview?.points ?? [])
+    : store.indicatorPoints;
   const canAppend =
     !barsWereReset &&
     points === indexedIndicatorPoints &&
@@ -589,7 +634,14 @@ function indicatorDescriptorsForTimeframe(): Map<
     { name: string; timeframe: string; visual: IndicatorVisual | undefined }
   >();
   // Source of truth is visuals config (small) rather than the full point history.
-  for (const entry of store.indicatorVisuals) {
+  const visuals = props.previewMode
+    ? (props.indicatorPreview?.indicators ?? []).flatMap((entry) =>
+        entry.visual === undefined
+          ? []
+          : [{ ...entry, visual: entry.visual }],
+      )
+    : store.indicatorVisuals;
+  for (const entry of visuals) {
     if (entry.timeframe !== props.timeframe) continue;
     descriptors.set(seriesKey(entry.name, entry.timeframe), {
       name: entry.name,
@@ -598,7 +650,12 @@ function indicatorDescriptorsForTimeframe(): Map<
     });
   }
   // Fallback for points that have no visual config yet.
-  for (const key of store.indicatorPointKeys) {
+  const pointKeys = props.previewMode
+    ? (props.indicatorPreview?.points ?? []).map(
+        (point) => `${point.name}\0${point.timeframe}`,
+      )
+    : store.indicatorPointKeys;
+  for (const key of pointKeys) {
     const separator = key.indexOf("\0");
     if (separator < 0) continue;
     const name = key.slice(0, separator);
@@ -992,7 +1049,7 @@ watch(
 );
 
 watch(
-  [() => store.chartBars, () => store.indicatorPointsVersion],
+  [() => chartBars.value, () => store.indicatorPointsVersion],
   () => {
     if (!chartEnabled.value) return;
     // Incremental hot path: no full scan of indicator history.
@@ -1022,7 +1079,19 @@ watch(
 );
 
 watch(
-  () => store.cursor,
+  [() => props.previewMode, () => props.indicatorPreview],
+  () => {
+    if (!chartEnabled.value) return;
+    syncIndicatorPaneCharts();
+    refreshIndicatorValues();
+    scheduleChartDataUpdate();
+    chart.value?.api.setMarkers(chartMarkers.value);
+  },
+  { flush: "post" },
+);
+
+watch(
+  () => chartCursor.value,
   () => {
     if (!chartEnabled.value) return;
     scheduleChartDataUpdate();
@@ -1054,7 +1123,7 @@ watch(chartEnabled, (enabled) => {
 });
 
 watch(
-  [() => store.cursor, () => chartTitle.value],
+  [() => chartCursor.value, () => chartTitle.value],
   () => {
     chart.value?.api.applyOptions({
       legend: chartTitle.value,
@@ -1119,54 +1188,61 @@ onBeforeUnmount(() => {
         >
           {{ timeframe }}
         </UBadge>
-        <UButton
-          type="button"
-          size="xs"
-          color="neutral"
-          variant="ghost"
-          icon="i-lucide-grip-vertical"
-          square
-          class="chart-grid-drag-handle"
-          :aria-label="`Drag or use arrow keys to reorder ${timeframe} chart`"
-          aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
-          :title="`Drag to reorder ${timeframe} chart`"
-          @keydown="handleDragHandleKeydown"
-        />
-        <USeparator
-          orientation="vertical"
-          decorative
-          class="h-4"
-        />
-        <UButton
-          type="button"
-          size="xs"
-          color="primary"
-          variant="ghost"
-          class="rounded-sm font-normal"
-          @click="emit('indicators')"
-        >
-          Indicators
-        </UButton>
-        <USwitch
-          v-model="chartEnabled"
-          size="xs"
-          color="neutral"
-          :aria-label="`Render ${timeframe} chart`"
-          class="chart-visibility-switch"
-        />
-        <UButton
-          type="button"
-          size="xs"
-          color="neutral"
-          variant="ghost"
-          icon="i-lucide-x"
-          square
-          :disabled="removeDisabled"
-          :aria-label="`Remove ${timeframe} timeframe`"
-          :title="`Remove ${timeframe} timeframe`"
-          class="chart-remove-button"
-          @click="emit('remove', timeframe)"
-        />
+        <template v-if="previewMode">
+          <UBadge color="warning" variant="subtle" size="xs">
+            Preview
+          </UBadge>
+        </template>
+        <template v-else>
+          <UButton
+            type="button"
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-grip-vertical"
+            square
+            class="chart-grid-drag-handle"
+            :aria-label="`Drag or use arrow keys to reorder ${timeframe} chart`"
+            aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
+            :title="`Drag to reorder ${timeframe} chart`"
+            @keydown="handleDragHandleKeydown"
+          />
+          <USeparator
+            orientation="vertical"
+            decorative
+            class="h-4"
+          />
+          <UButton
+            type="button"
+            size="xs"
+            color="primary"
+            variant="ghost"
+            class="rounded-sm font-normal"
+            @click="emit('indicators')"
+          >
+            Indicators
+          </UButton>
+          <USwitch
+            v-model="chartEnabled"
+            size="xs"
+            color="neutral"
+            :aria-label="`Render ${timeframe} chart`"
+            class="chart-visibility-switch"
+          />
+          <UButton
+            type="button"
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-x"
+            square
+            :disabled="removeDisabled"
+            :aria-label="`Remove ${timeframe} timeframe`"
+            :title="`Remove ${timeframe} timeframe`"
+            class="chart-remove-button"
+            @click="emit('remove', timeframe)"
+          />
+        </template>
       </div>
     </template>
     <div v-show="chartEnabled" class="chart-pane-stack">

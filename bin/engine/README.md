@@ -86,10 +86,10 @@ La API del workspace guarda borradores fuera de `src/`, valida los módulos de i
 
 `Dockerfile.user-code-validator` construye la imagen de ejecución. El Engine se
 comunica por un socket Unix con `sandbox-launcher.ts`, que debe correr como
-proceso privilegiado del host (fuera de Engine y del contenedor gVisor). Ese
-proceso acepta solo hashes de revisión, ejecuta la imagen fija con Docker y no
-carga ni evalúa código del usuario. **No montes `/var/run/docker.sock` dentro
-del Engine.**
+proceso privilegiado del host (fuera de Engine y del contenedor gVisor). El
+launcher ejecuta la imagen fija con Docker; en modo preview acepta únicamente un
+directorio temporal bajo `validation/`, además del hash efímero. **No montes
+`/var/run/docker.sock` dentro del Engine.**
 
 ```sh
 # Desde la raíz del repositorio. Usa SUDO_USER como usuario de Engine;
@@ -102,13 +102,15 @@ sudo -E env \
   bin/engine/run-engine.sh
 ```
 
-`run-engine.sh` construye la imagen si falta, inicia el launcher y ejecuta
-Engine como usuario no root. Requiere root, Docker con el runtime `runsc`
+`run-engine.sh` construye la imagen si falta o si cambian las fuentes que
+contiene, inicia el launcher y ejecuta Engine como usuario no root. Requiere
+root, Docker con el runtime `runsc`
 configurado y Bun instalado para el usuario de Engine. Master y NATS deben
-estar activos por separado. El launcher acepta una revisión a la vez; cada
+estar activos por separado. El launcher acepta una ejecución a la vez; cada
 ejecución usa red deshabilitada, filesystem raíz de solo lectura, sin
-capabilities y límites de memoria, CPU, procesos y tiempo. Monta el directorio
-de revisiones en solo lectura.
+capabilities y límites de memoria, CPU, procesos y tiempo. La validación monta
+las revisiones en solo lectura. El preview monta solo su workspace temporal,
+también en solo lectura.
 
 El worker devuelve una línea marcada con
 `@@BACKTEST_VALIDATOR_RESULT@@`; el código del usuario puede emitir otros logs.
@@ -122,10 +124,13 @@ Los logs de stdout/stderr del worker se reenvían con el prefijo
 El contenedor usa `--rm`, así que no quedan disponibles mediante `docker logs`
 después de terminar.
 
-Esta fase aísla la comprobación al aplicar y la lectura del manifiesto visual.
-El procesamiento interactivo y los runners todavía cargan módulos dentro de
-sus propios procesos; falta migrar esas rutas antes de considerar aislada toda
-la ejecución del backtest.
+La validación de Apply y el preview del chat ejecutan el código en este
+contenedor aislado. El preview recibe las velas OHLCV por timeframe que ya usa
+el layout de charts, reproduce los indicadores hasta el cursor actual y devuelve
+solo los últimos puntos y marcadores para dibujarlos con `open-charts`; no guarda
+ni activa la propuesta. El procesamiento interactivo y los runners todavía
+cargan módulos dentro de sus propios procesos; falta migrar esas rutas antes de
+considerar aislada toda la ejecución del backtest.
 
 ## Desarrollo y ejecución
 

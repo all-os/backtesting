@@ -5,11 +5,12 @@ import {
   chown,
   lstat,
   mkdir,
+  realpath,
   unlink,
 } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createConnection } from "node:net";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,7 @@ const WORKSPACE_DIR = resolve(
     fileURLToPath(new URL("../../workspace/", import.meta.url)),
 );
 const REVISIONS_DIR = join(WORKSPACE_DIR, "revisions");
+const VALIDATION_DIR = join(WORKSPACE_DIR, "validation");
 const SOCKET_PATH =
   process.env.USER_CODE_VALIDATOR_SOCKET ??
   "/run/backtest-validator/launcher.sock";
@@ -28,8 +30,10 @@ const WORKER_UID = parseRequiredId("USER_CODE_VALIDATOR_UID");
 const WORKER_GID = parseRequiredId("USER_CODE_VALIDATOR_GID");
 const SOCKET_GID = parseRequiredId("USER_CODE_VALIDATOR_SOCKET_GID");
 const WORKER_TIMEOUT_MS = 15_000;
+const PREVIEW_WORKER_TIMEOUT_MS = 120_000;
 const MAX_BODY_BYTES = 4096;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
+const MAX_PREVIEW_OUTPUT_BYTES = 8 * 1024 * 1024;
 const RESULT_PREFIX = "@@BACKTEST_VALIDATOR_RESULT@@";
 
 let validationActive = false;
@@ -104,7 +108,11 @@ async function route(
   request: IncomingMessage,
   response: ServerResponse,
 ): Promise<void> {
-  if (request.method !== "POST" || request.url !== "/validate") {
+  const isPreview = request.url === "/preview";
+  if (
+    request.method !== "POST" ||
+    (request.url !== "/validate" && !isPreview)
+  ) {
     sendJson(response, 404, { error: "Validator route not found" });
     return;
   }
@@ -125,17 +133,51 @@ async function route(
     sendJson(response, 400, { error: "Invalid revision_id" });
     return;
   }
+  let previewWorkspace: string | undefined;
+  if (isPreview) {
+    if (typeof body.workspace_dir !== "string") {
+      sendJson(response, 400, { error: "Preview workspace is required" });
+      return;
+    }
+    try {
+      const validationRoot = await realpath(VALIDATION_DIR);
+      previewWorkspace = await realpath(resolve(body.workspace_dir));
+      const relativeWorkspace = relative(validationRoot, previewWorkspace);
+      if (
+        relativeWorkspace === "" ||
+        relativeWorkspace === ".." ||
+        relativeWorkspace.startsWith(`..${sep}`) ||
+        isAbsolute(relativeWorkspace) ||
+        !(await lstat(previewWorkspace)).isDirectory()
+      ) {
+        sendJson(response, 400, {
+          error: "Preview workspace path is not allowed",
+        });
+        return;
+      }
+    } catch {
+      sendJson(response, 400, { error: "Preview workspace path is not allowed" });
+      return;
+    }
+  }
   if (validationActive) {
     sendJson(response, 429, { error: "A validation is already running" });
     return;
   }
 
   validationActive = true;
-  console.info(`[validator ${revisionId.slice(0, 12)}] starting`);
+  console.info(
+    `[validator ${revisionId.slice(0, 12)}] starting${isPreview ? " preview" : ""}`,
+  );
   try {
-    const result = await runContainerValidation(revisionId);
+    const result = await runContainerValidation(
+      revisionId,
+      isPreview
+        ? { mode: "preview", workspaceDirectory: previewWorkspace }
+        : { mode: "validate" },
+    );
     console.info(
-      `[validator ${revisionId.slice(0, 12)}] succeeded; visuals=${result.indicators.length}`,
+      `[validator ${revisionId.slice(0, 12)}] succeeded; indicators=${result.indicators.length}`,
     );
     sendJson(response, 200, result);
   } catch (error) {
@@ -157,16 +199,28 @@ async function route(
 
 async function runContainerValidation(
   revisionId: string,
+  options: {
+    mode: "validate" | "preview";
+    workspaceDirectory?: string;
+  },
 ): Promise<{
   ok: boolean;
   revision_id: string;
   indicators: unknown[];
+  points?: unknown[];
+  markers?: unknown[];
+  bars_processed?: number;
   error?: string;
 }> {
-  if (revisionId === "builtin") {
+  if (revisionId === "builtin" && options.mode === "validate") {
     return { ok: true, revision_id: revisionId, indicators: [] };
   }
 
+  const isPreview = options.mode === "preview";
+  const workspaceDirectory = options.workspaceDirectory;
+  if (isPreview && !workspaceDirectory) {
+    throw new Error("Preview workspace is missing");
+  }
   const containerName = `backtest-validator-${process.pid}-${cryptoRandomId()}`;
   const args = [
     "run",
@@ -185,13 +239,16 @@ async function runContainerValidation(
     "--tmpfs",
     "/tmp:rw,noexec,nosuid,size=32m",
     "--mount",
-    `type=bind,source=${REVISIONS_DIR},target=/workspace/revisions,readonly`,
+    isPreview
+      ? `type=bind,source=${workspaceDirectory},target=/workspace,readonly`
+      : `type=bind,source=${REVISIONS_DIR},target=/workspace/revisions,readonly`,
     "--env=BACKTEST_WORKSPACE_DIR=/workspace",
     "--env=HOME=/tmp",
     VALIDATOR_IMAGE,
     "bun",
     "src/workspace/validator-worker.ts",
     revisionId,
+    ...(isPreview ? ["preview"] : []),
   ];
 
   return new Promise((resolveResult, rejectResult) => {
@@ -212,12 +269,12 @@ async function runContainerValidation(
       console.error(`[validator ${revisionId.slice(0, 12)}] timed out`);
       child.kill("SIGTERM");
       void forceRemoveContainer(containerName);
-    }, WORKER_TIMEOUT_MS);
+    }, isPreview ? PREVIEW_WORKER_TIMEOUT_MS : WORKER_TIMEOUT_MS);
     timeout.unref();
 
     const collect = (target: Buffer[]) => (chunk: Buffer) => {
       outputBytes += chunk.length;
-      if (outputBytes > MAX_OUTPUT_BYTES) {
+      if (outputBytes > (isPreview ? MAX_PREVIEW_OUTPUT_BYTES : MAX_OUTPUT_BYTES)) {
         child.kill("SIGKILL");
         void forceRemoveContainer(containerName);
         return;
@@ -234,7 +291,15 @@ async function runContainerValidation(
     child.once("close", (code) => {
       if (timedOut) {
         void forceRemoveContainer(containerName);
-        finish(() => rejectResult(new Error("User code validation timed out")));
+        finish(() =>
+          rejectResult(
+            new Error(
+              isPreview
+                ? "Indicator preview timed out"
+                : "User code validation timed out",
+            ),
+          ),
+        );
         return;
       }
       const output = Buffer.concat(stdout).toString("utf8");
@@ -262,21 +327,42 @@ async function runContainerValidation(
         const result = JSON.parse(
           resultLine.slice(RESULT_PREFIX.length),
         ) as unknown;
+        const validResult = isPreview
+          ? isPreviewResult(result)
+          : isValidationResult(result);
+        const acceptedResult = result as {
+          ok: boolean;
+          revision_id: string;
+          indicators: unknown[];
+          points?: unknown[];
+          markers?: unknown[];
+          bars_processed?: number;
+          error?: string;
+        };
+        const previewUnsupported =
+          isPreview &&
+          isRecord(result) &&
+          result.revision_id === revisionId &&
+          result.ok === true &&
+          isValidationResult(result) &&
+          !isPreviewResult(result);
         if (
-          !isValidationResult(result) ||
-          result.revision_id !== revisionId ||
+          !validResult ||
+          acceptedResult.revision_id !== revisionId ||
           code !== 0 ||
-          !result.ok
+          !acceptedResult.ok
         ) {
           const message =
             isRecord(result) && typeof result.error === "string"
               ? result.error
+              : previewUnsupported
+                ? "The validator image is outdated and does not support indicator previews. Rebuild it from the current Engine sources and restart the launcher."
               : `Validator container failed (code ${code})`;
           console.error(`[validator ${revisionId.slice(0, 12)}] ${message}`);
           finish(() => rejectResult(new Error(message)));
           return;
         }
-        finish(() => resolveResult(result));
+        finish(() => resolveResult(acceptedResult));
       } catch (error) {
         finish(() =>
           rejectResult(
@@ -364,6 +450,29 @@ function isValidationResult(
     typeof value.ok === "boolean" &&
     typeof value.revision_id === "string" &&
     Array.isArray(value.indicators) &&
+    (value.error === undefined || typeof value.error === "string")
+  );
+}
+
+function isPreviewResult(
+  value: unknown,
+): value is {
+  ok: boolean;
+  revision_id: string;
+  indicators: unknown[];
+  points: unknown[];
+  markers: unknown[];
+  bars_processed: number;
+  error?: string;
+} {
+  return (
+    isRecord(value) &&
+    typeof value.ok === "boolean" &&
+    typeof value.revision_id === "string" &&
+    Array.isArray(value.indicators) &&
+    Array.isArray(value.points) &&
+    Array.isArray(value.markers) &&
+    Number.isSafeInteger(value.bars_processed) &&
     (value.error === undefined || typeof value.error === "string")
   );
 }

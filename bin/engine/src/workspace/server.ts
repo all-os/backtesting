@@ -25,7 +25,10 @@ import {
   hashUserSources,
   normalizeAggregatorTimeframes,
 } from "./runtime.js";
-import { validateRevisionInSandbox } from "./validator-client.js";
+import {
+  previewRevisionInSandbox,
+  validateRevisionInSandbox,
+} from "./validator-client.js";
 import { parseTimeframes } from "../aggregator/candle-aggregator.js";
 import { DEFAULT_CHART_TIMEFRAME } from "../indicators/catalog.js";
 
@@ -38,8 +41,17 @@ const TSC_PATH = fileURLToPath(
 );
 const MAX_SOURCE_BYTES = 256 * 1024;
 const MAX_REQUEST_BYTES = MAX_SOURCE_BYTES * 12 + 64 * 1024;
+const MAX_PREVIEW_REQUEST_BYTES = 32 * 1024 * 1024;
+const MAX_PREVIEW_BARS = 200_000;
 const DEFAULT_SYMBOL = "BTCUSDT";
 const TYPE_CHECK_TIMEOUT_MS = 30_000;
+const PREVIEW_INDICATOR_SOURCE = `export function createStrategy() {
+  return {
+    update() { return []; },
+    applyOldState() {},
+    getOldState() { return null; },
+  };
+}`;
 
 const DEFAULT_AGGREGATOR_TIMEFRAMES =
   process.env.AGGREGATOR_TIMEFRAMES === undefined
@@ -320,6 +332,125 @@ async function route(
       valid: errors.length === 0,
       errors,
     });
+    return;
+  }
+
+  if (url.pathname === "/workspace/preview" && request.method === "POST") {
+    const body = await readJsonBody(request, MAX_PREVIEW_REQUEST_BYTES);
+    assertAllowedKeys(body, [
+      "expected_revision",
+      "indicators",
+      "cursor",
+      "chart_bars",
+    ]);
+    if (!isSha256(body.expected_revision)) {
+      throw new WorkspaceHttpError(400, "expected_revision must be a SHA-256 hash");
+    }
+    if (typeof body.indicators !== "string") {
+      throw new WorkspaceHttpError(400, "indicators must be a string");
+    }
+    assertSourceSize(body.indicators);
+    const previewInput = parsePreviewInput(body.cursor, body.chart_bars);
+    const snapshot = await withWorkspaceLock(context, async () => {
+      const draft = await readDraft(context);
+      assertWorkspaceRevision(draft, body.expected_revision);
+      return {
+        draft,
+        validatedRevision: workspaceRevisionInfo(draft).workspace_revision,
+      };
+    });
+    const errors = await validateSources(
+      body.indicators,
+      snapshot.draft.strategy,
+      snapshot.draft.aggregator.timeframes,
+      context.validationDir,
+    );
+    if (errors.length > 0) {
+      sendJson(response, 422, {
+        valid: false,
+        errors,
+        validated_revision: snapshot.validatedRevision,
+      });
+      return;
+    }
+
+    const previewWorkspace = await mkdtemp(
+      join(context.validationDir, "agent-preview-"),
+    );
+    const previewRevision = createHash("sha256")
+      .update(randomUUID())
+      .digest("hex");
+    const previewRevisionDirectory = join(
+      previewWorkspace,
+      "revisions",
+      previewRevision,
+    );
+    try {
+      const [indicatorsModule, strategyModule] = await Promise.all([
+        transform(body.indicators, {
+          loader: "ts",
+          format: "esm",
+          target: "es2022",
+        }),
+        transform(PREVIEW_INDICATOR_SOURCE, {
+          loader: "ts",
+          format: "esm",
+          target: "es2022",
+        }),
+      ]);
+      await mkdir(previewRevisionDirectory, { recursive: true, mode: 0o700 });
+      await Promise.all([
+        writeFile(
+          join(previewRevisionDirectory, "indicators.mjs"),
+          indicatorsModule.code,
+          { mode: 0o600 },
+        ),
+        writeFile(
+          join(previewRevisionDirectory, "strategy.mjs"),
+          strategyModule.code,
+          { mode: 0o600 },
+        ),
+        writeFile(
+          join(previewRevisionDirectory, "aggregator.json"),
+          JSON.stringify(snapshot.draft.aggregator),
+          { mode: 0o600 },
+        ),
+        writeFile(
+          join(previewRevisionDirectory, "preview.json"),
+          JSON.stringify(previewInput),
+          { mode: 0o600 },
+        ),
+      ]);
+      const preview = await previewRevisionInSandbox(
+        previewRevision,
+        previewWorkspace,
+      );
+      sendJson(response, 200, {
+        validated_revision: snapshot.validatedRevision,
+        cursor: previewInput.cursor,
+        bars_processed: preview.bars_processed,
+        indicators: preview.indicators,
+        points: preview.points,
+        markers: preview.markers,
+      });
+    } catch (error) {
+      sendJson(response, 422, {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Could not calculate the indicator preview",
+      });
+    } finally {
+      await rm(previewWorkspace, { recursive: true, force: true }).catch(
+        (error: unknown) => {
+          console.error(
+            `Could not remove temporary indicator preview: ${
+              error instanceof Error ? error.message : "unknown error"
+            }`,
+          );
+        },
+      );
+    }
     return;
   }
 
@@ -1123,13 +1254,14 @@ async function atomicWrite(path: string, content: string): Promise<void> {
 
 async function readJsonBody(
   request: IncomingMessage,
+  maxBytes = MAX_REQUEST_BYTES,
 ): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of request) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     bytes += buffer.length;
-    if (bytes > MAX_REQUEST_BYTES) {
+    if (bytes > maxBytes) {
       throw new WorkspaceHttpError(413, "Request body exceeds the allowed size");
     }
     chunks.push(buffer);
@@ -1144,6 +1276,106 @@ async function readJsonBody(
     throw new WorkspaceHttpError(400, "Request body must be a JSON object");
   }
   return value;
+}
+
+interface PreviewChartBar {
+  completedAtIndex: number;
+  bar: {
+    time: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  };
+}
+
+interface IndicatorPreviewInput {
+  cursor: number;
+  chart_bars: Record<string, PreviewChartBar[]>;
+}
+
+function parsePreviewInput(
+  cursorValue: unknown,
+  chartBarsValue: unknown,
+): IndicatorPreviewInput {
+  if (
+    !Number.isSafeInteger(cursorValue) ||
+    (cursorValue as number) < 0 ||
+    !isRecord(chartBarsValue) ||
+    !Array.isArray(chartBarsValue["1m"])
+  ) {
+    throw new WorkspaceHttpError(
+      400,
+      "Preview requires a cursor and the UI's 1m chart bars",
+    );
+  }
+  const cursor = cursorValue as number;
+  const chart_bars: Record<string, PreviewChartBar[]> = {};
+  let totalBars = 0;
+  for (const [timeframe, rawBars] of Object.entries(chartBarsValue)) {
+    if (!/^(?:1m|[1-9]\d*(?:m|h|d))$/.test(timeframe) || !Array.isArray(rawBars)) {
+      throw new WorkspaceHttpError(400, "Preview chart timeframe data is invalid");
+    }
+    const bars: PreviewChartBar[] = [];
+    let previousIndex = -1;
+    for (const rawBar of rawBars) {
+      if (
+        !isRecord(rawBar) ||
+        !Number.isSafeInteger(rawBar.completedAtIndex) ||
+        (rawBar.completedAtIndex as number) < 0 ||
+        (rawBar.completedAtIndex as number) > cursor ||
+        (rawBar.completedAtIndex as number) < previousIndex ||
+        !isRecord(rawBar.bar)
+      ) {
+        throw new WorkspaceHttpError(400, "Preview chart bars are invalid");
+      }
+      const { time, open, high, low, close, volume } = rawBar.bar;
+      if (
+        !Number.isSafeInteger(time) ||
+        ![open, high, low, close, volume].every(
+          (value) => typeof value === "number" && Number.isFinite(value),
+        ) ||
+        (high as number) < Math.max(open as number, close as number) ||
+        (low as number) > Math.min(open as number, close as number) ||
+        (high as number) < (low as number) ||
+        (volume as number) < 0
+      ) {
+        throw new WorkspaceHttpError(400, "Preview chart OHLCV data is invalid");
+      }
+      previousIndex = rawBar.completedAtIndex as number;
+      bars.push({
+        completedAtIndex: previousIndex,
+        bar: {
+          time: time as number,
+          open: open as number,
+          high: high as number,
+          low: low as number,
+          close: close as number,
+          volume: volume as number,
+        },
+      });
+      totalBars += 1;
+      if (totalBars > MAX_PREVIEW_BARS) {
+        throw new WorkspaceHttpError(
+          413,
+          `Preview is limited to ${MAX_PREVIEW_BARS} chart bars`,
+        );
+      }
+    }
+    chart_bars[timeframe] = bars;
+  }
+  const sourceBars = chart_bars["1m"]!;
+  if (
+    sourceBars.length !== cursor + 1 ||
+    sourceBars.some((bar, index) => bar.completedAtIndex !== index)
+  ) {
+    throw new WorkspaceHttpError(
+      400,
+      "Preview data must include the same complete 1m history as the chart",
+    );
+  }
+  return { cursor, chart_bars };
 }
 
 function sendJson(

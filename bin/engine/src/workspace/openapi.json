@@ -312,6 +312,156 @@
         }
       }
     },
+    "/workspace/preview": {
+      "post": {
+        "operationId": "previewWorkspaceIndicators",
+        "description": "Calculates a candidate indicator revision in the isolated validator, using the exact chart-bar data currently held by the UI. It neither saves nor activates the candidate.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expected_revision",
+                  "indicators",
+                  "cursor",
+                  "chart_bars"
+                ],
+                "properties": {
+                  "expected_revision": {
+                    "$ref": "#/components/schemas/Sha256"
+                  },
+                  "indicators": {
+                    "type": "string",
+                    "maxLength": 262144,
+                    "x-maxBytes": 262144
+                  },
+                  "cursor": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "chart_bars": {
+                    "type": "object",
+                    "description": "Per-timeframe OHLCV bars and completedAtIndex values from the UI backtest store.",
+                    "additionalProperties": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "completedAtIndex",
+                          "bar"
+                        ],
+                        "properties": {
+                          "completedAtIndex": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "bar": {
+                            "type": "object",
+                            "required": [
+                              "time",
+                              "open",
+                              "high",
+                              "low",
+                              "close",
+                              "volume"
+                            ],
+                            "properties": {
+                              "time": {
+                                "type": "integer"
+                              },
+                              "open": {
+                                "type": "number"
+                              },
+                              "high": {
+                                "type": "number"
+                              },
+                              "low": {
+                                "type": "number"
+                              },
+                              "close": {
+                                "type": "number"
+                              },
+                              "volume": {
+                                "type": "number"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "x-maxBars": 200000
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Latest candidate indicator outputs for the requested chart cursor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "validated_revision",
+                    "cursor",
+                    "bars_processed",
+                    "indicators",
+                    "points",
+                    "markers"
+                  ],
+                  "properties": {
+                    "validated_revision": {
+                      "$ref": "#/components/schemas/Sha256"
+                    },
+                    "cursor": {
+                      "type": "integer"
+                    },
+                    "bars_processed": {
+                      "type": "integer"
+                    },
+                    "indicators": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "points": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "markers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "409": {
+            "$ref": "#/components/responses/RevisionConflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/workspace/apply": {
       "post": {
         "operationId": "applyWorkspaceRevision",

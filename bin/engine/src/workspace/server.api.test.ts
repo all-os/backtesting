@@ -20,6 +20,7 @@ test("workspace OpenAPI contract declares revision-guarded routes", async () => 
   assert.ok(contract.paths?.["/workspace/aggregator"]?.put);
   assert.ok(contract.paths?.["/workspace/revisions/{revision_id}/visuals"]?.get);
   assert.ok(contract.paths?.["/workspace/validate"]?.post);
+  assert.ok(contract.paths?.["/workspace/preview"]?.post);
   assert.ok(contract.paths?.["/workspace/apply"]?.post);
 });
 
@@ -253,6 +254,75 @@ test("validation checks candidate indicators without changing the saved draft", 
     const current = await requestJson(`${baseUrl}/workspace/files`);
     assert.equal(current.body.workspace_revision, revision);
     assert.equal(current.body.indicators, originalIndicators);
+  });
+});
+
+test("preview checks candidate code against UI chart data without saving it", async () => {
+  await withWorkspaceServer(async (baseUrl) => {
+    const initial = await requestJson(`${baseUrl}/workspace/files`);
+    const revision = String(initial.body.workspace_revision);
+    const originalIndicators = initial.body.indicators;
+    const candidatePreview = await requestJson(`${baseUrl}/workspace/preview`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        expected_revision: revision,
+        indicators: "export function createIndicators( {",
+        cursor: 0,
+        chart_bars: {
+          "1m": [
+            {
+              completedAtIndex: 0,
+              bar: {
+                time: 1_700_000_000,
+                open: 100,
+                high: 101,
+                low: 99,
+                close: 100,
+                volume: 1,
+              },
+            },
+          ],
+        },
+      }),
+    });
+
+    assert.equal(candidatePreview.response.status, 422);
+    assert.equal(candidatePreview.body.valid, false);
+    assert.ok(Array.isArray(candidatePreview.body.errors));
+    const current = await requestJson(`${baseUrl}/workspace/files`);
+    assert.equal(current.body.workspace_revision, revision);
+    assert.equal(current.body.indicators, originalIndicators);
+  });
+});
+
+test("preview rejects a stale workspace revision before running a candidate", async () => {
+  await withWorkspaceServer(async (baseUrl) => {
+    const result = await requestJson(`${baseUrl}/workspace/preview`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        expected_revision: "0".repeat(64),
+        indicators: "export function createIndicators() { return []; }",
+        cursor: 0,
+        chart_bars: {
+          "1m": [
+            {
+              completedAtIndex: 0,
+              bar: {
+                time: 1_700_000_000,
+                open: 100,
+                high: 101,
+                low: 99,
+                close: 100,
+                volume: 1,
+              },
+            },
+          ],
+        },
+      }),
+    });
+    assert.equal(result.response.status, 409);
   });
 });
 

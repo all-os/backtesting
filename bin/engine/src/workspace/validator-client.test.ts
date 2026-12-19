@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { validateRevisionInSandbox } from "./validator-client.js";
+import {
+  previewRevisionInSandbox,
+  validateRevisionInSandbox,
+} from "./validator-client.js";
 
 const revisionId = "a".repeat(64);
 
@@ -39,6 +42,57 @@ test("validator client sends the revision over the private socket", async () => 
         ok: true,
         revision_id: revisionId,
         indicators: [{ name: "test", timeframe: "1m" }],
+      },
+    );
+  } finally {
+    await close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("validator client requests an isolated preview using a temporary workspace", async () => {
+  const workspaceDirectory = "/tmp/preview-workspace";
+  const { directory, socketPath, close } = await listenOnSocket((request, response) => {
+    assert.equal(request.method, "POST");
+    assert.equal(request.url, "/preview");
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      assert.deepEqual(JSON.parse(body), {
+        revision_id: revisionId,
+        workspace_dir: workspaceDirectory,
+      });
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify({
+          ok: true,
+          revision_id: revisionId,
+          indicators: [{ name: "rsi", timeframe: "30m" }],
+          points: [],
+          markers: [],
+          bars_processed: 1,
+        }),
+      );
+    });
+  });
+
+  try {
+    assert.deepEqual(
+      await previewRevisionInSandbox(
+        revisionId,
+        workspaceDirectory,
+        socketPath,
+      ),
+      {
+        ok: true,
+        revision_id: revisionId,
+        indicators: [{ name: "rsi", timeframe: "30m" }],
+        points: [],
+        markers: [],
+        bars_processed: 1,
       },
     );
   } finally {

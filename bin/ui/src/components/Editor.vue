@@ -19,6 +19,7 @@ import "../../node_modules/monaco-editor/min/vs/editor/editor.main.css";
 import type { DropdownMenuItem } from "@nuxt/ui";
 import { COLOR_THEME } from "../../../shared/theme/colors";
 import { INDICATOR_VISUAL_TYPE_DECLARATIONS } from "@open-charts/visual";
+import AgentProposalPreview from "@/components/AgentProposalPreview.vue";
 import {
   EDITOR_PRESET_OPTIONS,
   EDITOR_PRESETS,
@@ -533,15 +534,6 @@ function addAgentMessage(
   });
 }
 
-function fencedAgentCode(code: string): string {
-  const longestBacktickRun = Math.max(
-    0,
-    ...Array.from(code.matchAll(/`+/g), ([run]) => run.length),
-  );
-  const fence = "`".repeat(Math.max(3, longestBacktickRun + 1));
-  return `${fence}ts\n${code}\n${fence}`;
-}
-
 function scheduleAgentMessageHistorySave() {
   if (!agentMessageHistoryLoaded || agentMessageHistorySaveScheduled) return;
   agentMessageHistorySaveScheduled = true;
@@ -790,7 +782,7 @@ async function displayAgentResult(
     const code = result.generated_code ?? proposalCode.value;
     addAgentMessage(
       "assistant",
-      `${result.message}\n\n${agentCopy("Generated code:", "Código generado:")}\n${fencedAgentCode(code)}`,
+      result.message,
       {
         operationId,
         proposal: result.proposal,
@@ -1792,6 +1784,11 @@ onUnmounted(() => {
                 variant: 'soft',
               }"
               should-auto-scroll
+            />
+            <AgentProposalPreview
+              v-if="pendingAgentProposal"
+              :source="proposalCode"
+              :expected-revision="pendingAgentProposal.proposal.base_revision"
             />
             <div class="agent-chat-footer">
               <UAlert

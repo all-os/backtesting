@@ -80,15 +80,19 @@ El flujo es **Guardar → Validar → Aplicar y reiniciar**. Aplicar calcula un 
 Al pedir a `/agent` un indicador, el agente valida cada candidato contra el
 Engine antes de mostrarlo. Si falla, usa los diagnósticos para corregirlo y
 reintenta dentro del tiempo límite de la operación. La validación no guarda ni
-activa el código. Al aprobar la propuesta con Apply en el chat, la UI guarda la
-revisión y la activa; Undo reactiva en Master la revisión anterior y restaura el
-borrador del editor cuando no hubo cambios posteriores.
+activa el código. Antes de Apply, el chat calcula la propuesta en el sandbox
+aislado del Engine usando las mismas velas por timeframe que alimentan los
+charts; muestra solo los timeframes afectados y sus últimos datos con
+`open-charts`. El preview no guarda ni activa el código. Al aprobar con Apply,
+la UI guarda la revisión y la activa; Undo reactiva en Master la revisión
+anterior y restaura el borrador del editor cuando no hubo cambios posteriores.
 
 El Engine sirve la API del editor en el puerto `WORKSPACE_PORT` (por defecto `3101`):
 
 - `GET /workspace/files`
 - `PUT /workspace/files/indicators` y `PUT /workspace/files/strategy`
 - `POST /workspace/validate` (acepta opcionalmente `indicators` para validar un candidato sin guardarlo)
+- `POST /workspace/preview` (calcula indicadores candidatos con las velas del UI, sin guardar ni activar)
 - `POST /workspace/apply`
 - `GET /workspace/revisions/<revision_id>/visuals`: manifiesto de estilos visuales declarativos de la revisión activa.
 
