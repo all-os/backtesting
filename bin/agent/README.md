@@ -25,15 +25,17 @@ before sending a request to OpenRouter.
 Open `http://localhost:5173`. The configured `allowed_ui_origin` must exactly
 match the UI origin. The runtime token is private to the local user and removed
 when the agent exits; do not put it in TOML, source files, browser storage, or
-persistent logs. `OPENROUTER_API_KEY` is read
-only by the development profile, and only after workspace consent for both the
-user message and source code has been granted. The source-code category includes
-the current `indicators.ts` and relevant excerpts retrieved from local engine and
-TA-Lib references; market data and backtest results are not attached. The UI
-presents the provider and data categories before the request. Consent can be remembered per local
-workspace/provider/model or revoked. A one-time choice is held only in agent
-memory and consumed by one generation request; a remembered choice is stored
-locally. A model change invalidates older consent and requires a new prompt.
+persistent logs. `OPENROUTER_API_KEY` is read only by the development profile
+after consent for the categories being sent. Indicator generation requires
+consent for both the user message and source code; the source-code category
+includes the current `indicators.ts` and relevant local engine/TA-Lib
+references. Playback intent fallback sends only the user message and requires
+consent for that category. Neither flow sends market data or backtest results.
+The UI presents the provider and data categories before the request. Consent can
+be remembered per local workspace/provider/model or revoked. A one-time choice
+is held only in agent memory and consumed by one request; a remembered choice is
+stored locally. A model change invalidates older consent and requires a new
+prompt.
 
 The service creates its SQLite database at `bin/agent/data/agent.sqlite3` by
 default. Set `AGENT_DATABASE` to use another local path. Database files are
@@ -56,10 +58,12 @@ warning-only mode as meeting the memory acceptance criterion.
   automatic provider or model fallback.
 - `production_mock` performs no network calls and does not provide real
   generation. Its versioned fixtures are used by local contract tests only.
-- The service can propose indicator changes, route recognized playback controls
-  to Master, persist explicit proposal approvals, and index prioritized local
-  engine TypeScript, TA-Lib C/header/API/license references, Markdown, and JSON
-  knowledge sources in SQLite/FTS5.
+- The service can propose indicator changes, interpret playback controls locally
+  (including bounded typo correction and batch percentages), use a consent-gated
+  message-only model classifier for unclear playback-like requests, route valid
+  controls to Master, persist explicit proposal approvals, and index prioritized
+  local engine TypeScript, TA-Lib C/header/API/license references, Markdown, and
+  JSON knowledge sources in SQLite/FTS5.
 - The UI applies an approved proposal atomically to Monaco after rechecking the
   workspace revision, file hash, Monaco model version, ranges, and expected
   text. Applying to the editor does not save or activate it. The user must
@@ -70,9 +74,11 @@ warning-only mode as meeting the memory acceptance criterion.
 
 The enterprise provider contract is not available, so no production AI adapter
 is enabled. Point edits to `strategy.ts`, isolated code validation, a production
-same-origin proxy, and the full multilingual playback-intent classifier remain
-outside this initial integration. The agent refuses unsupported production
-generation rather than silently falling back to OpenRouter.
+same-origin proxy, and a general-purpose multilingual playback classifier remain
+outside this initial integration. For an unclear playback-like request, the UI
+must obtain explicit message-only consent before model classification; if the
+provider is unavailable or confidence is low, the agent asks for clarification.
+It never silently sends a playback request to the indicator generator.
 
 ## Checks
 

@@ -5,6 +5,11 @@ use uuid::Uuid;
 
 use crate::config::MasterConfig;
 
+// Keep this in sync with MAX_ADVANCE_BATCH_SIZE in bin/master and
+// MAX_ADVANCE_BATCH_SIZE in bin/ui/src/services/master.ts. The UI exposes this
+// range to users, even though Master accepts larger internal Finish batches.
+pub const MAX_UI_PLAYBACK_BATCH_SIZE: u32 = 1_000;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlaybackAction {
     Prev,
@@ -13,6 +18,14 @@ pub enum PlaybackAction {
     Pause,
     Speed(u32),
     Batch(u32),
+    BatchPercent(u32),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlaybackIntentResolution {
+    Action(PlaybackAction),
+    Clarification,
+    NotPlayback,
 }
 
 impl PlaybackAction {
@@ -23,7 +36,18 @@ impl PlaybackAction {
             Self::Play => "play",
             Self::Pause => "pause",
             Self::Speed(_) => "speed",
-            Self::Batch(_) => "batch",
+            Self::Batch(_) | Self::BatchPercent(_) => "batch",
+        }
+    }
+
+    pub fn resolve_batch_percent(self) -> std::result::Result<Self, &'static str> {
+        match self {
+            Self::BatchPercent(percent) if (1..=100).contains(&percent) => {
+                let batch_size = MAX_UI_PLAYBACK_BATCH_SIZE * percent / 100;
+                Ok(Self::Batch(batch_size.max(1)))
+            }
+            Self::BatchPercent(_) => Err("Batch percentage must be between 1 and 100."),
+            action => Ok(action),
         }
     }
 }
@@ -38,30 +62,23 @@ pub struct PlaybackOutcome {
 }
 
 pub fn parse_playback_intent(message: &str) -> Option<PlaybackAction> {
-    let normalized = message
-        .to_lowercase()
-        .replace(['，', '。', ',', '.', '!', '?', ':', ';'], " ");
+    let normalized = normalize_message(message);
     let words: Vec<&str> = normalized.split_whitespace().collect();
     if words.is_empty() {
         return None;
     }
-    if words.iter().any(|word| {
+    if contains_code_request_terms(&words) || contains_negation(&words) {
+        return None;
+    }
+    if words.windows(4).any(|phrase| {
         matches!(
-            *word,
-            "indicator"
-                | "indicators"
-                | "indicador"
-                | "indicadores"
-                | "strategy"
-                | "strategies"
-                | "estrategia"
-                | "estrategias"
-                | "indicateur"
-                | "indikator"
-                | "stoploss"
+            phrase,
+            ["activa", "el", "modo", "play"]
+                | ["active", "el", "modo", "play"]
+                | ["activar", "el", "modo", "play"]
         )
     }) {
-        return None;
+        return Some(PlaybackAction::Play);
     }
     let has = |aliases: &[&str]| {
         words.first().is_some_and(|word| aliases.contains(word))
@@ -87,13 +104,17 @@ pub fn parse_playback_intent(message: &str) -> Option<PlaybackAction> {
             "速度",
         ],
     ) {
-        return Some(PlaybackAction::Speed(value));
+        return Some(PlaybackAction::Speed(value.value));
     }
     if let Some(value) = number_after(
         &words,
         &["batch", "lote", "lot", "paket", "دفعة", "批量", "velas"],
     ) {
-        return Some(PlaybackAction::Batch(value));
+        return Some(if value.is_percent {
+            PlaybackAction::BatchPercent(value.value)
+        } else {
+            PlaybackAction::Batch(value.value)
+        });
     }
     if has(&[
         "prev",
@@ -140,12 +161,265 @@ pub fn parse_playback_intent(message: &str) -> Option<PlaybackAction> {
     None
 }
 
-fn number_after(words: &[&str], aliases: &[&str]) -> Option<u32> {
-    let index = words.iter().position(|word| aliases.contains(word))?;
-    if index != 0 && !(index == 1 && matches!(words[0], "set" | "change" | "please")) {
+/// Resolve playback commands before they can reach the indicator-code provider.
+/// A playback-like but incomplete request is deliberately kept out of generation
+/// and sent back for clarification instead.
+pub fn resolve_playback_intent(message: &str) -> PlaybackIntentResolution {
+    if let Some(action) = parse_playback_intent(message) {
+        return PlaybackIntentResolution::Action(action);
+    }
+
+    let normalized = normalize_message(message);
+    let words: Vec<&str> = normalized.split_whitespace().collect();
+    if contains_code_request_terms(&words) {
+        return PlaybackIntentResolution::NotPlayback;
+    }
+
+    if looks_like_playback_request(&words) {
+        PlaybackIntentResolution::Clarification
+    } else {
+        PlaybackIntentResolution::NotPlayback
+    }
+}
+
+pub fn should_try_model_intent(message: &str) -> bool {
+    let normalized = normalize_message(message);
+    let words: Vec<&str> = normalized.split_whitespace().collect();
+    !words.is_empty()
+        && !contains_code_request_terms(&words)
+        && !contains_negation(&words)
+        && looks_like_playback_request(&words)
+}
+
+fn normalize_message(message: &str) -> String {
+    message
+        .to_lowercase()
+        .replace('％', "%")
+        .replace(['，', '。', ',', '.', '!', '?', ':', ';', '-', '_'], " ")
+}
+
+fn contains_code_request_terms(words: &[&str]) -> bool {
+    words.iter().any(|word| {
+        matches!(
+            *word,
+            "indicator"
+                | "indicators"
+                | "indicador"
+                | "indicadores"
+                | "strategy"
+                | "strategies"
+                | "estrategia"
+                | "estrategias"
+                | "indicateur"
+                | "indikator"
+                | "stoploss"
+        )
+    })
+}
+
+fn contains_negation(words: &[&str]) -> bool {
+    words.iter().any(|word| {
+        matches!(
+            *word,
+            "no" | "not" | "don't" | "dont" | "never" | "nunca" | "jamás"
+        )
+    })
+}
+
+fn looks_like_playback_request(words: &[&str]) -> bool {
+    const PLAYBACK_TERMS: &[&str] = &[
+        "batch",
+        "lote",
+        "lot",
+        "paket",
+        "دفعة",
+        "批量",
+        "velas",
+        "speed",
+        "velocidad",
+        "vitesse",
+        "geschwindigkeit",
+        "سرعة",
+        "速度",
+        "playback",
+        "reproducción",
+        "reproduccion",
+        "play",
+        "pause",
+        "pausa",
+        "next",
+        "siguiente",
+        "prev",
+        "anterior",
+    ];
+    words.iter().any(|word| {
+        PLAYBACK_TERMS.contains(word)
+            || PLAYBACK_TERMS
+                .iter()
+                .any(|term| is_adjacent_transposition(word, term))
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ParsedNumber {
+    value: u32,
+    is_percent: bool,
+}
+
+fn number_after(words: &[&str], aliases: &[&str]) -> Option<ParsedNumber> {
+    let index = words.iter().position(|word| {
+        aliases.contains(word)
+            || aliases
+                .iter()
+                .any(|alias| is_adjacent_transposition(word, alias))
+    })?;
+    let command = words.first().copied().unwrap_or_default();
+    let supported_command = is_supported_command(command);
+    if index > 2
+        || (index > 0 && !supported_command)
+        || (index > 1
+            && words[1..index].iter().any(|word| {
+                !matches!(
+                    *word,
+                    "la" | "el" | "the" | "playback" | "de" | "del" | "tamaño" | "size"
+                )
+            }))
+    {
         return None;
     }
-    words.get(index + 1)?.parse().ok()
+    let mut value_index = index + 1;
+    while words
+        .get(value_index)
+        .is_some_and(|word| matches!(*word, "a" | "al" | "to" | "at" | "en" | "size" | "tamaño"))
+    {
+        value_index += 1;
+    }
+    let token = *words.get(value_index)?;
+    let (number_token, token_is_percent) = match token.strip_suffix('%') {
+        Some(number) => (number, true),
+        None => (token, false),
+    };
+    let value = number_token.parse().ok()?;
+    let next_token = words.get(value_index + 1).copied();
+    let separated_percent = next_token == Some("%");
+    if next_token.is_some_and(|next| {
+        next.strip_suffix('%')
+            .unwrap_or(next)
+            .parse::<u32>()
+            .is_ok()
+    }) {
+        // Avoid silently turning decimal or grouped numbers into a smaller
+        // integer after punctuation tokenization.
+        return None;
+    }
+    Some(ParsedNumber {
+        value,
+        is_percent: token_is_percent || separated_percent,
+    })
+}
+
+fn is_supported_command(command: &str) -> bool {
+    const COMMANDS: &[&str] = &[
+        "set",
+        "change",
+        "please",
+        "cambia",
+        "cambiar",
+        "aumenta",
+        "aumentar",
+        "incrementa",
+        "incrementar",
+        "sube",
+        "subir",
+        "increase",
+        "raise",
+        "boost",
+        "pon",
+        "poner",
+        "establece",
+        "establecer",
+        "ajusta",
+        "ajustar",
+    ];
+    COMMANDS
+        .iter()
+        .any(|candidate| command == *candidate || is_one_typo(command, candidate))
+}
+
+/// Permit conservative typo correction for long command verbs, including a
+/// transposed pair such as "aumetna" -> "aumenta". Short words are exact-only.
+fn is_one_typo(left: &str, right: &str) -> bool {
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
+    if left == right || left.len().min(right.len()) < 5 {
+        return left == right;
+    }
+    if left.len().abs_diff(right.len()) > 1 {
+        return false;
+    }
+    if left.len() == right.len() {
+        let differences: Vec<usize> = left
+            .iter()
+            .zip(&right)
+            .enumerate()
+            .filter_map(|(index, (a, b))| (a != b).then_some(index))
+            .collect();
+        return match differences.as_slice() {
+            [] => true,
+            [_] => {
+                // Allow one substitution only on long action words. The parser
+                // still requires a playback noun and a valid numeric argument.
+                true
+            }
+            [first, second] => {
+                second == &(first + 1)
+                    && left[*first] == right[*second]
+                    && left[*second] == right[*first]
+            }
+            _ => false,
+        };
+    }
+
+    let (shorter, longer) = if left.len() < right.len() {
+        (&left, &right)
+    } else {
+        (&right, &left)
+    };
+    let mut short_index = 0;
+    let mut long_index = 0;
+    let mut skipped = false;
+    while short_index < shorter.len() && long_index < longer.len() {
+        if shorter[short_index] == longer[long_index] {
+            short_index += 1;
+            long_index += 1;
+        } else if skipped {
+            return false;
+        } else {
+            skipped = true;
+            long_index += 1;
+        }
+    }
+    true
+}
+
+/// Only accept transpositions when correcting a playback noun, to avoid
+/// interpreting unrelated words such as "patch" as "batch".
+fn is_adjacent_transposition(word: &str, expected: &str) -> bool {
+    let word: Vec<char> = word.chars().collect();
+    let expected: Vec<char> = expected.chars().collect();
+    if word.len() != expected.len() || word.len() < 5 {
+        return false;
+    }
+    let differences: Vec<usize> = word
+        .iter()
+        .zip(&expected)
+        .enumerate()
+        .filter_map(|(index, (a, b))| (a != b).then_some(index))
+        .collect();
+    matches!(differences.as_slice(), [first, second]
+        if second == &(first + 1)
+            && word[*first] == expected[*second]
+            && word[*second] == expected[*first])
 }
 
 pub async fn execute(
@@ -283,11 +557,21 @@ pub async fn execute(
                 );
             }
         }
+        PlaybackAction::BatchPercent(_) => {
+            bail!("batch percentage must be resolved before execution");
+        }
     }
-    let message = if locale.to_lowercase().starts_with("es") {
-        format!("Acción {} confirmada por Master.", action.as_str())
-    } else {
-        format!("Master confirmed {}.", action.as_str())
+    let message = match action {
+        PlaybackAction::Batch(batch_size) if locale.to_lowercase().starts_with("es") => {
+            format!("Tamaño del batch establecido en {batch_size} velas.")
+        }
+        PlaybackAction::Batch(batch_size) => {
+            format!("Batch size set to {batch_size} candles.")
+        }
+        action if locale.to_lowercase().starts_with("es") => {
+            format!("Acción {} confirmada por Master.", action.as_str())
+        }
+        action => format!("Master confirmed {}.", action.as_str()),
     };
     Ok(PlaybackOutcome {
         action: action.as_str().to_owned(),
@@ -332,17 +616,106 @@ mod tests {
             Some(PlaybackAction::Pause)
         );
         assert_eq!(
+            parse_playback_intent("activa el modo play"),
+            Some(PlaybackAction::Play)
+        );
+        assert_eq!(
+            parse_playback_intent("por favor, activar el modo play"),
+            Some(PlaybackAction::Play)
+        );
+        assert_eq!(parse_playback_intent("no actives el modo play"), None);
+        assert_eq!(
             parse_playback_intent("velocidad 20"),
+            Some(PlaybackAction::Speed(20))
+        );
+        assert_eq!(
+            parse_playback_intent("aumenta la velocidad a 2%"),
+            Some(PlaybackAction::Speed(2))
+        );
+        assert_eq!(
+            parse_playback_intent("increase playback speed to 20%"),
             Some(PlaybackAction::Speed(20))
         );
         assert_eq!(
             parse_playback_intent("batch 50"),
             Some(PlaybackAction::Batch(50))
         );
+        assert_eq!(
+            parse_playback_intent("aumetna el batch a 100%"),
+            Some(PlaybackAction::BatchPercent(100))
+        );
+        assert_eq!(
+            parse_playback_intent("aumenta el batch a 50 %"),
+            Some(PlaybackAction::BatchPercent(50))
+        );
+        assert_eq!(
+            parse_playback_intent("increase playback batch size to 75%"),
+            Some(PlaybackAction::BatchPercent(75))
+        );
+        assert_eq!(
+            parse_playback_intent("aumenta el batch a 100 velas"),
+            Some(PlaybackAction::Batch(100))
+        );
+        assert_eq!(parse_playback_intent("batch 50.5%"), None);
+        assert_eq!(
+            parse_playback_intent("aumenta el bacth a 100"),
+            Some(PlaybackAction::Batch(100))
+        );
         assert_eq!(parse_playback_intent("make an RSI indicator"), None);
         assert_eq!(parse_playback_intent("make a stop loss indicator"), None);
         assert_eq!(parse_playback_intent("play an indicator"), None);
         assert_eq!(parse_playback_intent("stop loss indicator"), None);
+    }
+
+    #[test]
+    fn resolves_batch_percent_to_the_ui_limit() {
+        assert_eq!(
+            PlaybackAction::BatchPercent(100).resolve_batch_percent(),
+            Ok(PlaybackAction::Batch(1_000))
+        );
+        assert_eq!(
+            PlaybackAction::BatchPercent(25).resolve_batch_percent(),
+            Ok(PlaybackAction::Batch(250))
+        );
+        assert_eq!(
+            PlaybackAction::BatchPercent(0).resolve_batch_percent(),
+            Err("Batch percentage must be between 1 and 100.")
+        );
+        assert_eq!(
+            PlaybackAction::BatchPercent(101).resolve_batch_percent(),
+            Err("Batch percentage must be between 1 and 100.")
+        );
+    }
+
+    #[test]
+    fn routes_unparsed_playback_requests_to_clarification_not_generation() {
+        assert_eq!(
+            resolve_playback_intent("aumetna el batch a 100%"),
+            PlaybackIntentResolution::Action(PlaybackAction::BatchPercent(100))
+        );
+        assert_eq!(
+            resolve_playback_intent("increase the batch"),
+            PlaybackIntentResolution::Clarification
+        );
+        assert_eq!(
+            resolve_playback_intent("batch 50.5%"),
+            PlaybackIntentResolution::Clarification
+        );
+        assert_eq!(
+            resolve_playback_intent("no aumentes el batch a 100%"),
+            PlaybackIntentResolution::Clarification
+        );
+        assert_eq!(
+            resolve_playback_intent("make an RSI indicator"),
+            PlaybackIntentResolution::NotPlayback
+        );
+        assert_eq!(
+            resolve_playback_intent("patch 100"),
+            PlaybackIntentResolution::NotPlayback
+        );
+        assert!(should_try_model_intent("make the batch larger"));
+        assert!(!should_try_model_intent("no aumentes el batch"));
+        assert!(!should_try_model_intent("make an RSI indicator"));
     }
 
     #[test]

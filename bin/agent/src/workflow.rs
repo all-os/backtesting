@@ -60,8 +60,25 @@ pub async fn run(
     let task = async {
         store.mark_running(&operation_id)?;
         store.update_stage(&operation_id, "interpret", 10)?;
-        if let Some(action) = playback::parse_playback_intent(&request.message) {
-            return run_playback(&config, &operation_id, &request, action, &mut cancellation).await;
+        match playback::resolve_playback_intent(&request.message) {
+            playback::PlaybackIntentResolution::Action(action) => {
+                return run_playback(&config, &operation_id, &request, action, &mut cancellation)
+                    .await;
+            }
+            playback::PlaybackIntentResolution::Clarification => {
+                if playback::should_try_model_intent(&request.message) {
+                    return run_playback_intent_fallback(
+                        &config,
+                        &store,
+                        &operation_id,
+                        &request,
+                        &mut cancellation,
+                    )
+                    .await;
+                }
+                return Ok(playback_clarification(&request.locale));
+            }
+            playback::PlaybackIntentResolution::NotPlayback => {}
         }
         run_generation(&config, &store, &operation_id, &request, &mut cancellation).await
     };
@@ -96,23 +113,33 @@ async fn run_playback(
     action: PlaybackAction,
     cancellation: &mut watch::Receiver<bool>,
 ) -> Result<WorkflowOutcome> {
-    if let PlaybackAction::Speed(speed) = &action {
-        if !(1..=100).contains(speed) {
+    let action = match action.resolve_batch_percent() {
+        Ok(action) => action,
+        Err(message) => {
             return Ok(WorkflowOutcome::failed(
-                "invalid_speed",
-                localize(&request.locale, "Speed must be between 1 and 100."),
+                "invalid_batch_percentage",
+                localize(&request.locale, message),
                 false,
             ));
         }
+    };
+    if let PlaybackAction::Speed(speed) = &action
+        && !(1..=100).contains(speed)
+    {
+        return Ok(WorkflowOutcome::failed(
+            "invalid_speed",
+            localize(&request.locale, "Speed must be between 1 and 100."),
+            false,
+        ));
     }
-    if let PlaybackAction::Batch(batch) = &action {
-        if !(1..=100_000).contains(batch) {
-            return Ok(WorkflowOutcome::failed(
-                "invalid_batch_size",
-                localize(&request.locale, "Batch size must be between 1 and 100000."),
-                false,
-            ));
-        }
+    if let PlaybackAction::Batch(batch) = &action
+        && !(1..=100_000).contains(batch)
+    {
+        return Ok(WorkflowOutcome::failed(
+            "invalid_batch_size",
+            localize(&request.locale, "Batch size must be between 1 and 100000."),
+            false,
+        ));
     }
     // `execute` performs only the specific operation the parser recognized and
     // returns success only after Master has accepted it.
@@ -156,6 +183,91 @@ async fn run_playback(
                 )),
             }
         }
+    }
+}
+
+async fn run_playback_intent_fallback(
+    config: &Config,
+    store: &Store,
+    operation_id: &str,
+    request: &OperationRequest,
+    cancellation: &mut watch::Receiver<bool>,
+) -> Result<WorkflowOutcome> {
+    if config.active_profile != "development"
+        || !config.profiles.development.remote_generation_enabled
+        || provider::contains_secret_material(&request.message)
+    {
+        return Ok(playback_clarification(&request.locale));
+    }
+
+    let workspace_id = request
+        .workspace_id
+        .as_deref()
+        .unwrap_or(&request.session_id);
+    let provider_config = &config.profiles.development.openrouter;
+    let provider_scope = format!("openrouter:{}", provider_config.model);
+    store.revoke_stale_model_consents(workspace_id, &provider_scope)?;
+    if !store.authorize_remote_consent(workspace_id, &provider_scope, &["user_message"])? {
+        return Ok(WorkflowOutcome::failed(
+            "remote_consent_required",
+            localized_intent_consent_message(&request.locale),
+            false,
+        ));
+    }
+
+    let api_key = match std::env::var(&provider_config.api_key_env) {
+        Ok(key) if !key.trim().is_empty() => key,
+        _ => return Ok(playback_clarification(&request.locale)),
+    };
+    store.update_stage(operation_id, "intent", 15)?;
+    let classification = provider::classify_playback_intent(
+        provider_config,
+        &api_key,
+        &request.locale,
+        &request.message,
+        config.agent.max_provider_response_bytes,
+        provider_config.max_context_tokens,
+    );
+    tokio::select! {
+        _ = cancellation.changed() => {
+            Ok(WorkflowOutcome::failed(
+                "cancelled",
+                localize(&request.locale, "Operation cancelled."),
+                false,
+            ))
+        }
+        result = classification => {
+            match result {
+                Ok(Some(action)) => {
+                    run_playback(config, operation_id, request, action, cancellation).await
+                }
+                Ok(None) | Err(_) => Ok(playback_clarification(&request.locale)),
+            }
+        }
+    }
+}
+
+fn playback_clarification(locale: &str) -> WorkflowOutcome {
+    let message = if locale.to_lowercase().starts_with("es") {
+        "Detecté una solicitud de reproducción, pero no pude interpretar el control o su valor. Aclara la acción y el valor; por ejemplo, «batch 1000» o «velocidad 20»."
+    } else {
+        "I detected a playback request, but could not interpret its control or value. Please clarify the action and value, for example “batch 1000” or “speed 20”."
+    };
+    WorkflowOutcome {
+        status: "completed",
+        stage: "completed",
+        result: Some(json!({"kind": "message", "message": message})),
+        error: None,
+    }
+}
+
+fn localized_intent_consent_message(locale: &str) -> String {
+    if locale.to_lowercase().starts_with("es") {
+        "Para interpretar este control de reproducción con el modelo, habilita el envío del texto de tu solicitud a OpenRouter. No se enviarán código, datos de mercado ni resultados."
+            .to_owned()
+    } else {
+        "To interpret this playback control with the model, enable sending your request text to OpenRouter. No code, market data, or results will be sent."
+            .to_owned()
     }
 }
 
@@ -398,6 +510,9 @@ fn localize(locale: &str, english: &str) -> String {
             }
             "Batch size must be between 1 and 100000." => {
                 "El tamaño del lote debe estar entre 1 y 100000.".to_owned()
+            }
+            "Batch percentage must be between 1 and 100." => {
+                "El porcentaje del batch debe estar entre 1 y 100.".to_owned()
             }
             _ => english.to_owned(),
         }

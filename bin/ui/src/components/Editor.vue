@@ -1562,7 +1562,7 @@ onUnmounted(() => {
                     </template>
                   </UAlert>
                   <div class="agent-privacy-notice">
-                    <span>Provider: OpenRouter. Data sent: your request, current indicators.ts and relevant local technical-reference excerpts; no market data/results are attached.</span>
+                    <span>Provider: OpenRouter. Playback classification sends only your request text. Indicator coding may also send indicators.ts and relevant local technical references. No market data/results are attached.</span>
                     <div class="agent-proposal-actions">
                       <UButton
                         v-if="rememberedRemoteConsent"
@@ -1785,12 +1785,12 @@ onUnmounted(() => {
         color="warning"
         variant="subtle"
         title="OpenRouter (DeepSeek)"
-        description="The agent may send your request text, current indicators.ts source and relevant local engine/TA-Lib reference excerpts to OpenRouter. Market data and backtest results are not included. The agent will not send anything until you confirm."
+        description="Playback intent classification sends only your request text. Indicator-coding requests may also send current indicators.ts source and relevant local engine/TA-Lib references. Market data and backtest results are not included. Nothing is sent until you confirm."
       />
       <div class="consent-options">
         <UCheckbox
           v-model="remoteConsentAccepted"
-          label="I explicitly consent to sending this request, indicators.ts and relevant local technical references to OpenRouter."
+          label="I explicitly consent to sending this request text and, for indicator coding, indicators.ts and relevant local technical references to OpenRouter."
           description="You can revoke this permission at any time."
         />
         <UCheckbox

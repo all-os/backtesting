@@ -238,6 +238,8 @@ Mapeo de instrucciones:
 - «pause» / «pausa» / «detén»: establecer `playing: false`.
 - «speed N» / «velocidad N»: establecer `speed: N`.
 - «batch N» / «lote N»: establecer `batch_size: N`.
+- «batch P%» / «lote P%»: interpretar P como porcentaje del máximo de la UI
+  (100% = 1000 velas) y establecer el tamaño resultante.
 
 La instrucción explícita autoriza estas acciones reversibles y no requiere
 confirmación adicional. Para `prev` y `next`, usar un UUID como clave de
@@ -245,6 +247,22 @@ idempotencia; si hay timeout, reintentar con la misma clave. Si la reproducción
 está activa al navegar, pausarla primero. No cambiar speed ni batch salvo que el
 usuario lo solicite. Validar `speed` en el rango 1–100 y `batch_size` en el rango
 1–100000; no ajustar silenciosamente valores fuera de rango.
+
+El intérprete local puede corregir una errata de un carácter en verbos largos
+de control (incluida una transposición adyacente) si el resto del comando
+identifica inequívocamente un control y su valor. Si detecta una petición de
+reproducción incompleta o ambigua, debe pedir aclaración y no enviarla al
+generador de indicadores.
+
+Para una petición que contiene términos de reproducción pero no se pudo resolver
+localmente, el perfil `development` puede usar el modelo configurado para
+clasificarla, únicamente si existe consentimiento explícito para `user_message`.
+El clasificador recibe solo el mensaje y el locale; no recibe código, mercado,
+resultados ni herramientas. Debe devolver una intención JSON cerrada con acción,
+valor, unidad y confianza. Solo se ejecutan acciones permitidas con confianza
+de al menos 0.85 y valores dentro de rango. Sin consentimiento, con salida
+inválida o con baja confianza, se pide aclaración localmente. Nunca se deriva
+una petición de reproducción al generador de indicadores.
 
 Comprobar la respuesta de Master antes de afirmar que una acción tuvo éxito.
 Master puede rechazar `play` si no hay una siguiente vela o si Finish está en
