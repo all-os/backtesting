@@ -75,11 +75,11 @@ impl Default for MemoryConfig {
         Self {
             embeddings_enabled: false,
             auto_learn_from_sessions: false,
-            embedding_endpoint: "http://127.0.0.1:3210/v1/embeddings".to_owned(),
-            embedding_model_id: "BAAI/bge-m3".to_owned(),
-            embedding_model_revision: "5617a9f61b028005a4858fdac845db406aefb181".to_owned(),
-            embedding_dimensions: 1024,
-            embedding_timeout_seconds: 5,
+            embedding_endpoint: "https://openrouter.ai/api/v1/embeddings".to_owned(),
+            embedding_model_id: "qwen/qwen3-embedding-8b".to_owned(),
+            embedding_model_revision: "openrouter-current".to_owned(),
+            embedding_dimensions: 4096,
+            embedding_timeout_seconds: 30,
             minimum_similarity: 0.35,
         }
     }
@@ -246,7 +246,9 @@ impl Config {
             30,
             "knowledge.timeout_seconds",
         )?;
-        validate_local_url(&self.memory.embedding_endpoint, "memory.embedding_endpoint")?;
+        if self.memory.embedding_endpoint != "https://openrouter.ai/api/v1/embeddings" {
+            bail!("memory.embedding_endpoint must use the OpenRouter embeddings API");
+        }
         if self.memory.embedding_model_id.trim().is_empty()
             || self.memory.embedding_model_id.len() > 256
             || self.memory.embedding_model_revision.trim().is_empty()
@@ -263,7 +265,7 @@ impl Config {
         in_range(
             self.memory.embedding_timeout_seconds,
             1,
-            30,
+            120,
             "memory.embedding_timeout_seconds",
         )?;
         if !self.memory.minimum_similarity.is_finite()
@@ -438,10 +440,9 @@ mod tests {
     #[test]
     fn legacy_config_without_memory_section_defaults_to_fts_only() {
         let contents = include_str!("../config.example.toml");
-        let legacy_contents = contents.replace(
-            "[memory]\nembeddings_enabled = false\nauto_learn_from_sessions = false\nembedding_endpoint = \"http://127.0.0.1:3210/v1/embeddings\"\nembedding_model_id = \"BAAI/bge-m3\"\nembedding_model_revision = \"5617a9f61b028005a4858fdac845db406aefb181\"\nembedding_dimensions = 1024\nembedding_timeout_seconds = 5\nminimum_similarity = 0.35\n\n",
-            "",
-        );
+        let before_memory = contents.split("[memory]\n").next().unwrap();
+        let after_memory = contents.split("\n[validation]").nth(1).unwrap();
+        let legacy_contents = format!("{before_memory}[validation]{after_memory}");
         assert_ne!(legacy_contents, contents);
         assert!(!legacy_contents.contains("[memory]"));
         let config: Config = toml::from_str(&legacy_contents).unwrap();

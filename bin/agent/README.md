@@ -23,20 +23,13 @@ The display refreshes every second by default. Pass an interval in seconds to
 change it, for example `./bin/agent/monitor.sh 0.5`.
 
 The launcher creates `bin/agent/config.toml` from the example when needed,
-generates a temporary session token, and starts the Rust agent. With
-`memory.embeddings_enabled = true`, it also creates `bin/agent/.venv` if needed,
-installs the Python embedding dependencies without prompting, and starts the
-loopback-only BGE-M3 service before the agent. It waits for the service health
-check; the first start downloads several GB of model files and can take a while.
-The wait defaults to 30 minutes and can be changed with
-`AGENT_EMBEDDING_STARTUP_TIMEOUT_SECONDS`.
-The launcher reuses an already-running compatible service and stops only the
-embedding process it started. It keeps the token in a private runtime directory
-while running; Vite's `/agent` proxy reads it automatically when forwarding
-requests, so no manual token copying is needed. Start the UI separately as usual.
-To enable actual remote generation, export `OPENROUTER_API_KEY` before starting;
-the launcher never prompts for it. When enabled, requests are sent to OpenRouter
-without a per-request confirmation.
+generates a temporary session token, and starts the Rust agent. It keeps the
+token in a private runtime directory while running; Vite's `/agent` proxy reads
+it automatically when forwarding requests, so no manual token copying is needed.
+Start the UI separately as usual. Export `OPENROUTER_API_KEY` before starting to
+enable remote generation and semantic memory search; the launcher never prompts
+for it. When enabled, requests are sent to OpenRouter without a per-request
+confirmation.
 
 Open `http://localhost:5173`. The configured `allowed_ui_origin` must exactly
 match the UI origin. The runtime token is private to the local user and removed
@@ -85,40 +78,34 @@ provider. The subagent extracts durable preferences and confirmed error
 corrections, and can update or remove obsolete memories. Analysis progress is
 recorded separately so unchanged sessions are not repeatedly sent.
 
-Relevant memories are also included in remote indicator-generation prompts.
-Therefore session analysis and memory use may send non-sensitive conversation
-content and memory titles/content to the configured provider; do not save or
-discuss sensitive information while these features are enabled. The example
-configuration leaves automatic learning disabled; the checked-in development
-configuration enables it. `/agent/v1/data` deletion removes agent transcripts,
-memories, and memory-analysis progress.
+Relevant memories are also included in remote indicator-generation prompts and,
+when enabled, are sent to OpenRouter for embeddings. Therefore session analysis
+and memory use may send non-sensitive conversation content and memory
+titles/content to the configured provider; do not save or discuss sensitive
+information while these features are enabled. The example configuration leaves
+automatic learning disabled; the checked-in development configuration enables
+it. `/agent/v1/data` deletion removes agent transcripts, memories, and
+memory-analysis progress.
 
 ### Optional semantic memory search
 
 FTS5 remains enabled and is the fallback. To also use multilingual semantic
-search, the agent can call a separate, loopback-only embedding service. Its
-model and revision are configured under `[memory]`; they are independent of
-`[profiles.development.openrouter]`. The checked-in configuration enables
-embeddings; set `memory.embeddings_enabled = false` to disable them.
-
-The included service uses a pinned BAAI/bge-m3 revision. BGE-M3 is a large model
-and needs several GB of disk and RAM. When embeddings are enabled,
-`run.sh` creates a local Python virtual environment, installs the dependencies,
-and launches the service as a separate process before starting the agent. The
-first launch needs network access to download model files from Hugging Face;
-subsequent launches use the local cache. The service listens only on
-`127.0.0.1:3210`, accepts the OpenAI-style `/v1/embeddings` request used by the
-agent (including a revision field to verify the pinned model), and does not log
-input text.
+search, the agent sends bounded memory text to OpenRouter's embeddings endpoint
+using `qwen/qwen3-embedding-8b` (4096 dimensions). It shares the
+`OPENROUTER_API_KEY` credential with chat generation. The model and index
+revision label are configured under `[memory]`;
+the revision label is local metadata used to separate/rebuild vector indexes,
+not a revision sent to OpenRouter. No embedding model is downloaded or run
+locally. Set `memory.embeddings_enabled = false` to disable semantic search.
 
 On first semantic retrieval, existing memories are embedded in bounded batches
 and their vectors are saved in SQLite. New and edited memories are embedded on
-save. If the service is unavailable, memory writes and retrieval continue with
-FTS5. The hybrid result merges lexical and vector rankings; `minimum_similarity`
-can be tuned under `[memory]`. Changing the LLM does not invalidate embeddings
-or trigger reindexing. Changing the embedding model or revision causes a
-separate vector index to be generated for that model; vectors are never compared
-across different model revisions.
+save. If OpenRouter is unavailable or the API key is missing, memory writes and
+retrieval continue with FTS5. The hybrid result merges lexical and vector
+rankings; `minimum_similarity` can be tuned under `[memory]`. Changing the LLM
+does not invalidate embeddings or trigger reindexing. Changing the embedding
+model or revision causes a separate vector index to be generated for that model;
+vectors are never compared across different model revisions.
 
 ## Memory limits
 

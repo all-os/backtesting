@@ -12,20 +12,20 @@ const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone)]
 pub(crate) struct EmbeddingClient {
     config: MemoryConfig,
+    api_key: Option<String>,
     client: reqwest::Client,
 }
 
 #[derive(Serialize)]
 struct EmbeddingRequest<'a> {
     model: &'a str,
-    revision: &'a str,
     input: &'a [String],
+    encoding_format: &'static str,
 }
 
 #[derive(Deserialize)]
 struct EmbeddingResponse {
     model: String,
-    revision: String,
     data: Vec<EmbeddingDatum>,
 }
 
@@ -36,18 +36,18 @@ struct EmbeddingDatum {
 }
 
 impl EmbeddingClient {
-    pub(crate) fn new(config: &MemoryConfig) -> Result<Option<Self>> {
+    pub(crate) fn new(config: &MemoryConfig, api_key: Option<String>) -> Result<Option<Self>> {
         if !config.embeddings_enabled {
             return Ok(None);
         }
         let client = reqwest::Client::builder()
-            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(config.embedding_timeout_seconds))
             .build()
-            .context("could not initialize the local embedding client")?;
+            .context("could not initialize the OpenRouter embedding client")?;
         Ok(Some(Self {
             config: config.clone(),
+            api_key,
             client,
         }))
     }
@@ -73,40 +73,43 @@ impl EmbeddingClient {
         {
             bail!("embedding input is empty or exceeds its byte limit");
         }
+        let api_key = self
+            .api_key
+            .as_deref()
+            .filter(|key| !key.trim().is_empty())
+            .context("OPENROUTER_API_KEY is required for semantic memory search")?;
 
         let mut response = self
             .client
             .post(&self.config.embedding_endpoint)
+            .bearer_auth(api_key)
             .json(&EmbeddingRequest {
                 model: &self.config.embedding_model_id,
-                revision: &self.config.embedding_model_revision,
                 input: inputs,
+                encoding_format: "float",
             })
             .send()
             .await
-            .context("local embedding service is unavailable")?;
+            .context("OpenRouter embedding API is unavailable")?;
         let status = response.status();
         if !status.is_success() {
-            bail!("local embedding service returned HTTP {status}");
+            bail!("OpenRouter embedding API returned HTTP {status}");
         }
         let mut response_body = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .context("could not read local embedding response")?
+            .context("could not read OpenRouter embedding response")?
         {
             if response_body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
-                bail!("local embedding service response exceeds its size limit");
+                bail!("OpenRouter embedding response exceeds its size limit");
             }
             response_body.extend_from_slice(&chunk);
         }
         let mut response: EmbeddingResponse = serde_json::from_slice(&response_body)
-            .context("local embedding service returned an invalid response")?;
-        if response.data.len() != inputs.len()
-            || response.model != self.config.embedding_model_id
-            || response.revision != self.config.embedding_model_revision
-        {
-            bail!("local embedding service response does not match the request");
+            .context("OpenRouter embedding API returned an invalid response")?;
+        if response.data.len() != inputs.len() || response.model != self.config.embedding_model_id {
+            bail!("OpenRouter embedding response does not match the request");
         }
         response.data.sort_by_key(|item| item.index);
         if response
@@ -115,7 +118,7 @@ impl EmbeddingClient {
             .enumerate()
             .any(|(index, item)| item.index != index)
         {
-            bail!("local embedding service returned invalid vector indexes");
+            bail!("OpenRouter embedding response contained invalid vector indexes");
         }
 
         response
@@ -125,7 +128,7 @@ impl EmbeddingClient {
                 if item.embedding.len() != self.config.embedding_dimensions
                     || item.embedding.iter().any(|value| !value.is_finite())
                 {
-                    bail!("local embedding service returned an invalid vector");
+                    bail!("OpenRouter embedding response contained an invalid vector");
                 }
                 let norm = item
                     .embedding
@@ -134,7 +137,7 @@ impl EmbeddingClient {
                     .sum::<f64>()
                     .sqrt();
                 if !norm.is_finite() || norm <= f64::EPSILON {
-                    bail!("local embedding service returned a zero vector");
+                    bail!("OpenRouter embedding response contained a zero vector");
                 }
                 let values = item
                     .embedding
@@ -161,18 +164,25 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn uses_the_pinned_model_revision_and_normalizes_vectors() {
+    async fn uses_openrouter_auth_and_normalizes_vectors() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut content_length = 0usize;
+            let mut authorized = false;
             loop {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
                 if line == "\r\n" || line.is_empty() {
                     break;
+                }
+                if line
+                    .trim_end()
+                    .eq_ignore_ascii_case("authorization: bearer test-key")
+                {
+                    authorized = true;
                 }
                 if let Some(value) = line
                     .strip_prefix("content-length:")
@@ -184,13 +194,13 @@ mod tests {
             let mut body = vec![0; content_length];
             reader.read_exact(&mut body).unwrap();
             let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
-            assert_eq!(request["model"], "test/model");
-            assert_eq!(request["revision"], "commit-sha");
+            assert!(authorized);
+            assert_eq!(request["model"], "qwen/qwen3-embedding-8b");
             assert_eq!(request["input"][0], "a query");
+            assert_eq!(request["encoding_format"], "float");
 
             let response = serde_json::json!({
-                "model": "test/model",
-                "revision": "commit-sha",
+                "model": "qwen/qwen3-embedding-8b",
                 "data": [{
                     "index": 0,
                     "embedding": [3.0, 4.0]
@@ -210,13 +220,15 @@ mod tests {
             embeddings_enabled: true,
             auto_learn_from_sessions: false,
             embedding_endpoint: format!("http://{address}/v1/embeddings"),
-            embedding_model_id: "test/model".to_owned(),
-            embedding_model_revision: "commit-sha".to_owned(),
+            embedding_model_id: "qwen/qwen3-embedding-8b".to_owned(),
+            embedding_model_revision: "openrouter-current".to_owned(),
             embedding_dimensions: 2,
             embedding_timeout_seconds: 5,
             minimum_similarity: 0.35,
         };
-        let client = EmbeddingClient::new(&config).unwrap().unwrap();
+        let client = EmbeddingClient::new(&config, Some("test-key".to_owned()))
+            .unwrap()
+            .unwrap();
         let vectors = client.embed(&["a query".to_owned()]).await.unwrap();
         server.join().unwrap();
 

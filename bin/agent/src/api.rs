@@ -834,7 +834,8 @@ mod tests {
         let config_path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
         let config = Config::load(&config_path).unwrap();
-        let embedding_client = crate::embeddings::EmbeddingClient::new(&config.memory).unwrap();
+        let embedding_client =
+            crate::embeddings::EmbeddingClient::new(&config.memory, None).unwrap();
         let db_path = std::env::temp_dir().join(format!("agent-api-{}.db", Uuid::new_v4()));
         let memory_db_path =
             std::env::temp_dir().join(format!("agent-api-memory-{}.db", Uuid::new_v4()));

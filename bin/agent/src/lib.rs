@@ -45,7 +45,20 @@ pub async fn run() -> Result<()> {
         .unwrap_or_else(|| PathBuf::from("bin/agent/memory/data/memory.sqlite3"));
     let memory_store = MemoryStore::open(&memory_db_path)
         .with_context(|| format!("could not open {}", memory_db_path.display()))?;
-    let embedding_client = embeddings::EmbeddingClient::new(&config.memory)?;
+    let embedding_client =
+        if config.active_profile == "development" && config.memory.embeddings_enabled {
+            match env::var(&config.profiles.development.openrouter.api_key_env) {
+                Ok(api_key) if !api_key.trim().is_empty() => {
+                    embeddings::EmbeddingClient::new(&config.memory, Some(api_key))?
+                }
+                _ => {
+                    eprintln!("OPENROUTER_API_KEY is unset; semantic memory search is disabled");
+                    None
+                }
+            }
+        } else {
+            None
+        };
     let memory_agent = subagents::memory::MemoryAgent::new(memory_store, embedding_client);
     store.interrupted_operations()?;
     let metadata_retention_days = config
