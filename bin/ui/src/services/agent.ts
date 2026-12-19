@@ -125,26 +125,22 @@ export async function loadCurrentAgentSession(): Promise<{
   agentSessionId = response.session_id;
   return {
     sessionId: response.session_id,
-    messages: response.messages.map((message) => {
-      const code = message.generated_code;
-      const text = code === undefined
-        ? message.text
-        : `${message.text}\n\n${fencedCode(code)}`;
-      return {
-        id: message.id,
-        role: message.role,
-        parts: [{ type: "text" as const, text }],
-        ...(message.operation_id ? { operationId: message.operation_id } : {}),
-        ...(message.proposal ? { proposal: message.proposal } : {}),
-        ...(message.proposal_state
-          ? { proposalState: message.proposal_state }
-          : {}),
-        ...(code !== undefined ? { generatedCode: code } : {}),
-        ...(message.base_content !== undefined
-          ? { baseContent: message.base_content }
-          : {}),
-      };
-    }),
+    messages: response.messages.map((message) => ({
+      id: message.id,
+      role: message.role,
+      parts: [{ type: "text" as const, text: message.text }],
+      ...(message.operation_id ? { operationId: message.operation_id } : {}),
+      ...(message.proposal ? { proposal: message.proposal } : {}),
+      ...(message.proposal_state
+        ? { proposalState: message.proposal_state }
+        : {}),
+      ...(message.generated_code !== undefined
+        ? { generatedCode: message.generated_code }
+        : {}),
+      ...(message.base_content !== undefined
+        ? { baseContent: message.base_content }
+        : {}),
+    })),
   };
 }
 
@@ -331,13 +327,4 @@ function isAgentProposal(value: unknown): value is AgentProposal {
         ),
     )
   );
-}
-
-function fencedCode(code: string): string {
-  const longestBacktickRun = Math.max(
-    0,
-    ...Array.from(code.matchAll(/`+/g), ([run]) => run.length),
-  );
-  const fence = "`".repeat(Math.max(3, longestBacktickRun + 1));
-  return `${fence}ts\n${code}\n${fence}`;
 }

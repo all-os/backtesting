@@ -19,7 +19,7 @@ import "../../node_modules/monaco-editor/min/vs/editor/editor.main.css";
 import type { DropdownMenuItem } from "@nuxt/ui";
 import { COLOR_THEME } from "../../../shared/theme/colors";
 import { INDICATOR_VISUAL_TYPE_DECLARATIONS } from "@open-charts/visual";
-import AgentProposalPreview from "@/components/AgentProposalPreview.vue";
+import AgentProposalMessage from "@/components/AgentProposalMessage.vue";
 import {
   EDITOR_PRESET_OPTIONS,
   EDITOR_PRESETS,
@@ -77,6 +77,12 @@ interface AgentProposalUndo {
   undoing: boolean;
   undone: boolean;
   edits: Array<{ expectedText: string; restoreText: string }>;
+}
+
+interface ViewedProposalCode {
+  proposalId: string;
+  content: string;
+  diff: string;
 }
 
 type FloatingSize = "medium" | "large";
@@ -180,6 +186,7 @@ const agentOperationId = ref<string | null>(null);
 const agentStopRequested = ref(false);
 const pendingAgentProposal = ref<PendingAgentProposal | null>(null);
 const showProposalCode = ref(false);
+const viewedProposalCode = ref<ViewedProposalCode | null>(null);
 const proposalUndo = ref<AgentProposalUndo | null>(null);
 let agentMessageHistoryLoaded = false;
 let pendingAgentMessageHistory: string[] = [];
@@ -534,6 +541,18 @@ function addAgentMessage(
   });
 }
 
+function sourceForAgentMessage(message: AgentMessage): string {
+  if (message.generatedCode !== undefined) return message.generatedCode;
+  if (
+    message.proposal &&
+    pendingAgentProposal.value?.proposal.proposal_id ===
+      message.proposal.proposal_id
+  ) {
+    return proposalCode.value;
+  }
+  return "";
+}
+
 function scheduleAgentMessageHistorySave() {
   if (!agentMessageHistoryLoaded || agentMessageHistorySaveScheduled) return;
   agentMessageHistorySaveScheduled = true;
@@ -690,7 +709,7 @@ async function startNewAgentSession() {
     agentInput.value = "";
     agentMessages.value = initialAgentMessages();
     pendingAgentProposal.value = null;
-    showProposalCode.value = false;
+    closeProposalCode();
     agentStopRequested.value = false;
   } catch (error) {
     addAgentMessage(
@@ -796,11 +815,23 @@ async function displayAgentResult(
   addAgentMessage("assistant", result.message);
 }
 
-function viewProposalInCode() {
-  if (!pendingAgentProposal.value) return;
+function viewProposalInCode(message: AgentMessage) {
+  const proposal = message.proposal;
+  const content = sourceForAgentMessage(message);
+  if (!proposal || !content) return;
+  viewedProposalCode.value = {
+    proposalId: proposal.proposal_id,
+    content,
+    diff: proposal.diff,
+  };
   activeFile.value = "indicators";
   showProposalCode.value = true;
   activeTab.value = "code";
+}
+
+function closeProposalCode() {
+  showProposalCode.value = false;
+  viewedProposalCode.value = null;
 }
 
 async function handleProposalReply(message: string) {
@@ -897,7 +928,7 @@ async function applyAgentProposal() {
       })),
     };
     pendingAgentProposal.value = null;
-    showProposalCode.value = false;
+    closeProposalCode();
     statusKind.value = "success";
     statusMessage.value = "Proposal applied and activated in Master.";
     addAgentMessage(
@@ -915,7 +946,7 @@ async function applyAgentProposal() {
         /changed|stale|hash|range|expected text/i.test(error.message))
     ) {
       pendingAgentProposal.value = null;
-      showProposalCode.value = false;
+      closeProposalCode();
     }
     addAgentMessage(
       "assistant",
@@ -1007,7 +1038,7 @@ async function cancelAgentProposal() {
       "backtest.activate",
     );
     pendingAgentProposal.value = null;
-    showProposalCode.value = false;
+    closeProposalCode();
     addAgentMessage(
       "assistant",
       agentCopy(
@@ -1784,12 +1815,19 @@ onUnmounted(() => {
                 variant: 'soft',
               }"
               should-auto-scroll
-            />
-            <AgentProposalPreview
-              v-if="pendingAgentProposal"
-              :source="proposalCode"
-              :expected-revision="pendingAgentProposal.proposal.base_revision"
-            />
+            >
+              <template #part="{ part, message }">
+                <span v-if="part.type === 'text'" data-slot="text">
+                  {{ part.text }}
+                </span>
+                <AgentProposalMessage
+                  v-if="part.type === 'text' && message.proposal"
+                  :proposal="message.proposal"
+                  :source="sourceForAgentMessage(message)"
+                  @view-in-code="viewProposalInCode(message)"
+                />
+              </template>
+            </UChatMessages>
             <div class="agent-chat-footer">
               <UAlert
                 v-if="pendingAgentProposal || proposalUndo"
@@ -1813,15 +1851,6 @@ onUnmounted(() => {
                 <template #actions>
                   <div class="agent-proposal-actions">
                     <template v-if="pendingAgentProposal">
-                      <UButton
-                        type="button"
-                        size="xs"
-                        color="neutral"
-                        variant="outline"
-                        @click="viewProposalInCode"
-                      >
-                        View in Code
-                      </UButton>
                       <UButton
                         type="button"
                         size="xs"
@@ -1926,7 +1955,7 @@ onUnmounted(() => {
               />
             </div>
             <div
-              v-if="showProposalCode && pendingAgentProposal"
+              v-if="showProposalCode && viewedProposalCode"
               class="proposal-code-preview"
             >
               <div class="proposal-code-toolbar">
@@ -1937,11 +1966,15 @@ onUnmounted(() => {
                     size="xs"
                     color="neutral"
                     variant="outline"
-                    @click="showProposalCode = false"
+                    @click="closeProposalCode"
                   >
                     Back to editor
                   </UButton>
                   <UButton
+                    v-if="
+                      pendingAgentProposal?.proposal.proposal_id ===
+                      viewedProposalCode.proposalId
+                    "
                     type="button"
                       size="xs"
                       color="neutral"
@@ -1952,6 +1985,10 @@ onUnmounted(() => {
                     Cancel
                   </UButton>
                   <UButton
+                    v-if="
+                      pendingAgentProposal?.proposal.proposal_id ===
+                      viewedProposalCode.proposalId
+                    "
                     type="button"
                       size="xs"
                       color="primary"
@@ -1964,16 +2001,16 @@ onUnmounted(() => {
                   </UButton>
                 </div>
               </div>
-              <pre class="proposal-code">{{ proposalCode }}</pre>
+              <pre class="proposal-code">{{ viewedProposalCode.content }}</pre>
               <details class="proposal-diff">
                 <summary>Full diff</summary>
-                <pre>{{ pendingAgentProposal.proposal.diff }}</pre>
+                <pre>{{ viewedProposalCode.diff }}</pre>
               </details>
             </div>
             <div
               ref="editorHost"
               class="monaco-host"
-              :class="{ 'monaco-host--hidden': showProposalCode && pendingAgentProposal }"
+              :class="{ 'monaco-host--hidden': showProposalCode && viewedProposalCode }"
             />
             <div v-if="statusMessage || diagnostics.length" class="editor-status">
               <UAlert

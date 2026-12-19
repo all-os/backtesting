@@ -180,8 +180,8 @@ async function createPreview(): Promise<void> {
             últimas 1.000 velas por timeframe
           </p>
         </div>
-        <UBadge color="warning" variant="subtle" size="xs">
-          Sin aplicar
+        <UBadge color="info" variant="subtle" size="xs">
+          Preview
         </UBadge>
       </div>
     </template>
