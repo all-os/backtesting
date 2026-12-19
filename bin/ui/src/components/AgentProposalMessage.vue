@@ -9,8 +9,11 @@ defineProps<{
   cancelDisabled?: boolean;
   applyDisabled?: boolean;
   undoAvailable?: boolean;
+  redoAvailable?: boolean;
   undoLoading?: boolean;
+  redoLoading?: boolean;
   undoDisabled?: boolean;
+  redoDisabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -18,6 +21,7 @@ const emit = defineEmits<{
   "cancel-proposal": [];
   "apply-proposal": [];
   "undo-proposal": [];
+  "redo-proposal": [];
 }>();
 </script>
 
@@ -78,6 +82,19 @@ const emit = defineEmits<{
         @click="emit('undo-proposal')"
       >
         Undo
+      </UButton>
+      <UButton
+        v-else-if="redoAvailable"
+        type="button"
+        size="xs"
+        color="neutral"
+        variant="outline"
+        icon="i-lucide-rotate-cw"
+        :loading="redoLoading"
+        :disabled="redoDisabled"
+        @click="emit('redo-proposal')"
+      >
+        Rehacer
       </UButton>
     </div>
   </div>

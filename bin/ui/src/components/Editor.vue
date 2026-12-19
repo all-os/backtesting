@@ -71,10 +71,12 @@ interface AgentProposalUndo {
   baseContent: string;
   appliedContent: string;
   workspaceContent: string;
-  appliedBacktestId: string;
+  currentBacktestId: string;
+  currentRevisionId: string;
   appliedRevisionId: string;
   targetRevisionId: string;
   undoRequestId: string;
+  redoRequestId: string;
   undoing: boolean;
   undone: boolean;
   edits: Array<{ expectedText: string; restoreText: string }>;
@@ -956,10 +958,12 @@ async function applyAgentProposal() {
       baseContent: pending.baseContent,
       appliedContent: prepared.model.getValue(),
       workspaceContent: previousDraft.indicators,
-      appliedBacktestId: backtestId,
+      currentBacktestId: backtestId,
+      currentRevisionId: appliedBacktest.revision_id,
       appliedRevisionId: appliedBacktest.revision_id,
       targetRevisionId: previousBacktest.revision_id,
       undoRequestId: crypto.randomUUID(),
+      redoRequestId: crypto.randomUUID(),
       undoing: false,
       undone: false,
       edits: pending.proposal.files[0]!.edits.map((edit) => ({
@@ -1107,15 +1111,21 @@ async function undoAgentProposal() {
   try {
     await props.beforeApply?.();
     const backtest = await undoBacktestRevision(
-      undo.appliedBacktestId,
-      undo.appliedRevisionId,
+      undo.currentBacktestId,
+      undo.currentRevisionId,
       undo.targetRevisionId,
       undo.undoRequestId,
     );
     const backtestId = backtest.backtest_id;
     if (!backtestId) throw new Error("Master did not return the restored backtest.");
+    if (backtest.revision_id !== undo.targetRevisionId) {
+      throw new Error("Master did not restore the expected backtest revision.");
+    }
 
+    undo.currentBacktestId = backtestId;
+    undo.currentRevisionId = backtest.revision_id;
     undo.undone = true;
+    undo.redoRequestId = crypto.randomUUID();
     restoreAgentProposalInEditor(undo);
     try {
       const currentDraft = await getWorkspaceDraft();
@@ -1153,6 +1163,112 @@ async function undoAgentProposal() {
     busy.value = false;
     agentStatus.value = "ready";
   }
+}
+
+async function redoAgentProposal() {
+  const undo = proposalUndo.value;
+  if (!undo || !undo.undone || undo.undoing || props.backtestBusy) return;
+  undo.undoing = true;
+  busy.value = true;
+  agentStatus.value = "submitted";
+  try {
+    await props.beforeApply?.();
+    const prepared = prepareAgentProposalRedo(undo);
+    if (!prepared) return;
+
+    const backtest = await undoBacktestRevision(
+      undo.currentBacktestId,
+      undo.currentRevisionId,
+      undo.appliedRevisionId,
+      undo.redoRequestId,
+    );
+    const backtestId = backtest.backtest_id;
+    if (!backtestId) throw new Error("Master did not return the reapplied backtest.");
+    if (backtest.revision_id !== undo.appliedRevisionId) {
+      throw new Error("Master did not restore the proposal revision.");
+    }
+
+    undo.currentBacktestId = backtestId;
+    undo.currentRevisionId = backtest.revision_id;
+    undo.undone = false;
+    undo.undoRequestId = crypto.randomUUID();
+    prepared.model.pushEditOperations([], prepared.edits, () => null);
+    sources[undo.file] = prepared.model.getValue();
+    statusKind.value = "success";
+    statusMessage.value = "The proposal change was redone.";
+    try {
+      const currentDraft = await getWorkspaceDraft();
+      if (currentDraft.indicators === undo.workspaceContent) {
+        await saveWorkspaceBatch({ indicators: sources[undo.file] });
+        savedSources.indicators = sources[undo.file];
+      } else {
+        savedSources.indicators = currentDraft.indicators;
+      }
+    } catch (error) {
+      statusKind.value = "error";
+      statusMessage.value =
+        `Master restored the proposal revision, but the workspace draft could not be synchronized: ${
+          error instanceof Error ? error.message : "workspace error"
+        }`;
+    }
+    emit("applied", backtestId);
+    addAgentMessage(
+      "assistant",
+      agentCopy(
+        "Redo completed. Master restored the proposal revision.",
+        "Rehacer completado. Master restauró la revisión de la propuesta.",
+      ),
+    );
+  } catch (error) {
+    statusKind.value = "error";
+    statusMessage.value =
+      error instanceof Error ? error.message : "The proposal could not be redone.";
+    addAgentMessage(
+      "assistant",
+      error instanceof Error ? error.message : "The proposal could not be redone.",
+    );
+  } finally {
+    undo.undoing = false;
+    busy.value = false;
+    agentStatus.value = "ready";
+  }
+}
+
+function prepareAgentProposalRedo(undo: AgentProposalUndo) {
+  const model = modelForFile(undo.file);
+  if (model.getValue() === undo.baseContent) {
+    return {
+      model,
+      edits: [
+        {
+          range: model.getFullModelRange(),
+          text: undo.appliedContent,
+        },
+      ],
+    };
+  }
+
+  const redoEdits: monaco.editor.IIdentifiedSingleEditOperation[] = [];
+  for (const edit of undo.edits) {
+    if (!edit.restoreText) {
+      statusKind.value = "error";
+      statusMessage.value =
+        "Redo is unsafe because the original edit inserted text and its location is no longer identifiable.";
+      return null;
+    }
+    const matches = model.findMatches(edit.restoreText, false, false, true, null, false);
+    if (matches.length !== 1) {
+      statusKind.value = "error";
+      statusMessage.value =
+        "Redo was not applied because the original text was edited or is no longer unique. Your later edits were preserved.";
+      return null;
+    }
+    redoEdits.push({
+      range: matches[0]!.range,
+      text: edit.expectedText,
+    });
+  }
+  return { model, edits: redoEdits };
 }
 
 function restoreAgentProposalInEditor(undo: AgentProposalUndo) {
@@ -1881,12 +1997,19 @@ onUnmounted(() => {
                     proposalUndo?.proposalId === message.proposal.proposal_id &&
                     !proposalUndo?.undone
                   "
+                  :redo-available="
+                    proposalUndo?.proposalId === message.proposal.proposal_id &&
+                    proposalUndo?.undone
+                  "
                   :undo-loading="proposalUndo?.undoing"
+                  :redo-loading="proposalUndo?.undoing"
                   :undo-disabled="busy || backtestBusy || proposalUndo?.undoing"
+                  :redo-disabled="busy || backtestBusy || proposalUndo?.undoing"
                   @view-in-code="viewProposalInCode(message)"
                   @cancel-proposal="cancelAgentProposal"
                   @apply-proposal="applyAgentProposal"
                   @undo-proposal="undoAgentProposal"
+                  @redo-proposal="redoAgentProposal"
                 />
               </template>
             </UChatMessages>
