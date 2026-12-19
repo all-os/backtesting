@@ -1,3 +1,18 @@
+Agente que tiene la funcion de ayudar al usuario a realizar los backtesting en la /ui.
+
+El agente es local en el VPS/PC donde corre el backtest pero usa una API externa para la IA( ACTUALMENTE MODELO FREE DE OPENCODE )
+
+El agente tiene la habilidad de controlar los botones del backtest (llamando a las funciones respectivas en /ui).
+
+El agente tiene la habilidad de editar el codigo del /ui editor para crear indicadores y strategias, validarlas y aplicarlas.
+
+El agente tiene un nucleo de conocimiento: codigo .ts ( implementaciones de indicadores ya hechos), y archivos de texto.md. ( especificaciones sobre indicadores custom)
+
+El agente tiene limites y consulta sus limites antes de actuar.
+
+El agente usa maximo 500mb de RAM.
+
+
 1\. **Objetivo:** agente local especializado en generar indicadores de trading en TypeScript.
 
 2\. **Lenguaje del agente:** 100% Rust.
