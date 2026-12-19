@@ -1199,6 +1199,7 @@ onUnmounted(() => {
   flex: 1;
   flex-direction: column;
   overflow: hidden;
+  border-radius: 12px;
 }
 
 .editor-tabbar {
@@ -1381,8 +1382,7 @@ onUnmounted(() => {
   width: var(--editor-panel-width) !important;
   max-width: none !important;
   height: 100dvh;
-  border-top-left-radius: 12px;
-  border-bottom-left-radius: 12px;
+  border-radius: 12px;
   background-color: color-mix(
     in srgb,
     var(--color-background) 97%,
