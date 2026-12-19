@@ -69,11 +69,13 @@ asesoramiento financiero.
   concurrentes.
 - **Orquestación:** motor ligero propio en Rust, responsable del flujo, permisos,
   límites, cancelación y registro de resultados.
-- **LLM:** integración inicial con la API local de OpenCode y el modelo gratuito
-  que tenga configurado el usuario. Mantener proveedor y modelo configurables
-  para permitir alternativas futuras. La instancia y la configuración de
-  OpenCode son específicas del usuario; no se presupone una clave compartida de
-  la aplicación.
+- **LLM:** el agente consume la API local que suministra/expone OpenCode. OpenCode
+  enruta las solicitudes al modelo gratuito (*free*) habilitado allí por el
+  usuario. «Local» describe la API de OpenCode disponible en la máquina; no
+  significa que el modelo de inferencia se ejecute localmente. Mantener esta
+  integración desacoplada para permitir alternativas futuras. No conectar el
+  agente directamente con el proveedor del modelo ni asumir una clave
+  compartida de la aplicación.
 - **Memoria técnica:** SQLite con FTS5 para recuperar código, plantillas,
   especificaciones y documentación.
 - **Análisis de TypeScript:** Tree-sitter para extraer estructuras y símbolos.
@@ -86,12 +88,12 @@ la validación ni asumir que el validador del engine puede enlazarse como una
 librería Rust.
 
 La autenticación y gestión de credenciales para proveedores de IA quedan fuera
-de esta fase. El agente debe usar la instancia local de OpenCode ya configurada
-por el usuario y no implementar login, captura o almacenamiento de credenciales,
-OAuth, gestión de claves ni renovación de tokens. No debe conectarse directamente
-a proveedores externos ni copiar sus credenciales: OpenCode gestiona esa
-configuración. Mantener una interfaz desacoplada para el cliente LLM y usar un
-proveedor simulado en pruebas.
+de esta fase. El agente debe llamar a la API local suministrada por OpenCode, que
+gestiona el acceso al modelo *free* habilitado por el usuario. No implementar
+login, captura o almacenamiento de credenciales, OAuth, gestión de claves ni
+renovación de tokens; tampoco conectarse directamente a proveedores externos ni
+copiar sus credenciales. Mantener una interfaz desacoplada para el cliente de la
+API local de OpenCode y usar un proveedor simulado en pruebas.
 
 ## 5. Integración con el backtester
 
@@ -270,15 +272,27 @@ verificar.
 
 ## 10. Recursos y operación
 
-- **Memoria máxima:** 500 MB para el proceso del agente y sus auxiliares que
-  formen parte de su grupo de recursos. Medir el máximo de memoria residente
-  bajo carga, incluidas las operaciones de indexación y validación que le
-  correspondan.
-- El límite de memoria del agente no modifica los límites aislados del
-  validador del engine. Documentar y probar ambos límites por separado y en
-  conjunto en el entorno de despliegue.
-- Definir límites configurables para tamaño de la base local, caché, tamaño de
-  solicitud, duración de llamadas al LLM y concurrencia.
+- **Presupuesto del agente:** máximo de 500 MB (500 000 000 bytes) para el
+  proceso Rust y sus propios recursos: Tokio, SQLite, cachés, Tree-sitter,
+  buffers de red y auxiliares que lance directamente.
+- Aplicar el límite duro en el sistema operativo, preferentemente con cgroups
+  v2/systemd en Linux (`memory.max`); usar un límite preventivo (`memory.high`)
+  alrededor del 80 % para empezar a liberar recursos antes de llegar al máximo.
+- El servidor de OpenCode y el validador del engine son procesos/servicios
+  separados y no se contabilizan dentro de los 500 MB del agente. Deben tener
+  límites propios; además, medir su consumo y el total del host para no ocultar
+  presión de memoria en el VPS/PC. El agente no carga el modelo de IA en memoria:
+  solicita inferencia mediante la API de OpenCode.
+- Acotar el consumo interno: SQLite con caché de páginas limitada (objetivo
+  inicial: 16 MiB); indexar archivos incrementalmente; parsear un archivo por vez
+  y liberar el AST al terminar; recuperar un número limitado de fragmentos RAG;
+  limitar el tamaño de solicitudes y respuestas; y mantener una sola operación
+  intensiva de generación/indexación a la vez.
+- Al acercarse al límite, liberar cachés y cancelar o pausar tareas de indexación
+  no esenciales. Ante límites excedidos, devolver un error controlado sin
+  corromper la base de conocimiento ni los borradores.
+- Definir límites configurables para tamaño de la base local, buffers, contexto
+  enviado al LLM, duración de llamadas y concurrencia.
 - La indisponibilidad del proveedor remoto no debe corromper borradores ni
   impedir consultar el conocimiento local.
 - Registrar operaciones, duración, versión del engine/proveedor y errores sin
@@ -301,8 +315,9 @@ verificar.
 9. Detecta cambios concurrentes del borrador y evita sobrescribirlos en
    silencio.
 10. No ejecuta código generado fuera del sandbox ni envía secretos al proveedor.
-11. Una prueba de carga demuestra que el proceso del agente se mantiene dentro
-    del límite de 500 MB definido para su grupo de recursos.
+11. Pruebas de carga de generación, indexación y recuperación demuestran que el
+    grupo de recursos del agente no supera 500 MB; OpenCode y el validador se
+    miden y limitan por separado.
 12. La documentación identifica qué validaciones son estáticas y cuáles se
     ejecutan en sandbox, sin presentarlas como garantía de rentabilidad.
 13. Comprende solicitudes y ejecuta intenciones equivalentes en distintos
