@@ -13,6 +13,15 @@ From the repository root, run:
 ./bin/agent/run.sh
 ```
 
+To monitor the agent's CPU and memory usage in another terminal, run:
+
+```sh
+./bin/agent/monitor.sh
+```
+
+The display refreshes every second by default. Pass an interval in seconds to
+change it, for example `./bin/agent/monitor.sh 0.5`.
+
 The launcher creates `bin/agent/config.toml` from the example when needed,
 generates a temporary session token, and starts only the Rust agent. It keeps
 the token in a private runtime directory while running; Vite's `/agent` proxy
