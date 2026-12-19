@@ -91,7 +91,6 @@ Dockerfile.user-code-validator
 LICENSE
 package.json
 README.md
-repomix.sh
 run-engine.sh
 tsconfig.json
 ````
@@ -12808,22 +12807,24 @@ Public License instead of this License.  But first, please read
     "start": "bun src/index.ts",
     "start:server": "bun dist/server.js",
     "typecheck": "bun ./node_modules/typescript/bin/tsc --noEmit",
-    "test": "bun test src"
+    "test": "bun test src",
+    "repomix": "OUTPUT_PATH=\"${REPOMIX_OUTPUT:-docs/engine-repomix.md}\"; mkdir -p \"$(dirname \"$OUTPUT_PATH\")\"; repomix . --style markdown --output \"$OUTPUT_PATH\" --ignore 'workspace/**,docs/engine-repomix.md'"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@types/ws": "^8.18.2"
+    "@types/ws": "^8.18.2",
+    "repomix": "^1.19.0"
   },
   "dependencies": {
     "@nats-io/jetstream": "^3.5.0",
     "@nats-io/nats-core": "^3.5.0",
     "@nats-io/transport-node": "^3.5.0",
+    "@open-charts/visual": "file:../open-charts/visual",
     "esbuild": "^0.28.2",
     "hyparquet": "^1.35.1",
-    "@open-charts/visual": "file:../open-charts/visual",
     "typescript": "^7.0.2",
     "ws": "^8.23.2"
   }
@@ -12983,36 +12984,6 @@ se limitan a `src/` para no ejecutar artefactos antiguos que pudieran quedar en
 `dist/`.
 ````
 
-## File: repomix.sh
-````bash
-#!/usr/bin/env bash
-set -Eeuo pipefail
-
-ENGINE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-OUTPUT="${1:-$ENGINE_DIR/docs/engine-repomix.md}"
-
-if [[ "$#" -gt 1 ]]; then
-  printf 'Uso: %s [archivo-salida.md]\n' "$0" >&2
-  exit 2
-fi
-
-if command -v repomix >/dev/null 2>&1; then
-  REPOMIX=(repomix)
-elif command -v npx >/dev/null 2>&1; then
-  REPOMIX=(npx --yes repomix)
-else
-  printf 'Error: instala Repomix o Node.js (npx) para generar el Markdown.\n' >&2
-  exit 127
-fi
-
-mkdir -p -- "$(dirname -- "$OUTPUT")"
-
-"${REPOMIX[@]}" "$ENGINE_DIR" \
-  --style markdown \
-  --output "$OUTPUT" \
-  --ignore 'workspace/**,docs/engine-repomix.md'
-````
-
 ## File: run-engine.sh
 ````bash
 #!/usr/bin/env bash
@@ -13040,6 +13011,23 @@ command -v docker >/dev/null 2>&1 || fail "Docker CLI is required."
 command -v flock >/dev/null 2>&1 || fail "flock is required."
 
 ENGINE_HOME="$(getent passwd "$ENGINE_USER" | cut -d: -f6)"
+NPM_BIN="${NPM_BIN:-$(command -v npm || true)}"
+if [[ -z "$NPM_BIN" || ! -x "$NPM_BIN" ]]; then
+  NPM_BIN="$(
+    find "$ENGINE_HOME/.nvm/versions/node" -maxdepth 3 -path '*/bin/npm' \
+      -print 2>/dev/null |
+      sort -V |
+      tail -n 1 || true
+  )"
+fi
+[[ -n "$NPM_BIN" && -x "$NPM_BIN" ]] ||
+  fail "npm not found for Engine user $ENGINE_USER."
+NPM_BIN_DIR="$(dirname -- "$NPM_BIN")"
+ENGINE_USER_PATH="$NPM_BIN_DIR:$ENGINE_HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin"
+runuser -u "$ENGINE_USER" -- env "PATH=$ENGINE_USER_PATH" "$NPM_BIN" --version \
+  >/dev/null 2>&1 ||
+  fail "npm is not executable by Engine user $ENGINE_USER."
+
 BUN_BIN="${BUN_BIN:-$ENGINE_HOME/.bun/bin/bun}"
 if [[ ! -x "$BUN_BIN" ]]; then
   BUN_BIN="$(command -v bun || true)"
@@ -13055,13 +13043,15 @@ runuser -u "$ENGINE_USER" -- mkdir -p \
   "$BACKTEST_WORKSPACE_DIR/drafts" \
   "$BACKTEST_WORKSPACE_DIR/revisions" ||
   fail "Engine user cannot create or access BACKTEST_WORKSPACE_DIR."
-if [[ ! -d "$ENGINE_DIR/node_modules" ]]; then
+if [[ ! -x "$ENGINE_DIR/node_modules/.bin/repomix" ]]; then
   echo "Installing Engine dependencies..."
   (
     cd "$ENGINE_DIR"
     runuser -u "$ENGINE_USER" -- "$BUN_BIN" install --frozen-lockfile
   )
 fi
+runuser -u "$ENGINE_USER" -- env "PATH=$ENGINE_USER_PATH" \
+  "$NPM_BIN" --prefix "$ENGINE_DIR" run repomix
 
 USER_CODE_VALIDATOR_SOCKET="${USER_CODE_VALIDATOR_SOCKET:-/run/backtest-validator/launcher.sock}"
 USER_CODE_VALIDATOR_IMAGE="${USER_CODE_VALIDATOR_IMAGE:-backtest-user-code-validator:latest}"

@@ -22,9 +22,24 @@ command -v runuser >/dev/null 2>&1 || fail "runuser is required."
 command -v docker >/dev/null 2>&1 || fail "Docker CLI is required."
 command -v flock >/dev/null 2>&1 || fail "flock is required."
 
-runuser -u "$ENGINE_USER" -- "$ENGINE_DIR/repomix.sh"
-
 ENGINE_HOME="$(getent passwd "$ENGINE_USER" | cut -d: -f6)"
+NPM_BIN="${NPM_BIN:-$(command -v npm || true)}"
+if [[ -z "$NPM_BIN" || ! -x "$NPM_BIN" ]]; then
+  NPM_BIN="$(
+    find "$ENGINE_HOME/.nvm/versions/node" -maxdepth 3 -path '*/bin/npm' \
+      -print 2>/dev/null |
+      sort -V |
+      tail -n 1 || true
+  )"
+fi
+[[ -n "$NPM_BIN" && -x "$NPM_BIN" ]] ||
+  fail "npm not found for Engine user $ENGINE_USER."
+NPM_BIN_DIR="$(dirname -- "$NPM_BIN")"
+ENGINE_USER_PATH="$NPM_BIN_DIR:$ENGINE_HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin"
+runuser -u "$ENGINE_USER" -- env "PATH=$ENGINE_USER_PATH" "$NPM_BIN" --version \
+  >/dev/null 2>&1 ||
+  fail "npm is not executable by Engine user $ENGINE_USER."
+
 BUN_BIN="${BUN_BIN:-$ENGINE_HOME/.bun/bin/bun}"
 if [[ ! -x "$BUN_BIN" ]]; then
   BUN_BIN="$(command -v bun || true)"
@@ -40,13 +55,15 @@ runuser -u "$ENGINE_USER" -- mkdir -p \
   "$BACKTEST_WORKSPACE_DIR/drafts" \
   "$BACKTEST_WORKSPACE_DIR/revisions" ||
   fail "Engine user cannot create or access BACKTEST_WORKSPACE_DIR."
-if [[ ! -d "$ENGINE_DIR/node_modules" ]]; then
+if [[ ! -x "$ENGINE_DIR/node_modules/.bin/repomix" ]]; then
   echo "Installing Engine dependencies..."
   (
     cd "$ENGINE_DIR"
     runuser -u "$ENGINE_USER" -- "$BUN_BIN" install --frozen-lockfile
   )
 fi
+runuser -u "$ENGINE_USER" -- env "PATH=$ENGINE_USER_PATH" \
+  "$NPM_BIN" --prefix "$ENGINE_DIR" run repomix
 
 USER_CODE_VALIDATOR_SOCKET="${USER_CODE_VALIDATOR_SOCKET:-/run/backtest-validator/launcher.sock}"
 USER_CODE_VALIDATOR_IMAGE="${USER_CODE_VALIDATOR_IMAGE:-backtest-user-code-validator:latest}"
