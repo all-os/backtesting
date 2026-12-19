@@ -2,18 +2,16 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use tokio::sync::watch;
+use tokio::{sync::watch, task::JoinSet};
 use uuid::Uuid;
 
 use crate::{
     config::Config,
-    provider::{self, ProviderError},
+    provider::ProviderError,
     store::{OperationErrorRow, Store},
     subagents,
-    tools::{
-        backtest_status,
-        playback::{self, PlaybackAction},
-    },
+    subagents::intent::IntentAnalysis,
+    tools::playback::PlaybackAction,
     utils::{contains_secret_material, sha256_hex, validate_sha256},
 };
 
@@ -63,37 +61,57 @@ pub async fn run(
     let task = async {
         store.mark_running(&operation_id)?;
         store.update_stage(&operation_id, "interpret", 10)?;
-        if backtest_status::is_status_request(&request.message) {
-            return run_backtest_status(
-                &config,
-                &store,
-                &operation_id,
-                &request,
-                &mut cancellation,
-            )
-            .await;
-        }
-        match playback::resolve_playback_intent(&request.message) {
-            playback::PlaybackIntentResolution::Action(action) => {
-                return run_playback(&config, &operation_id, &request, action, &mut cancellation)
-                    .await;
+        let mut intent_tasks = JoinSet::new();
+        subagents::intent::spawn_analysis(
+            &mut intent_tasks,
+            config.clone(),
+            request.locale.clone(),
+            request.message.clone(),
+        );
+        let analysis = tokio::select! {
+            _ = cancellation.changed() => {
+                return Ok(WorkflowOutcome::failed(
+                    "cancelled",
+                    localize(&request.locale, "Operation cancelled."),
+                    false,
+                ));
             }
-            playback::PlaybackIntentResolution::Clarification => {
-                if playback::should_try_model_intent(&request.message) {
-                    return run_playback_intent_fallback(
-                        &config,
-                        &store,
-                        &operation_id,
-                        &request,
-                        &mut cancellation,
-                    )
-                    .await;
+            result = intent_tasks.join_next() => {
+                match result {
+                    Some(Ok(analysis)) => analysis,
+                    Some(Err(_)) | None => {
+                        return Ok(WorkflowOutcome::failed(
+                            "intent_subagent_failed",
+                            localize(&request.locale, "Could not interpret the request."),
+                            true,
+                        ));
+                    }
                 }
-                return Ok(playback_clarification(&request.locale));
             }
-            playback::PlaybackIntentResolution::NotPlayback => {}
+        };
+        store.update_stage(&operation_id, "plan", 20)?;
+
+        match analysis {
+            IntentAnalysis::BacktestStatus => {
+                run_backtest_status(&config, &store, &operation_id, &request, &mut cancellation)
+                    .await
+            }
+            IntentAnalysis::Playback(action) => {
+                run_playback(
+                    &config,
+                    &store,
+                    &operation_id,
+                    &request,
+                    action,
+                    &mut cancellation,
+                )
+                .await
+            }
+            IntentAnalysis::IndicatorAssistant => {
+                run_generation(&config, &store, &operation_id, &request, &mut cancellation).await
+            }
+            IntentAnalysis::Clarification => Ok(playback_clarification(&request.locale)),
         }
-        run_generation(&config, &store, &operation_id, &request, &mut cancellation).await
     };
 
     match tokio::time::timeout(
@@ -126,7 +144,9 @@ async fn run_backtest_status(
     request: &OperationRequest,
     cancellation: &mut watch::Receiver<bool>,
 ) -> Result<WorkflowOutcome> {
-    store.update_stage(operation_id, "status", 30)?;
+    store.update_stage(operation_id, "status", 35)?;
+    let mut tasks = JoinSet::new();
+    subagents::status::spawn_read(&mut tasks, config.master.clone(), request.locale.clone());
     tokio::select! {
         _ = cancellation.changed() => {
             Ok(WorkflowOutcome::failed(
@@ -135,7 +155,11 @@ async fn run_backtest_status(
                 false,
             ))
         }
-        result = backtest_status::execute(&config.master, &request.locale) => {
+        result = tasks.join_next() => {
+            let result = match result {
+                Some(Ok(result)) => result,
+                Some(Err(_)) | None => Err(anyhow::anyhow!("status subagent task failed")),
+            };
             match result {
                 Ok(message) => Ok(WorkflowOutcome {
                     status: "completed",
@@ -159,11 +183,13 @@ async fn run_backtest_status(
 
 async fn run_playback(
     config: &Config,
+    store: &Store,
     operation_id: &str,
     request: &OperationRequest,
     action: PlaybackAction,
     cancellation: &mut watch::Receiver<bool>,
 ) -> Result<WorkflowOutcome> {
+    store.update_stage(operation_id, "playback", 35)?;
     let action = match action.resolve_batch_percent() {
         Ok(action) => action,
         Err(message) => {
@@ -192,18 +218,25 @@ async fn run_playback(
             false,
         ));
     }
-    // `execute` performs only the specific operation the parser recognized and
-    // returns success only after Master has accepted it.
+    // The subagent performs only the validated action and returns success only
+    // after Master has accepted it.
+    let mut tasks = JoinSet::new();
+    subagents::playback::spawn_execute(
+        &mut tasks,
+        config.master.clone(),
+        action,
+        request.locale.clone(),
+        config.agent.max_transient_retries,
+    );
     tokio::select! {
         _ = cancellation.changed() => {
             Ok(WorkflowOutcome::failed("cancelled", localize(&request.locale, "Operation cancelled."), false))
         }
-        result = playback::execute(
-            &config.master,
-            &action,
-            &request.locale,
-            config.agent.max_transient_retries,
-        ) => {
+        result = tasks.join_next() => {
+            let result = match result {
+                Some(Ok(result)) => result,
+                Some(Err(_)) | None => Err(anyhow::anyhow!("playback subagent task failed")),
+            };
             match result {
                 Ok(outcome) => {
                     let mut playback = json!({
@@ -219,7 +252,6 @@ async fn run_playback(
                     }
                     let message = playback["message"].as_str().unwrap_or_default().to_owned();
                     let result = json!({"kind": "playback", "message": message, "playback": playback});
-                    let _ = operation_id;
                     Ok(WorkflowOutcome {
                         status: "completed",
                         stage: "completed",
@@ -232,53 +264,6 @@ async fn run_playback(
                     localize(&request.locale, &format!("Master did not confirm the requested action: {error}")),
                     true,
                 )),
-            }
-        }
-    }
-}
-
-async fn run_playback_intent_fallback(
-    config: &Config,
-    store: &Store,
-    operation_id: &str,
-    request: &OperationRequest,
-    cancellation: &mut watch::Receiver<bool>,
-) -> Result<WorkflowOutcome> {
-    if config.active_profile != "development"
-        || !config.profiles.development.remote_generation_enabled
-        || contains_secret_material(&request.message)
-    {
-        return Ok(playback_clarification(&request.locale));
-    }
-
-    let provider_config = &config.profiles.development.openrouter;
-    let api_key = match std::env::var(&provider_config.api_key_env) {
-        Ok(key) if !key.trim().is_empty() => key,
-        _ => return Ok(playback_clarification(&request.locale)),
-    };
-    store.update_stage(operation_id, "intent", 15)?;
-    let classification = subagents::interpret_playback_intent(
-        provider_config,
-        &api_key,
-        &request.locale,
-        &request.message,
-        config.agent.max_provider_response_bytes,
-        provider_config.max_context_tokens,
-    );
-    tokio::select! {
-        _ = cancellation.changed() => {
-            Ok(WorkflowOutcome::failed(
-                "cancelled",
-                localize(&request.locale, "Operation cancelled."),
-                false,
-            ))
-        }
-        result = classification => {
-            match result {
-                Ok(Some(action)) => {
-                    run_playback(config, operation_id, request, action, cancellation).await
-                }
-                Ok(None) | Err(_) => Ok(playback_clarification(&request.locale)),
             }
         }
     }
@@ -415,7 +400,7 @@ async fn run_generation(
             ));
         }
     };
-    store.update_stage(operation_id, "provider", 45)?;
+    store.update_stage(operation_id, "provider", 50)?;
     let config_provider = config.profiles.development.openrouter.clone();
     let request_id = request.request_id.clone();
     let locale = request.locale.clone();
@@ -426,17 +411,19 @@ async fn run_generation(
     let monaco_version = file.monaco_version;
     let max_response_bytes = config.agent.max_provider_response_bytes;
     let max_context_tokens = config.profiles.development.openrouter.max_context_tokens;
-    let provider_future = provider::generate_indicator(
-        &config_provider,
-        &api_key,
-        &request_id,
-        &locale,
-        &message,
-        &workspace_revision,
-        &content,
-        &content_hash,
+    let mut tasks = JoinSet::new();
+    subagents::indicators::spawn_generate(
+        &mut tasks,
+        config_provider,
+        api_key,
+        request_id,
+        locale,
+        message,
+        workspace_revision,
+        content,
+        content_hash,
         monaco_version,
-        &fragments,
+        fragments,
         max_response_bytes,
         max_context_tokens,
     );
@@ -444,9 +431,20 @@ async fn run_generation(
         _ = cancellation.changed() => {
             Ok(WorkflowOutcome::failed("cancelled", localize(&request.locale, "Operation cancelled."), false))
         }
-        generated = provider_future => {
+        generated = tasks.join_next() => {
+            let generated = match generated {
+                Some(Ok(Ok(generated))) => generated,
+                Some(Ok(Err(error))) => return Ok(provider_failure(&request.locale, error)),
+                Some(Err(_)) | None => {
+                    return Ok(WorkflowOutcome::failed(
+                        "indicator_subagent_failed",
+                        localize(&request.locale, "The indicator assistant could not complete the request."),
+                        true,
+                    ));
+                }
+            };
             match generated {
-                Ok(generated) => {
+                generated => {
                     if let Some(proposal) = generated.proposal {
                         if request.locale.to_lowercase().starts_with("es") {
                             // Required exact Spanish approval wording in the MVP.
@@ -482,7 +480,6 @@ async fn run_generation(
                         })
                     }
                 }
-                Err(error) => Ok(provider_failure(&request.locale, error)),
             }
         }
     }

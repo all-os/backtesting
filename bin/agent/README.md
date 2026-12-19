@@ -60,6 +60,12 @@ warning-only mode as meeting the memory acceptance criterion.
   persist explicit proposal approvals, and index prioritized local engine
   TypeScript, TA-Lib C/header/API/license references, Markdown, and JSON
   knowledge sources in SQLite/FTS5.
+- Every operation first runs the structured `intent` subagent in its own Tokio
+  task. The Master then dispatches to the `status`, `playback`, or `indicators`
+  subagent, each implemented under `src/subagents/<name>/` and run as a separate
+  Tokio task. Intent routing stays local except for the existing message-only
+  provider fallback for unclear playback-like requests; this avoids sending
+  every prompt to a remote provider.
 - The UI applies an approved proposal atomically to Monaco after rechecking the
   workspace revision, file hash, Monaco model version, ranges, and expected
   text. Applying to the editor does not save or activate it. The user must

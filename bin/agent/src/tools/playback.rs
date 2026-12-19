@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
@@ -10,7 +11,8 @@ use crate::config::MasterConfig;
 // range to users, even though Master accepts larger internal Finish batches.
 pub const MAX_UI_PLAYBACK_BATCH_SIZE: u32 = 1_000;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", content = "value", rename_all = "snake_case")]
 pub enum PlaybackAction {
     Prev,
     Next,

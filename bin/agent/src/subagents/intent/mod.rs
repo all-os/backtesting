@@ -1,12 +1,34 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+use tokio::task::JoinSet;
 
 use crate::{
-    config::OpenRouterConfig,
+    config::{Config, OpenRouterConfig},
     provider::ProviderError,
-    tools::playback::{MAX_UI_PLAYBACK_BATCH_SIZE, PlaybackAction},
+    tools::{
+        backtest_status,
+        playback::{self, MAX_UI_PLAYBACK_BATCH_SIZE, PlaybackAction},
+    },
+    utils::contains_secret_material,
 };
+
+/// Typed result of the first-stage interpretation. It contains intent only;
+/// the Master decides whether and how to execute any requested action.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "intent", content = "action", rename_all = "snake_case")]
+pub(crate) enum IntentAnalysis {
+    BacktestStatus,
+    Playback(PlaybackAction),
+    IndicatorAssistant,
+    Clarification,
+}
+
+#[derive(Debug, PartialEq)]
+enum LocalAnalysis {
+    Complete(IntentAnalysis),
+    UnclearPlayback,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,10 +41,73 @@ struct ClassifiedPlaybackIntent {
     unit: Option<String>,
 }
 
+/// Run interpretation as a Tokio task for every user operation. This task only
+/// receives the user message; editor content, market data and tool access remain
+/// outside the intent agent.
+pub(crate) fn spawn_analysis(
+    tasks: &mut JoinSet<IntentAnalysis>,
+    config: Arc<Config>,
+    locale: String,
+    user_message: String,
+) {
+    tasks.spawn(async move {
+        match analyze_locally(&user_message) {
+            LocalAnalysis::Complete(analysis) => analysis,
+            LocalAnalysis::UnclearPlayback => {
+                if !playback::should_try_model_intent(&user_message)
+                    || config.active_profile != "development"
+                    || !config.profiles.development.remote_generation_enabled
+                    || contains_secret_material(&user_message)
+                {
+                    return IntentAnalysis::Clarification;
+                }
+
+                let provider_config = &config.profiles.development.openrouter;
+                let Ok(api_key) = std::env::var(&provider_config.api_key_env) else {
+                    return IntentAnalysis::Clarification;
+                };
+                if api_key.trim().is_empty() {
+                    return IntentAnalysis::Clarification;
+                }
+
+                match interpret_playback_intent(
+                    provider_config,
+                    &api_key,
+                    &locale,
+                    &user_message,
+                    config.agent.max_provider_response_bytes,
+                    provider_config.max_context_tokens,
+                )
+                .await
+                {
+                    Ok(Some(action)) => IntentAnalysis::Playback(action),
+                    Ok(None) | Err(_) => IntentAnalysis::Clarification,
+                }
+            }
+        }
+    });
+}
+
+fn analyze_locally(user_message: &str) -> LocalAnalysis {
+    if backtest_status::is_status_request(user_message) {
+        return LocalAnalysis::Complete(IntentAnalysis::BacktestStatus);
+    }
+
+    match playback::resolve_playback_intent(user_message) {
+        playback::PlaybackIntentResolution::Action(action) => {
+            LocalAnalysis::Complete(IntentAnalysis::Playback(action))
+        }
+        playback::PlaybackIntentResolution::Clarification => LocalAnalysis::UnclearPlayback,
+        playback::PlaybackIntentResolution::NotPlayback => {
+            LocalAnalysis::Complete(IntentAnalysis::IndicatorAssistant)
+        }
+    }
+}
+
 /// Interpret an explicitly permitted playback request without editor source,
 /// market data, or tool access. The workflow validates the result before it can
 /// execute a playback action.
-pub(crate) async fn interpret_playback_intent(
+async fn interpret_playback_intent(
     config: &OpenRouterConfig,
     api_key: &str,
     locale: &str,
@@ -259,6 +344,47 @@ mod tests {
             )
             .unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn local_interpretation_returns_a_structured_intent_for_each_route() {
+        assert_eq!(
+            analyze_locally("¿Cuál es el estado actual del backtest?"),
+            LocalAnalysis::Complete(IntentAnalysis::BacktestStatus)
+        );
+        assert_eq!(
+            analyze_locally("pause playback"),
+            LocalAnalysis::Complete(IntentAnalysis::Playback(PlaybackAction::Pause))
+        );
+        assert_eq!(
+            analyze_locally("aumenta el batch"),
+            LocalAnalysis::UnclearPlayback
+        );
+        assert_eq!(
+            analyze_locally("Añade un indicador RSI"),
+            LocalAnalysis::Complete(IntentAnalysis::IndicatorAssistant)
+        );
+    }
+
+    #[tokio::test]
+    async fn intent_subagent_runs_as_a_task_and_returns_typed_json() {
+        let config_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
+        let config = Arc::new(Config::load(&config_path).unwrap());
+        let mut tasks = JoinSet::new();
+        spawn_analysis(
+            &mut tasks,
+            config,
+            "en".to_owned(),
+            "pause playback".to_owned(),
+        );
+
+        let analysis = tasks.join_next().await.unwrap().unwrap();
+        assert_eq!(analysis, IntentAnalysis::Playback(PlaybackAction::Pause));
+        assert_eq!(
+            serde_json::to_value(analysis).unwrap(),
+            json!({"intent": "playback", "action": {"action": "pause"}})
         );
     }
 }
