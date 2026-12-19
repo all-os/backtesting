@@ -208,6 +208,7 @@ mod tests {
 
         let config = MemoryConfig {
             embeddings_enabled: true,
+            auto_learn_from_sessions: false,
             embedding_endpoint: format!("http://{address}/v1/embeddings"),
             embedding_model_id: "test/model".to_owned(),
             embedding_model_revision: "commit-sha".to_owned(),

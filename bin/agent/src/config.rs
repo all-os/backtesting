@@ -60,6 +60,8 @@ pub struct KnowledgeConfig {
 #[serde(deny_unknown_fields)]
 pub struct MemoryConfig {
     pub embeddings_enabled: bool,
+    #[serde(default)]
+    pub auto_learn_from_sessions: bool,
     pub embedding_endpoint: String,
     pub embedding_model_id: String,
     pub embedding_model_revision: String,
@@ -72,6 +74,7 @@ impl Default for MemoryConfig {
     fn default() -> Self {
         Self {
             embeddings_enabled: false,
+            auto_learn_from_sessions: false,
             embedding_endpoint: "http://127.0.0.1:3210/v1/embeddings".to_owned(),
             embedding_model_id: "BAAI/bge-m3".to_owned(),
             embedding_model_revision: "5617a9f61b028005a4858fdac845db406aefb181".to_owned(),
@@ -436,7 +439,7 @@ mod tests {
     fn legacy_config_without_memory_section_defaults_to_fts_only() {
         let contents = include_str!("../config.example.toml");
         let legacy_contents = contents.replace(
-            "[memory]\nembeddings_enabled = false\nembedding_endpoint = \"http://127.0.0.1:3210/v1/embeddings\"\nembedding_model_id = \"BAAI/bge-m3\"\nembedding_model_revision = \"5617a9f61b028005a4858fdac845db406aefb181\"\nembedding_dimensions = 1024\nembedding_timeout_seconds = 5\nminimum_similarity = 0.35\n\n",
+            "[memory]\nembeddings_enabled = false\nauto_learn_from_sessions = false\nembedding_endpoint = \"http://127.0.0.1:3210/v1/embeddings\"\nembedding_model_id = \"BAAI/bge-m3\"\nembedding_model_revision = \"5617a9f61b028005a4858fdac845db406aefb181\"\nembedding_dimensions = 1024\nembedding_timeout_seconds = 5\nminimum_similarity = 0.35\n\n",
             "",
         );
         assert_ne!(legacy_contents, contents);
@@ -444,5 +447,6 @@ mod tests {
         let config: Config = toml::from_str(&legacy_contents).unwrap();
         assert!(config.validate().is_ok());
         assert!(!config.memory.embeddings_enabled);
+        assert!(!config.memory.auto_learn_from_sessions);
     }
 }

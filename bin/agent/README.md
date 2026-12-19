@@ -37,10 +37,13 @@ when the agent exits; do not put it in TOML, source files, browser storage, or
 persistent logs. In the development profile, indicator generation can send the
 user message, the current `indicators.ts`, and relevant local engine/TA-Lib
 references. If validation fails, repair attempts also send the generated
-candidate and Engine diagnostics. Relevant, user-saved memories may also be sent
-during indicator generation. Playback intent fallback sends only the user
-message. Neither flow sends market data or backtest results. The UI displays the
-provider and the types of data that may be sent.
+candidate and Engine diagnostics. Relevant memories may also be sent during
+indicator generation. When automatic memory learning is enabled, session
+transcripts are separately analyzed by the memory subagent and sent to the
+configured provider in bounded excerpts. Playback intent fallback sends only the
+user message. Indicator generation and playback fallback do not send market
+data or backtest results. The UI warns that memory analysis may share bounded
+conversation excerpts; the provider is set by the agent deployment.
 OpenRouter transport failures and non-success HTTP statuses are logged to
 stderr with only the operation category and, when available, the HTTP status;
 request and response contents are not logged.
@@ -62,16 +65,26 @@ User memories use a separate Rust crate and SQLite/FTS5 database under
 `bin/agent/memory/data/memory.sqlite3`; set `AGENT_MEMORY_DATABASE` to override
 it. The database is created with mode `0600` inside a private data directory
 and is excluded from version control.
-Memories are only stored through the authenticated memory API. The agent stores
-chat messages as it accepts operations and records results; transcripts are not
-sent from the UI as a separate payload. Closed-session transcripts remain in the
-local agent database but cannot be listed or reopened through the UI. The UI
-reads only the current session. The API supports listing, creating, updating,
-and deleting memories. When relevant memories are retrieved
-for indicator generation, their title and content are included in the remote
-provider prompt, so only save non-sensitive information that may be shared with
-the configured provider. The `/agent/v1/data` deletion endpoint removes both
-the agent database contents and the separate memory database.
+Only the dedicated memory subagent writes memories. Authenticated API create,
+update, and delete requests are routed through it; it also observes completed
+interactions and owns the memory lifecycle. When
+`memory.auto_learn_from_sessions = true`, it analyzes the current session after
+agent operations and scans persisted sessions in small background batches. It
+can read closed-session transcripts internally, though the UI still cannot list
+or reopen them. Session analyses run only in the enabled development
+remote-generation profile, skip transcripts containing likely credentials, and
+send bounded transcript excerpts plus existing memories to the configured
+provider. The subagent extracts durable preferences and confirmed error
+corrections, and can update or remove obsolete memories. Analysis progress is
+recorded separately so unchanged sessions are not repeatedly sent.
+
+Relevant memories are also included in remote indicator-generation prompts.
+Therefore session analysis and memory use may send non-sensitive conversation
+content and memory titles/content to the configured provider; do not save or
+discuss sensitive information while these features are enabled. The example
+configuration leaves automatic learning disabled; the checked-in development
+configuration enables it. `/agent/v1/data` deletion removes agent transcripts,
+memories, and memory-analysis progress.
 
 ### Optional semantic memory search
 

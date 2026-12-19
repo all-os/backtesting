@@ -1188,7 +1188,7 @@
       },
       "MemoryWriteRequest": {
         "type": "object",
-        "description": "Explicitly saved global memory. Relevant memories may be included in remote indicator-generation prompts; do not save sensitive content.",
+        "description": "Global memory managed by the dedicated memory subagent. Relevant memories may be included in remote indicator-generation prompts, and enabled session analysis may send bounded current or persisted transcript excerpts to the configured provider; do not save or discuss sensitive content.",
         "additionalProperties": false,
         "required": [
           "protocol_version",

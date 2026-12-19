@@ -46,6 +46,7 @@ pub async fn run() -> Result<()> {
     let memory_store = MemoryStore::open(&memory_db_path)
         .with_context(|| format!("could not open {}", memory_db_path.display()))?;
     let embedding_client = embeddings::EmbeddingClient::new(&config.memory)?;
+    let memory_agent = subagents::memory::MemoryAgent::new(memory_store, embedding_client);
     store.interrupted_operations()?;
     let metadata_retention_days = config
         .knowledge
@@ -60,12 +61,12 @@ pub async fn run() -> Result<()> {
     }
     let maintenance_store = store.clone();
     subagents::spawn_expired_cleanup(maintenance_store, metadata_retention_days);
+    memory_agent.spawn_observer(Arc::new(config.clone()), store.clone());
     let app = api::router(Arc::new(api::AppState::new(
         config.clone(),
         session_token,
         store,
-        memory_store,
-        embedding_client,
+        memory_agent,
     )));
 
     let memory = resources::memory_limit_status(&config.resources);

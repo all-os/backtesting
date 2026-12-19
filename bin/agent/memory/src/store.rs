@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 const INITIAL_MIGRATION: &str = include_str!("../migrations/0001_initial.sql");
 const EMBEDDINGS_MIGRATION: &str = include_str!("../migrations/0002_memory_embeddings.sql");
+const SESSION_ANALYSIS_MIGRATION: &str = include_str!("../migrations/0003_session_analysis.sql");
 const MAX_DATABASE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SEARCH_TERMS: usize = 12;
 const MAX_HYBRID_CANDIDATES: usize = 16;
@@ -30,6 +31,12 @@ pub struct MemoryRecord {
     pub content: String,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionReviewProgress {
+    pub transcript_hash: String,
+    pub next_message_index: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -154,6 +161,55 @@ impl MemoryStore {
         )?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .context("could not list memories")
+    }
+
+    pub fn session_review_progress(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<SessionReviewProgress>> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT transcript_hash, next_message_index
+                 FROM agent_memory_session_reviews WHERE session_id=?1",
+                [session_id],
+                |row| {
+                    Ok(SessionReviewProgress {
+                        transcript_hash: row.get(0)?,
+                        next_message_index: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .context("could not read memory session review status")
+    }
+
+    pub fn record_session_review(
+        &self,
+        session_id: &str,
+        transcript_hash: &str,
+        next_message_index: usize,
+    ) -> Result<()> {
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO agent_memory_session_reviews(
+               session_id, transcript_hash, next_message_index, reviewed_at
+             ) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(session_id) DO UPDATE SET
+               transcript_hash=excluded.transcript_hash,
+               next_message_index=excluded.next_message_index,
+               reviewed_at=excluded.reviewed_at",
+            params![session_id, transcript_hash, next_message_index, unix_now()],
+        )?;
+        connection.execute(
+            "DELETE FROM agent_memory_session_reviews
+             WHERE session_id NOT IN (
+               SELECT session_id FROM agent_memory_session_reviews
+               ORDER BY reviewed_at DESC LIMIT 100
+             )",
+            [],
+        )?;
+        Ok(())
     }
 
     pub fn update(
@@ -452,6 +508,7 @@ impl MemoryStore {
 
     pub fn clear_all(&self) -> Result<()> {
         let connection = self.lock()?;
+        connection.execute("DELETE FROM agent_memory_session_reviews", [])?;
         connection.execute("DELETE FROM agent_memories", [])?;
         connection.execute(
             "INSERT INTO agent_memory_fts(agent_memory_fts) VALUES ('optimize')",
@@ -486,7 +543,7 @@ impl MemoryStore {
 
 fn migrate(connection: &Connection) -> Result<()> {
     let mut version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version > 2 {
+    if version > 3 {
         bail!("memory database schema version {version} is newer than this binary");
     }
     if version == 0 {
@@ -495,6 +552,10 @@ fn migrate(connection: &Connection) -> Result<()> {
     }
     if version == 1 {
         connection.execute_batch(EMBEDDINGS_MIGRATION)?;
+        version = 2;
+    }
+    if version == 2 {
+        connection.execute_batch(SESSION_ANALYSIS_MIGRATION)?;
     }
     Ok(())
 }
@@ -797,8 +858,24 @@ mod tests {
         store
             .create("owner", "Title", "A stored preference.")
             .unwrap();
+        store
+            .record_session_review("session-id", "transcript-hash", 4)
+            .unwrap();
+        assert_eq!(
+            store.session_review_progress("session-id").unwrap(),
+            Some(SessionReviewProgress {
+                transcript_hash: "transcript-hash".to_owned(),
+                next_message_index: 4,
+            })
+        );
         store.clear_all().unwrap();
         assert!(store.list("owner").unwrap().is_empty());
+        assert!(
+            store
+                .session_review_progress("session-id")
+                .unwrap()
+                .is_none()
+        );
         assert!(
             store
                 .search("owner", "stored preference", 4, 4096)
@@ -832,6 +909,13 @@ mod tests {
         let memories = store.list(GLOBAL_MEMORY_OWNER_ID).unwrap();
         assert_eq!(memories.len(), 1);
         assert_eq!(memories[0].id, "legacy-id");
+        let schema_version: u32 = store
+            .connection
+            .lock()
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(schema_version, 3);
         assert_eq!(
             store
                 .missing_embeddings(GLOBAL_MEMORY_OWNER_ID, "model-a", "revision-1")

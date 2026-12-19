@@ -1,6 +1,7 @@
 pub(crate) mod indicators;
 pub(crate) mod intent;
 mod maintenance;
+pub(crate) mod memory;
 mod operation;
 pub(crate) mod playback;
 pub(crate) mod status;

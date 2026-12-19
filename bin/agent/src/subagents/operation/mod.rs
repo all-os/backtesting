@@ -4,13 +4,12 @@ use std::{
     time::Duration,
 };
 
-use backtesting_memory::MemoryStore;
 use tokio::sync::{Semaphore, watch};
 
 use crate::{
     config::Config,
-    embeddings::EmbeddingClient,
     store::Store,
+    subagents::memory::MemoryAgent,
     utils::unix_now,
     workflow::{self, OperationRequest},
 };
@@ -20,8 +19,7 @@ pub(crate) type CancellationRegistry = Arc<Mutex<HashMap<String, watch::Sender<b
 pub(crate) struct OperationTask {
     pub(crate) config: Arc<Config>,
     pub(crate) store: Store,
-    pub(crate) memory_store: MemoryStore,
-    pub(crate) embedding_client: Option<EmbeddingClient>,
+    pub(crate) memory_agent: MemoryAgent,
     pub(crate) heavy_operations: Arc<Semaphore>,
     pub(crate) cancellations: CancellationRegistry,
     pub(crate) operation_id: String,
@@ -35,8 +33,7 @@ pub(crate) fn spawn_operation(task: OperationTask) {
         let OperationTask {
             config,
             store,
-            memory_store,
-            embedding_client,
+            memory_agent,
             heavy_operations,
             cancellations,
             operation_id,
@@ -60,8 +57,7 @@ pub(crate) fn spawn_operation(task: OperationTask) {
             workflow::run(
                 config.clone(),
                 store.clone(),
-                memory_store.clone(),
-                embedding_client.clone(),
+                memory_agent.clone(),
                 operation_id.clone(),
                 request,
                 cancel_receiver,
@@ -76,7 +72,7 @@ pub(crate) fn spawn_operation(task: OperationTask) {
                 true,
             ),
         };
-        let _ = store.finish(
+        let finished = store.finish(
             &operation_id,
             outcome.status,
             outcome.stage,
@@ -84,6 +80,9 @@ pub(crate) fn spawn_operation(task: OperationTask) {
             outcome.error.as_ref(),
             config.agent.approval_ttl_seconds,
         );
+        if finished.is_ok() {
+            memory_agent.observe_after_operation(config.clone(), store.clone());
+        }
         if let Ok(mut cancellations) = cancellations.lock() {
             cancellations.remove(&operation_id);
         }

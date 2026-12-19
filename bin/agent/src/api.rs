@@ -7,9 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
-use backtesting_memory::{
-    EmbeddingVector, GLOBAL_MEMORY_OWNER_ID, MAX_CONTENT_BYTES, MAX_TITLE_BYTES, MemoryStore,
-};
+use backtesting_memory::{MAX_CONTENT_BYTES, MAX_TITLE_BYTES};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,7 +20,6 @@ use uuid::Uuid;
 
 use crate::{
     config::Config,
-    embeddings::EmbeddingClient,
     store::{CreateOperation, OperationRow, Store},
     subagents::{self, CancellationRegistry, OperationTask},
     utils::{contains_secret_material, sha256_hex, unix_now, validate_sha256},
@@ -34,8 +31,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     token: Arc<str>,
     store: Store,
-    memory_store: MemoryStore,
-    embedding_client: Option<EmbeddingClient>,
+    memory_agent: subagents::memory::MemoryAgent,
     bound_session: Arc<Mutex<Option<String>>>,
     cancellations: CancellationRegistry,
     enqueue_lock: Arc<AsyncMutex<()>>,
@@ -47,16 +43,14 @@ impl AppState {
         config: Config,
         token: String,
         store: Store,
-        memory_store: MemoryStore,
-        embedding_client: Option<EmbeddingClient>,
+        memory_agent: subagents::memory::MemoryAgent,
     ) -> Self {
         let permits = config.agent.max_concurrent_heavy_operations;
         Self {
             config: Arc::new(config),
             token: Arc::from(token),
             store,
-            memory_store,
-            embedding_client,
+            memory_agent,
             bound_session: Arc::new(Mutex::new(None)),
             cancellations: Arc::new(Mutex::new(HashMap::new())),
             enqueue_lock: Arc::new(AsyncMutex::new(())),
@@ -297,8 +291,7 @@ async fn create_operation(
     subagents::spawn_operation(OperationTask {
         config: state.config.clone(),
         store: state.store.clone(),
-        memory_store: state.memory_store.clone(),
-        embedding_client: state.embedding_client.clone(),
+        memory_agent: state.memory_agent.clone(),
         heavy_operations: state.heavy_operations.clone(),
         cancellations: state.cancellations.clone(),
         operation_id: operation_id.clone(),
@@ -461,7 +454,7 @@ async fn list_memories(
     Query(query): Query<MemorySessionQuery>,
 ) -> Response {
     let _legacy_session_id = query.session_id;
-    match state.memory_store.list(GLOBAL_MEMORY_OWNER_ID) {
+    match state.memory_agent.list() {
         Ok(memories) => Json(json!({
             "protocol_version": "1",
             "memories": memories,
@@ -493,18 +486,11 @@ async fn create_memory(
     if let Some(error) = validate_memory_request(&request) {
         return error.into_response();
     }
-    let embedding = embed_memory(
-        state.embedding_client.as_ref(),
-        &request.title,
-        &request.content,
-    )
-    .await;
-    match state.memory_store.create_with_embedding(
-        GLOBAL_MEMORY_OWNER_ID,
-        &request.title,
-        &request.content,
-        embedding.as_ref(),
-    ) {
+    match state
+        .memory_agent
+        .create(&request.title, &request.content)
+        .await
+    {
         Ok(memory) => (
             StatusCode::CREATED,
             Json(json!({"protocol_version": "1", "memory": memory})),
@@ -546,19 +532,11 @@ async fn update_memory(
     if let Some(error) = validate_memory_request(&request) {
         return error.into_response();
     }
-    let embedding = embed_memory(
-        state.embedding_client.as_ref(),
-        &request.title,
-        &request.content,
-    )
-    .await;
-    match state.memory_store.update_with_embedding(
-        GLOBAL_MEMORY_OWNER_ID,
-        &memory_id,
-        &request.title,
-        &request.content,
-        embedding.as_ref(),
-    ) {
+    match state
+        .memory_agent
+        .update(&memory_id, &request.title, &request.content)
+        .await
+    {
         Ok(Some(memory)) => {
             Json(json!({"protocol_version": "1", "memory": memory})).into_response()
         }
@@ -579,29 +557,10 @@ async fn delete_memory(
         return ApiError::not_found().into_response();
     }
     let _legacy_session_id = query.session_id;
-    match state
-        .memory_store
-        .delete(GLOBAL_MEMORY_OWNER_ID, &memory_id)
-    {
+    match state.memory_agent.delete(&memory_id).await {
         Ok(true) => Json(json!({"protocol_version": "1", "deleted": true})).into_response(),
         Ok(false) => ApiError::not_found().into_response(),
         Err(_) => ApiError::internal("Could not delete agent memory").into_response(),
-    }
-}
-
-async fn embed_memory(
-    client: Option<&EmbeddingClient>,
-    title: &str,
-    content: &str,
-) -> Option<EmbeddingVector> {
-    let client = client?;
-    let inputs = [format!("{}\n{}", title.trim(), content.trim())];
-    match client.embed(&inputs).await {
-        Ok(mut embeddings) => embeddings.pop(),
-        Err(_) => {
-            eprintln!("local memory embedding failed; memory will use FTS5 until reindexed");
-            None
-        }
     }
 }
 
@@ -676,7 +635,7 @@ async fn delete_user_data(
     }
     match state.store.delete_user_data() {
         Ok(()) => {
-            if state.memory_store.clear_all().is_err() {
+            if state.memory_agent.clear_all().await.is_err() {
                 return ApiError::internal(
                     "Agent records were deleted but memory cleanup failed; retry deletion",
                 )
@@ -875,16 +834,19 @@ mod tests {
         let config_path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
         let config = Config::load(&config_path).unwrap();
-        let embedding_client = EmbeddingClient::new(&config.memory).unwrap();
+        let embedding_client = crate::embeddings::EmbeddingClient::new(&config.memory).unwrap();
         let db_path = std::env::temp_dir().join(format!("agent-api-{}.db", Uuid::new_v4()));
         let memory_db_path =
             std::env::temp_dir().join(format!("agent-api-memory-{}.db", Uuid::new_v4()));
+        let memory_agent = subagents::memory::MemoryAgent::new(
+            backtesting_memory::MemoryStore::open(&memory_db_path).unwrap(),
+            embedding_client,
+        );
         Arc::new(AppState::new(
             config,
             "t".repeat(48),
             Store::open(&db_path, 4_194_304, 64 * 1024 * 1024).unwrap(),
-            MemoryStore::open(&memory_db_path).unwrap(),
-            embedding_client,
+            memory_agent,
         ))
     }
 
@@ -1220,8 +1182,9 @@ mod tests {
         let app = router(state.clone());
         let session_id = create_test_session(&app).await;
         state
-            .memory_store
-            .create(GLOBAL_MEMORY_OWNER_ID, "Preference", "Use a 14 period RSI.")
+            .memory_agent
+            .create("Preference", "Use a 14 period RSI.")
+            .await
             .unwrap();
         let response = app
             .oneshot(
@@ -1242,13 +1205,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(
-            state
-                .memory_store
-                .list(GLOBAL_MEMORY_OWNER_ID)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(state.memory_agent.list().unwrap().is_empty());
     }
 
     #[tokio::test]

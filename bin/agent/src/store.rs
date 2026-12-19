@@ -50,6 +50,14 @@ pub struct OperationErrorRow {
 }
 
 #[derive(Clone, Debug)]
+pub struct PersistedSession {
+    pub session_id: String,
+    pub is_current: bool,
+    pub updated_at: i64,
+    pub message_count: usize,
+}
+
+#[derive(Clone, Debug)]
 pub enum CreateOperation {
     New,
     Existing(OperationRow),
@@ -118,6 +126,132 @@ impl Store {
             .optional()?;
         row.map(|(session_id, transcript)| Ok((session_id, serde_json::from_str(&transcript)?)))
             .transpose()
+    }
+
+    /// Returns session metadata in chronological order for internal memory
+    /// analysis. This does not expose closed sessions through the UI API.
+    pub fn persisted_sessions(&self) -> Result<Vec<PersistedSession>> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT session_id, closed_at, updated_at, json_array_length(transcript_json)
+             FROM agent_sessions ORDER BY session_order",
+        )?;
+        let rows = statement.query_map([], |row| {
+            let closed_at: Option<i64> = row.get(1)?;
+            Ok(PersistedSession {
+                session_id: row.get(0)?,
+                is_current: closed_at.is_none(),
+                updated_at: row.get(2)?,
+                message_count: row.get(3)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("could not read persisted session metadata")
+    }
+
+    pub fn persisted_session(&self, session_id: &str) -> Result<Option<PersistedSession>> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT session_id, closed_at, updated_at, json_array_length(transcript_json)
+                 FROM agent_sessions WHERE session_id=?1",
+                [session_id],
+                |row| {
+                    let closed_at: Option<i64> = row.get(1)?;
+                    Ok(PersistedSession {
+                        session_id: row.get(0)?,
+                        is_current: closed_at.is_none(),
+                        updated_at: row.get(2)?,
+                        message_count: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .context("could not read persisted session metadata")
+    }
+
+    /// Reads only the most recent messages and truncates each message in SQL,
+    /// so memory analysis does not load an unbounded persisted transcript.
+    pub fn session_transcript_tail(
+        &self,
+        session_id: &str,
+        max_messages: usize,
+        max_chars_per_message: usize,
+    ) -> Result<Option<Vec<Value>>> {
+        let connection = self.lock()?;
+        let transcript_exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE session_id=?1)",
+            [session_id],
+            |row| row.get(0),
+        )?;
+        if !transcript_exists {
+            return Ok(None);
+        }
+        let mut statement = connection.prepare(
+            "SELECT json_object(
+                'id', json_extract(value, '$.id'),
+                'role', json_extract(value, '$.role'),
+                'text', substr(json_extract(value, '$.text'), -?3)
+             )
+             FROM json_each(
+                (SELECT transcript_json FROM agent_sessions WHERE session_id=?1)
+             )
+             ORDER BY CAST(key AS INTEGER) DESC
+             LIMIT ?2",
+        )?;
+        let rows = statement.query_map(
+            params![
+                session_id,
+                max_messages as i64,
+                max_chars_per_message as i64
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        let json_rows = rows.collect::<rusqlite::Result<Vec<String>>>()?;
+        let mut messages = json_rows
+            .iter()
+            .map(|json| serde_json::from_str(json))
+            .collect::<serde_json::Result<Vec<Value>>>()?;
+        messages.reverse();
+        Ok(Some(messages))
+    }
+
+    pub fn session_transcript_chunk(
+        &self,
+        session_id: &str,
+        message_offset: usize,
+        max_messages: usize,
+        max_chars_per_message: usize,
+    ) -> Result<Vec<Value>> {
+        let connection = self.lock()?;
+        let mut statement = connection.prepare(
+            "SELECT json_object(
+                'id', json_extract(value, '$.id'),
+                'role', json_extract(value, '$.role'),
+                'text', substr(json_extract(value, '$.text'), 1, ?4)
+             )
+             FROM json_each(
+                (SELECT transcript_json FROM agent_sessions WHERE session_id=?1)
+             )
+             WHERE CAST(key AS INTEGER) >= ?2
+             ORDER BY CAST(key AS INTEGER) ASC
+             LIMIT ?3",
+        )?;
+        let rows = statement.query_map(
+            params![
+                session_id,
+                message_offset as i64,
+                max_messages as i64,
+                max_chars_per_message as i64
+            ],
+            |row| row.get::<_, String>(0),
+        )?;
+        let json_rows = rows.collect::<rusqlite::Result<Vec<String>>>()?;
+        let messages = json_rows
+            .iter()
+            .map(|json| serde_json::from_str(json))
+            .collect::<serde_json::Result<Vec<Value>>>()?;
+        Ok(messages)
     }
 
     #[cfg(test)]
@@ -1179,8 +1313,42 @@ mod tests {
         );
         assert!(closed_at.is_some());
         drop(connection);
+        assert_eq!(
+            store
+                .persisted_sessions()
+                .unwrap()
+                .into_iter()
+                .map(|session| session.session_id)
+                .collect::<Vec<_>>(),
+            vec![previous_session_id.clone(), new_session_id.clone()]
+        );
+        assert_eq!(
+            store
+                .session_transcript_tail(&previous_session_id, 16, 4096)
+                .unwrap()
+                .unwrap(),
+            vec![serde_json::json!({
+                "id": "message-1",
+                "role": "user",
+                "text": "Hola"
+            })]
+        );
         assert!(!store.touch_session(&previous_session_id).unwrap());
         assert!(store.touch_session(&new_session_id).unwrap());
+        store
+            .append_chat_message(&new_session_id, "message-2", "assistant", "abcdefghijk")
+            .unwrap();
+        assert_eq!(
+            store
+                .session_transcript_tail(&new_session_id, 1, 5)
+                .unwrap()
+                .unwrap(),
+            vec![serde_json::json!({
+                "id": "message-2",
+                "role": "assistant",
+                "text": "ghijk"
+            })]
+        );
 
         drop(store);
         remove_database_files(&temp);

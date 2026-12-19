@@ -1,5 +1,4 @@
 use anyhow::Result;
-use backtesting_memory::{EmbeddingVector, GLOBAL_MEMORY_OWNER_ID, MemoryStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -8,12 +7,12 @@ use uuid::Uuid;
 
 use crate::{
     config::Config,
-    embeddings::EmbeddingClient,
     engine_validation,
     provider::ProviderError,
     store::{OperationErrorRow, Store},
     subagents,
     subagents::intent::IntentAnalysis,
+    subagents::memory::MemoryAgent,
     tools::playback::PlaybackAction,
     utils::{contains_secret_material, sha256_hex, validate_sha256},
 };
@@ -75,8 +74,7 @@ pub struct WorkflowOutcome {
 pub async fn run(
     config: Arc<Config>,
     store: Store,
-    memory_store: MemoryStore,
-    embedding_client: Option<EmbeddingClient>,
+    memory_agent: MemoryAgent,
     operation_id: String,
     request: OperationRequest,
     mut cancellation: watch::Receiver<bool>,
@@ -135,8 +133,7 @@ pub async fn run(
                 run_generation(
                     &config,
                     &store,
-                    &memory_store,
-                    embedding_client.as_ref(),
+                    &memory_agent,
                     &operation_id,
                     &request,
                     &mut cancellation,
@@ -319,8 +316,7 @@ fn playback_clarification(locale: &str) -> WorkflowOutcome {
 async fn run_generation(
     config: &Config,
     store: &Store,
-    memory_store: &MemoryStore,
-    embedding_client: Option<&EmbeddingClient>,
+    memory_agent: &MemoryAgent,
     operation_id: &str,
     request: &OperationRequest,
     cancellation: &mut watch::Receiver<bool>,
@@ -434,13 +430,9 @@ async fn run_generation(
         .into_iter()
         .filter(|fragment| !contains_secret_material(fragment))
         .collect();
-    let memories = retrieve_memories(
-        memory_store,
-        embedding_client,
-        &config.memory,
-        &request.message,
-    )
-    .await;
+    let memories = memory_agent
+        .retrieve(&config.memory, &request.message)
+        .await;
     // Read the credential only after the fixed development profile, request,
     // source snapshot, and secret checks have passed.
     let api_key = match std::env::var(&config.profiles.development.openrouter.api_key_env) {
@@ -666,80 +658,6 @@ async fn run_generation(
         candidate_content = next_candidate;
         validation_errors = validation.errors;
         validation_attempt = validation_attempt.saturating_add(1);
-    }
-}
-
-async fn retrieve_memories(
-    memory_store: &MemoryStore,
-    embedding_client: Option<&EmbeddingClient>,
-    memory_config: &crate::config::MemoryConfig,
-    query: &str,
-) -> Vec<String> {
-    let mut query_embedding: Option<EmbeddingVector> = None;
-    if let Some(client) = embedding_client {
-        match client.embed(&[query.to_owned()]).await {
-            Ok(mut embeddings) => query_embedding = embeddings.pop(),
-            Err(_) => {
-                eprintln!("local query embedding failed; falling back to FTS5 memory search");
-            }
-        }
-
-        if query_embedding.is_some() {
-            match memory_store.missing_embeddings(
-                GLOBAL_MEMORY_OWNER_ID,
-                client.model_id(),
-                client.model_revision(),
-            ) {
-                Ok(missing) => {
-                    for batch in missing.chunks(32) {
-                        let inputs: Vec<String> = batch
-                            .iter()
-                            .map(|memory| format!("{}\n{}", memory.title, memory.content))
-                            .collect();
-                        let vectors = match client.embed(&inputs).await {
-                            Ok(vectors) if vectors.len() == batch.len() => vectors,
-                            _ => {
-                                eprintln!(
-                                    "local memory reindex failed; continuing with available vectors"
-                                );
-                                break;
-                            }
-                        };
-                        for (memory, embedding) in batch.iter().zip(vectors.iter()) {
-                            if memory_store
-                                .save_embedding(GLOBAL_MEMORY_OWNER_ID, &memory.id, embedding)
-                                .is_err()
-                            {
-                                eprintln!("could not persist a local memory embedding");
-                            }
-                        }
-                    }
-                }
-                Err(_) => eprintln!("could not check local memory embedding status"),
-            }
-        }
-    }
-
-    match memory_store.search_hybrid(
-        GLOBAL_MEMORY_OWNER_ID,
-        query,
-        query_embedding.as_ref(),
-        memory_config.minimum_similarity,
-        4,
-        8192,
-    ) {
-        Ok(memories) => memories
-            .into_iter()
-            .filter(|memory| {
-                !contains_secret_material(&memory.title)
-                    && !contains_secret_material(&memory.content)
-            })
-            .map(|memory| format!("{}\n{}", memory.title, memory.content))
-            .collect(),
-        Err(_) => {
-            eprintln!("local memory retrieval failed; generation will continue without memories");
-            Vec::new()
-        }
     }
 }
 
