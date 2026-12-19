@@ -1215,14 +1215,14 @@ onUnmounted(() => {
 
 .editor-tabbar {
   display: flex;
-  min-height: 36px;
+  min-height: 38px;
   min-width: 0;
   align-items: stretch;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 10px;
+  padding: 0 10px 0 0;
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
+  background: var(--color-featured-surface);
 }
 
 .editor-tabbar--draggable {
@@ -1258,12 +1258,43 @@ onUnmounted(() => {
   height: 100%;
   align-items: stretch;
   justify-content: flex-start;
+  padding: 0;
   border-bottom: 0;
 }
 
+.editor-tabs :deep([data-slot="indicator"]) {
+  display: none;
+}
+
 .editor-tabs :deep([data-slot="trigger"]) {
-  min-height: 36px;
+  position: relative;
+  height: 37px;
+  min-height: 37px;
+  padding: 0 14px;
   border-radius: 0;
+  border-bottom: 2px solid transparent;
+  border-right: 1px solid var(--color-border);
+  background: var(--color-featured-surface);
+  color: var(--color-muted);
+}
+
+.editor-tabs :deep([data-slot="trigger"]:hover:not([data-state="active"])) {
+  background: color-mix(
+    in srgb,
+    var(--color-muted) 6%,
+    var(--color-featured-surface)
+  );
+  color: var(--color-text);
+}
+
+.editor-tabs :deep([data-slot="trigger"][data-state="active"]) {
+  border-bottom-color: var(--ui-primary);
+  background: var(--color-background);
+  color: var(--color-text);
+}
+
+.editor-tabs :deep([data-slot="trigger"][data-state="active"]::after) {
+  display: none;
 }
 
 .editor-file-tabbar {
