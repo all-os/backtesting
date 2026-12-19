@@ -16,8 +16,7 @@ El agente conoce directamente el codigo de /engine para su base de conocmiento. 
 
 Debido a que el agente genera codigo para el /ui editor puede reutilizar el validador de /engine.
 
-El agente cuenta con la libreria ta-lib en /library por default para indicadores basicos. Pero puede aceptar otras librerias que se coloquen en la carpeta /library.
-
+El agente cuenta con la libreria ta-lib en /library por default para indicadores basicos. Pero puede aceptar otras librerias que se coloquen en la carpeta /library. Tendra que analizar su codigo.
 
 
 1\. **Objetivo:** agente local especializado en generar indicadores de trading en TypeScript.
@@ -45,6 +44,6 @@ El agente cuenta con la libreria ta-lib en /library por default para indicadores
 12\. **Memoria máxima:** 500 MB de RAM para todo el agente, incluyendo base de datos, caché y procesos auxiliares.
 
 
-14\. **Flujo de trabajo:** solicitud → planificación → recuperación de conocimiento → generación TypeScript → comprobación básica → entrega al backtester.
+14\. **Flujo de trabajo:** solicitud → planificación → recuperación de conocimiento → generación TypeScript → comprobación básica → entrega al usuario backtester.
 
 **Concepto central:** un agente generador de código especializado, construido completamente en Rust, con inteligencia remota y conocimiento técnico local estructurado.
