@@ -1,5 +1,14 @@
 # Especificación del agente de backtesting
 
+## Convenciones normativas
+
+- **Debe / no debe:** requisito obligatorio del MVP.
+- **Debería:** recomendación que puede aplazarse si se documenta el motivo.
+- **Puede:** comportamiento opcional.
+- Si dos instrucciones entran en conflicto, prevalecen los límites de seguridad y
+  el contrato del engine; después, el alcance confirmado por el usuario. Una
+  respuesta del LLM nunca amplía permisos ni sustituye una confirmación.
+
 ## 1. Propósito
 
 Agente local para ayudar al usuario a crear y validar componentes TypeScript del
@@ -80,12 +89,22 @@ asesoramiento financiero.
   especificaciones y documentación.
 - **Análisis de TypeScript:** Tree-sitter para extraer estructuras y símbolos.
   No sustituye el chequeo de tipos del engine.
-- **Grafo de conocimiento:** almacenar relaciones de componentes en SQLite.
-  Definir si comparte la base de datos de FTS5 o usa otra antes de implementar.
+- **Grafo de conocimiento:** almacenar relaciones de componentes en la misma
+  base de datos SQLite que FTS5 durante el MVP. Separar las bases solo si las
+  mediciones justifican el coste y se define una migración.
+- **Plataforma de referencia:** Linux con cgroups v2 para poder aplicar el límite
+  duro de memoria. Otros sistemas operativos solo se consideran compatibles si
+  ofrecen un mecanismo equivalente y se prueban; de lo contrario, se identifican
+  como modo sin garantía del límite de 500 MB.
 
 El agente debe tratar la API del engine como contrato. No debe duplicar en Rust
 la validación ni asumir que el validador del engine puede enlazarse como una
 librería Rust.
+
+Los contratos de OpenCode y del engine deben tener una versión identificable.
+Cada operación debe registrar las versiones compatibles usadas. Si una versión
+no es compatible o no se puede determinar, el agente debe detener la operación
+con efectos externos y explicar el motivo.
 
 La autenticación y gestión de credenciales para proveedores de IA quedan fuera
 de esta fase. El agente debe llamar a la API local suministrada por OpenCode, que
@@ -192,7 +211,7 @@ hablando español, debe usar exactamente esa frase.
 En este contexto, «aplicarlo» significa incorporar el indicador propuesto a
 `indicators.ts` en el editor, no guardarlo en el workspace ni activarlo en el
 backtest. Ante una respuesta afirmativa inequívoca —por ejemplo, «sí»,
-«aplícalo» o «dale»—, el agente aplica el cambio al modelo de Monaco sin pedir
+«aplícalo» o «dale»—, la UI aplica la propuesta al modelo de Monaco sin pedir
 otra confirmación, conserva el código no relacionado y deja el archivo pendiente
 de guardar. Si la respuesta es negativa, el editor permanece sin cambios; si es
 ambigua, el agente pide aclaración. La UI debe permitir deshacer el cambio.
@@ -205,6 +224,46 @@ rutas `PUT` del workspace. Aplicar una revisión al backtest es una operación
 distinta y requiere confirmación explícita. Esto modifica el código mostrado en
 el editor, no la implementación de la UI (`App.vue`, `Editor.vue` u otros
 archivos fuente de la aplicación).
+
+### Contrato entre el agente y la UI
+
+- La UI debe enviar al agente una instantánea del contenido relevante del editor,
+  no solo el borrador guardado en el engine. Para cada archivo incluir: ruta
+  permitida, contenido, hash SHA-256 del contenido UTF-8 exacto y versión del
+  modelo de Monaco. Indicar también si el archivo tiene cambios sin guardar.
+- La respuesta del agente debe ser una propuesta estructurada, con identificador,
+  archivos base y hashes, resumen, diff y ediciones concretas. Cada edición debe
+  especificar el rango de Monaco, el texto esperado en ese rango y el texto de
+  reemplazo. El agente no debe escribir en el modelo de Monaco ni en el
+  workspace por su cuenta.
+- La UI debe mostrar el diff completo y aplicar todas las ediciones como una
+  operación atómica solo si los hashes y las versiones base siguen coincidiendo
+  y el texto esperado no cambió. Si hay una discrepancia, no aplicar ninguna
+  edición: marcar la propuesta como obsoleta y pedir que se regenere o resuelva
+  el conflicto.
+- Tras aplicar una propuesta, la UI debe dejar los archivos pendientes de guardar
+  y ofrecer deshacer. Deshacer debe restaurar exactamente el contenido anterior
+  de esa operación, sin descartar cambios posteriores del usuario.
+- Las rutas aceptadas deben estar en una lista explícita de archivos del
+  workspace. Rechazar rutas absolutas, rutas fuera de esa lista y operaciones
+  sobre archivos que no formen parte de la solicitud.
+
+### Contrato de las APIs
+
+- La definición de cada ruta, petición, respuesta, rango válido y error debe
+  mantenerse en un esquema versionado (OpenAPI o equivalente) junto al engine.
+  Las pruebas del agente deben comprobar sus peticiones y respuestas contra ese
+  contrato; evitar mantener una segunda definición divergente en Rust.
+- Documentar el origen y protocolo de la API local de OpenCode, las versiones
+  compatibles, los límites y los errores de transporte. Si OpenCode no ofrece
+  una respuesta estructurada compatible, el agente debe rechazarla para
+  operaciones con efectos y pedir una nueva generación; no inferir llamadas a
+  herramientas desde texto libre.
+- Informar por separado los resultados de validación estática, ejecución aislada
+  y activación. `/workspace/validate` comprueba fuentes y tipos; no demuestra que
+  el componente se ejecute correctamente. La ejecución aislada y
+  `/workspace/apply` tienen efectos y condiciones distintas, tal como se define
+  en este contrato.
 
 ## 6. Flujo de trabajo
 
@@ -222,9 +281,9 @@ archivos fuente de la aplicación).
 6. **Previsualizar:** mostrar una vista previa breve en el chat y ofrecer abrir
    el código completo y su diff en la pestaña **Code**. Preguntar en el idioma
    detectado la versión equivalente de «¿Quieres que lo aplique?».
-7. **Aplicar al editor:** solo tras una respuesta afirmativa, modificar el
-   modelo de Monaco y marcarlo como pendiente de guardar. Una respuesta negativa
-   deja el borrador intacto.
+7. **Aplicar al editor:** solo tras una respuesta afirmativa, pedir a la UI que
+   aplique atómicamente la propuesta al modelo de Monaco y lo marque como
+   pendiente de guardar. Una respuesta negativa deja el editor intacto.
 8. **Guardar y validar:** a petición del usuario, persistir el borrador y
    ejecutar el chequeo de tipos; usar la validación aislada cuando esté
    disponible.
@@ -234,6 +293,25 @@ archivos fuente de la aplicación).
 Si una etapa falla, explicar el error y mantener el backtest activo sin cambios.
 Los reintentos de operaciones que puedan aplicar una revisión deben ser
 idempotentes.
+
+### Ciclo de aprobación
+
+- Representar cada aprobación pendiente con un identificador de operación, la
+  acción exacta (`editor.apply` o `backtest.activate`), el hash de la propuesta,
+  su archivo o revisión base y su estado. Una aprobación solo autoriza esa acción
+  y ese contenido; no autoriza guardar ni activar el backtest por implicación.
+- La confirmación debe proceder del usuario mediante la UI o el canal de
+  conversación asociado. El LLM no puede emitir, inventar ni reutilizar una
+  aprobación.
+- Una propuesta obsoleta, un cambio en el hash base, la cancelación o el reinicio
+  del agente invalidan la aprobación. Tras reiniciar, el agente puede recuperar
+  la propuesta para mostrarla, pero debe solicitar una aprobación nueva.
+- Las aprobaciones pendientes deben tener un plazo de expiración configurable.
+  Antes del primer despliegue se debe fijar y probar un valor por defecto; al
+  vencer, no ejecutar la acción y solicitar una nueva revisión.
+- Para activar el backtest, la confirmación debe identificar claramente la
+  revisión y el efecto de cambiar el estado activo. La confirmación para editar
+  el código del editor nunca cuenta como aprobación de activación.
 
 ## 7. Conocimiento y librerías
 
@@ -279,6 +357,9 @@ idempotentes.
   implícitamente.
 - Tratar respuestas del LLM, archivos indexados y dependencias como entradas no
   confiables. No ejecutar comandos arbitrarios sugeridos por el modelo.
+- En el MVP, extraer archivos comprimidos únicamente desde fuentes autorizadas,
+  con límites de tamaño y cantidad de archivos; rechazar rutas de destino fuera
+  del directorio de ingesta y no seguir enlaces simbólicos al indexar.
 - Ejecutar cualquier código generado únicamente mediante el validador aislado
   del engine. No conceder acceso de red al código de usuario durante esa
   validación.
@@ -286,6 +367,12 @@ idempotentes.
   que cambie el backtest activo.
 - Limitar tamaños de entrada/salida, tiempo de ejecución, reintentos y
   concurrencia; permitir cancelar una operación.
+- No exponer las APIs locales a interfaces de red no confiables. Si la topología
+  requiere acceso remoto, documentar y exigir autenticación y autorización antes
+  de habilitarlo.
+- No guardar el contenido completo de prompts o respuestas en logs por defecto.
+  Definir retención para operaciones y logs, y permitir eliminar la base de
+  conocimiento local y sus datos derivados.
 
 ## 9. Requisitos de calidad para indicadores
 
@@ -336,6 +423,14 @@ validación estática.
   corromper la base de conocimiento ni los borradores.
 - Definir límites configurables para tamaño de la base local, buffers, contexto
   enviado al LLM, duración de llamadas y concurrencia.
+- Mantener una configuración de ejemplo versionada con límites, unidades,
+  valores por defecto y rangos permitidos para cada parámetro operacional:
+  memoria, tamaños de entrada y salida, contexto, timeouts por etapa y global,
+  concurrencia, reintentos y expiración de aprobaciones. No desplegar con valores
+  obligatorios sin definir ni aceptar silenciosamente valores fuera de rango.
+- Probar cada perfil de configuración admitido. Si el sistema operativo no puede
+  imponer un límite duro de memoria, el agente debe informar que ese perfil no
+  garantiza el presupuesto de 500 MB; no presentarlo como límite aplicado.
 - La indisponibilidad del proveedor remoto no debe corromper borradores ni
   impedir consultar el conocimiento local.
 - Registrar operaciones, duración, versión del engine/proveedor y errores sin
@@ -381,8 +476,9 @@ validación estática.
 
 ## 11. Criterios de aceptación del MVP
 
-1. El agente puede recuperar conocimiento local y generar un indicador que
-   compile con el contrato TypeScript vigente.
+1. El agente puede recuperar conocimiento local y generar un indicador que pasa
+   la validación estática del contrato TypeScript vigente; el resultado no se
+   presenta como prueba de que el indicador se ejecuta correctamente.
 2. Muestra una vista previa breve en el chat y permite abrir la propuesta
    completa en la pestaña **Code**.
 3. Una respuesta afirmativa aplica el indicador a `indicators.ts` en el editor;
@@ -418,3 +514,17 @@ validación estática.
     actualizado antes de continuar.
 18. Las pruebas demuestran que una respuesta del LLM no puede ejecutar
     herramientas, endpoints o comandos fuera de la lista permitida.
+19. La UI aplica una propuesta solo si coinciden sus hashes y versiones base;
+    ante un conflicto no aplica cambios parciales y permite deshacer sin descartar
+    ediciones posteriores del usuario.
+20. Una aprobación de `editor.apply` no activa el backtest; una aprobación de
+    `backtest.activate` queda ligada al hash y la revisión exactos, y se invalida
+    tras cambios o reinicio.
+21. Las peticiones y respuestas del agente pasan pruebas de contrato contra el
+    esquema versionado de las APIs de OpenCode y del engine.
+22. Los resultados distinguen validación estática, ejecución aislada y
+    activación; nunca presentan la validación estática como prueba de ejecución
+    correcta.
+23. La configuración de despliegue define y valida los límites y valores por
+    defecto requeridos, y las pruebas verifican los perfiles de sistemas
+    operativos que se declaran compatibles.
