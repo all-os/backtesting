@@ -902,10 +902,11 @@ onUnmounted(() => {
                   variant="outline"
                   :loading="busy"
                   :disabled="busy || !dirty"
+                  icon="i-lucide-save"
+                  aria-label="Save"
+                  title="Save"
                   @click="saveDraft"
-                >
-                  Save
-                </UButton>
+                />
                 <UButton
                   size="xs"
                   color="neutral"
@@ -1183,6 +1184,7 @@ onUnmounted(() => {
 
 .editor-tabbar--draggable {
   cursor: grab;
+  gap: 20px;
   touch-action: none;
 }
 
