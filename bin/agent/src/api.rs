@@ -19,8 +19,8 @@ use uuid::Uuid;
 
 use crate::{
     config::Config,
-    provider,
     store::{CreateOperation, OperationRow, Store},
+    utils::{sha256_hex, unix_now, validate_sha256},
     workflow::{self, OperationRequest},
 };
 
@@ -138,7 +138,7 @@ async fn create_operation(
     }
 
     let request_hash = match serde_json::to_vec(&request) {
-        Ok(serialized) => provider::sha256_hex(&serialized),
+        Ok(serialized) => sha256_hex(&serialized),
         Err(_) => {
             return ApiError::internal("Could not serialize operation request").into_response();
         }
@@ -340,8 +340,8 @@ async fn submit_approval(
             "editor.apply" | "backtest.activate"
         )
         || Uuid::parse_str(&request.proposal_id).is_err()
-        || !provider::validate_sha256(&request.proposal_sha256)
-        || !provider::validate_sha256(&request.base_revision)
+        || !validate_sha256(&request.proposal_sha256)
+        || !validate_sha256(&request.base_revision)
     {
         return ApiError::bad_request("Approval fields do not match protocol version 1")
             .into_response();
@@ -688,13 +688,6 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         difference |= (lhs ^ rhs) as usize;
     }
     difference == 0
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
 }
 
 #[cfg(test)]

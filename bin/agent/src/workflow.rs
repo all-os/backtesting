@@ -6,11 +6,14 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::{
-    backtest_status,
     config::Config,
-    playback::{self, PlaybackAction},
     provider::{self, ProviderError},
     store::{OperationErrorRow, Store},
+    tools::{
+        backtest_status,
+        playback::{self, PlaybackAction},
+    },
+    utils::{contains_secret_material, sha256_hex, validate_sha256},
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -244,7 +247,7 @@ async fn run_playback_intent_fallback(
 ) -> Result<WorkflowOutcome> {
     if config.active_profile != "development"
         || !config.profiles.development.remote_generation_enabled
-        || provider::contains_secret_material(&request.message)
+        || contains_secret_material(&request.message)
     {
         return Ok(playback_clarification(&request.locale));
     }
@@ -347,7 +350,7 @@ async fn run_generation(
             false,
         ));
     }
-    if provider::contains_secret_material(&request.message) {
+    if contains_secret_material(&request.message) {
         return Ok(WorkflowOutcome::failed(
             "possible_secret_in_request",
             localize(
@@ -376,7 +379,7 @@ async fn run_generation(
             false,
         ));
     };
-    if !provider::validate_sha256(&snapshot.workspace_revision) {
+    if !validate_sha256(&snapshot.workspace_revision) {
         return Ok(WorkflowOutcome::failed(
             "invalid_editor_snapshot",
             localize(&request.locale, "The editor workspace revision is invalid."),
@@ -398,8 +401,8 @@ async fn run_generation(
         ));
     };
     if file.content.len() > config.knowledge.max_source_bytes_per_file
-        || !provider::validate_sha256(&file.sha256)
-        || provider::sha256_hex(file.content.as_bytes()) != file.sha256
+        || !validate_sha256(&file.sha256)
+        || sha256_hex(file.content.as_bytes()) != file.sha256
         || file.monaco_version == 0
     {
         return Ok(WorkflowOutcome::failed(
@@ -411,7 +414,7 @@ async fn run_generation(
             false,
         ));
     }
-    if provider::contains_secret_material(&file.content) {
+    if contains_secret_material(&file.content) {
         return Ok(WorkflowOutcome::failed(
             "possible_secret_in_source",
             localize(
@@ -429,7 +432,7 @@ async fn run_generation(
     )?;
     let fragments: Vec<String> = fragments
         .into_iter()
-        .filter(|fragment| !provider::contains_secret_material(fragment))
+        .filter(|fragment| !contains_secret_material(fragment))
         .collect();
     if !store.authorize_remote_consent(
         workspace_id,
@@ -625,8 +628,8 @@ pub fn validate_request(request: &OperationRequest, max_message_bytes: usize) ->
                 anyhow::bail!("editor_snapshot contains a duplicate path");
             }
             if file.content.len() > 262_144
-                || !provider::validate_sha256(&file.sha256)
-                || provider::sha256_hex(file.content.as_bytes()) != file.sha256
+                || !validate_sha256(&file.sha256)
+                || sha256_hex(file.content.as_bytes()) != file.sha256
                 || file.monaco_version == 0
             {
                 anyhow::bail!("editor_snapshot contains invalid file metadata");

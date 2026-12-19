@@ -44,11 +44,11 @@ pub fn index_local_sources(store: &Store) -> Result<usize> {
         if let Ok(body) = fs::read(path) {
             if let Ok(relative) = path.strip_prefix(&repo_root) {
                 engine_manifest.extend_from_slice(relative.to_string_lossy().as_bytes());
-                engine_manifest.extend_from_slice(&crate::provider::sha256_hex(&body).into_bytes());
+                engine_manifest.extend_from_slice(&crate::utils::sha256_hex(&body).into_bytes());
             }
         }
     }
-    let engine_revision = crate::provider::sha256_hex(&engine_manifest);
+    let engine_revision = crate::utils::sha256_hex(&engine_manifest);
     let mut indexed = 0usize;
     let mut total_bytes = 0usize;
     let mut indexed_paths = Vec::new();

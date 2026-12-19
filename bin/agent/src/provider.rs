@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::time::Duration;
 use uuid::Uuid;
 
 use crate::{
     config::OpenRouterConfig,
-    playback::{MAX_UI_PLAYBACK_BATCH_SIZE, PlaybackAction},
+    tools::playback::{MAX_UI_PLAYBACK_BATCH_SIZE, PlaybackAction},
+    utils::sha256_hex,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -642,54 +642,6 @@ fn format_unified_diff(original: &str, replacement: &str) -> String {
     output
 }
 
-pub fn sha256_hex(value: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(value);
-    format!("{:x}", hasher.finalize())
-}
-
-pub fn validate_sha256(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-}
-
-pub fn contains_secret_material(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    [
-        "sk-or-v1-",
-        "sk_live_",
-        "ghp_",
-        "github_pat_",
-        "xoxb-",
-        "-----begin private key-----",
-        "bearer ",
-    ]
-    .iter()
-    .any(|marker| lower.contains(marker))
-        || ["api_key", "api-key", "password", "client_secret"]
-            .iter()
-            .any(|marker| {
-                lower.match_indices(marker).any(|(index, marker)| {
-                    let after = lower[index + marker.len()..].trim_start_matches([' ', '\t']);
-                    let Some(after) = after.strip_prefix(['=', ':']) else {
-                        return false;
-                    };
-                    let value = after
-                        .trim_start_matches([' ', '\t', '"', '\''])
-                        .split(['\n', '\r', '"', '\'', ' ', ',', ';'])
-                        .next()
-                        .unwrap_or_default();
-                    value.len() >= 16
-                        && !matches!(
-                            value.to_ascii_lowercase().as_str(),
-                            "your_api_key" | "replace_me" | "placeholder"
-                        )
-                })
-            })
-}
-
 fn provider_error(code: &'static str, message: &str, retryable: bool) -> ProviderError {
     ProviderError {
         code,
@@ -701,6 +653,7 @@ fn provider_error(code: &'static str, message: &str, retryable: bool) -> Provide
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utils::validate_sha256;
 
     #[test]
     fn proposal_uses_utf16_monaco_coordinates_and_hash() {

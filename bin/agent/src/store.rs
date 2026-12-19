@@ -9,6 +9,8 @@ use std::{
     time::Duration,
 };
 
+use crate::utils::unix_now;
+
 const INITIAL_MIGRATION: &str = include_str!("../migrations/0001_initial.sql");
 const STATE_MIGRATION: &str = include_str!("../migrations/0002_agent_state.sql");
 
@@ -645,8 +647,8 @@ impl Store {
         engine_revision: Option<&str>,
     ) -> Result<()> {
         self.ensure_capacity(body.len().saturating_mul(3).saturating_add(4096) as u64)?;
-        let digest = crate::provider::sha256_hex(body.as_bytes());
-        let id = crate::provider::sha256_hex(format!("{path}:{digest}").as_bytes());
+        let digest = crate::utils::sha256_hex(body.as_bytes());
+        let id = crate::utils::sha256_hex(format!("{path}:{digest}").as_bytes());
         let mut connection = self.lock()?;
         let transaction = connection.transaction()?;
         let previous_hash: Option<String> = transaction
@@ -945,13 +947,6 @@ fn load_operation_by_id(
         result,
         error,
     })
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64
 }
 
 fn truncate_utf8(value: &str, max_bytes: usize) -> String {
