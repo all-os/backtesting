@@ -1286,12 +1286,13 @@ onUnmounted(() => {
   height: 24px;
   min-height: 24px;
   padding-block: 0;
+  border-radius: 6px 6px 0 0;
 }
 
 .editor-file-tabs :deep([data-slot="trigger"][data-state="active"]) {
   background: color-mix(
     in srgb,
-    var(--color-fast) 12%,
+    var(--color-muted) 12%,
     var(--color-featured-surface)
   );
   color: var(--color-text);
