@@ -1,49 +1,196 @@
-Agente que tiene la funcion de ayudar al usuario a realizar los backtesting en la /ui.
+# Especificación del agente de backtesting
 
-El agente es local en el VPS/PC donde corre el backtest pero usa una API externa para la IA( ACTUALMENTE MODELO FREE DE OPENCODE )
+## 1. Propósito
 
-El agente tiene la habilidad de controlar los botones del backtest (llamando a las funciones respectivas en /ui).
+Agente local para ayudar al usuario a crear y validar componentes TypeScript del
+backtester mediante instrucciones en lenguaje natural. El razonamiento y la
+generación de código pueden usar un LLM remoto; el agente, su configuración y
+su memoria técnica se ejecutan localmente en el VPS o PC del usuario.
 
-El agente tiene la habilidad de editar el codigo del /ui editor para crear indicadores y strategias, validarlas y aplicarlas.
+El agente es una herramienta de asistencia para backtesting. La validación
+técnica de un componente no garantiza su rentabilidad ni constituye
+asesoramiento financiero.
 
-El agente tiene un nucleo de conocimiento: codigo .ts ( implementaciones de indicadores ya hechos), y archivos de texto.md. ( especificaciones sobre indicadores custom)
+## 2. Alcance y entregas
 
-El agente tiene limites y consulta sus limites antes de actuar.
+### MVP
 
-El agente usa maximo 500mb de RAM.
+- Generar y modificar **indicadores TypeScript** compatibles con el contrato
+  actual del engine.
+- Consultar el conocimiento local antes de generar código.
+- Guardar cambios como borrador, validarlos y mostrar al usuario el resultado.
+- Aplicar una revisión únicamente después de recibir confirmación explícita.
+- Integrarse con el engine mediante una API; no automatizar clics ni modificar
+  archivos arbitrarios de la UI.
 
-El agente conoce directamente el codigo de /engine para su base de conocmiento. y se adapta a los cambios futuros del codigo de /engine
+### Evolución posterior
 
-Debido a que el agente genera codigo para el /ui editor puede reutilizar el validador de /engine.
+1. Generación y edición de estrategias, después de definir sus requisitos de
+   validación y aprobación.
+2. Controles de backtest adicionales, expuestos por una API con operaciones y
+   permisos explícitos.
+3. Automatización de UI solo si no existe una API adecuada y se especifica cómo
+   evitar acciones accidentales.
 
-El agente cuenta con la libreria ta-lib en /library por default para indicadores basicos. Pero puede aceptar otras librerias que se coloquen en la carpeta /library. Tendra que analizar su codigo.
+## 3. Tecnología y arquitectura
 
+- **Implementación del agente:** Rust.
+- **Asincronía:** Tokio para llamadas de red, acceso a archivos y otras tareas
+  concurrentes.
+- **Orquestación:** motor ligero propio en Rust, responsable del flujo, permisos,
+  límites, cancelación y registro de resultados.
+- **LLM:** proveedor y modelo remotos configurables. El proveedor/modelo gratuito
+  actual es una opción de desarrollo, no una dependencia fija del diseño.
+- **Memoria técnica:** SQLite con FTS5 para recuperar código, plantillas,
+  especificaciones y documentación.
+- **Análisis de TypeScript:** Tree-sitter para extraer estructuras y símbolos.
+  No sustituye el chequeo de tipos del engine.
+- **Grafo de conocimiento:** almacenar relaciones de componentes en SQLite.
+  Definir si comparte la base de datos de FTS5 o usa otra antes de implementar.
 
-1\. **Objetivo:** agente local especializado en generar indicadores de trading en TypeScript.
+El agente debe tratar la API del engine como contrato. No debe duplicar en Rust
+la validación ni asumir que el validador del engine puede enlazarse como una
+librería Rust.
 
-2\. **Lenguaje del agente:** 100% Rust.
+## 4. Integración con el backtester
 
-3\. **Runtime:** Tokio para operaciones asíncronas.
+El engine ya ofrece estas rutas de workspace en
+`bin/engine/src/workspace/server.ts`:
 
-4\. **Orquestación:** motor propio y ligero desarrollado en Rust.
+- `GET /workspace/files`: devuelve borradores de indicadores, estrategia y
+  configuración del agregador.
+- `PUT /workspace/files/indicators` y `PUT /workspace/files/strategy`: guardan
+  código de borrador.
+- `PUT /workspace/aggregator`: guarda los timeframes del agregador.
+- `POST /workspace/validate`: comprueba fuentes y tipos de TypeScript; **no**
+  ejecuta el componente generado en el sandbox.
+- `POST /workspace/apply`: valida y aplica una revisión al backtest activo.
+  Puede cambiar el estado activo, por lo que requiere confirmación del usuario.
 
-5\. **Cerebro:** LLM remoto mediante API para razonamiento, planificación y generación de código. USA OPENCODE MDOELO GRATUITO POR AHORA.
+Las rutas de borrador actuales son compartidas. Antes de permitir sesiones
+concurrentes del agente y la UI, se debe implementar aislamiento de borradores
+por sesión o un mecanismo equivalente de bloqueo y control de revisiones. El
+agente no debe sobrescribir cambios ajenos sin detectarlo y avisar.
 
-6\. **Memoria técnica (Code RAG):** SQLite + FTS5 para almacenar y recuperar implementaciones, algoritmos, plantillas y snippets.
+Para validar código en ejecución sin cambiar el backtest activo, el engine debe
+exponer una operación de validación aislada y sin efectos secundarios. Esta
+operación debe reutilizar el validador sandbox existente y devolver errores
+estructurados. Hasta que exista, el agente puede usar `/workspace/validate`
+para el chequeo de tipos, pero no debe llamar a `/workspace/apply` como método
+de prueba.
 
-7\. **Análisis de código:** Tree-sitter para analizar estructuras y AST de TypeScript.
+El agente solo puede editar los archivos y la configuración de workspace
+permitidos por el contrato. Debe conservar los cambios del usuario fuera del
+alcance de la solicitud.
 
-8\. **Grafo de conocimiento (Code Graph):** SQLite para gestionar dependencias, relaciones y compatibilidad entre componentes.
+## 5. Flujo de trabajo
 
-9\. **Generación:** producir código TypeScript reutilizando el conocimiento técnico recuperado.
+1. **Interpretar:** determinar si la solicitud está dentro del alcance y
+   aclarar requisitos ambiguos que afecten el código.
+2. **Comprobar límites:** verificar permisos, tamaño de entrada, memoria,
+   límites del proveedor y estado del workspace antes de actuar.
+3. **Recuperar conocimiento:** buscar implementaciones y especificaciones
+   relevantes, incluyendo las versiones compatibles del engine y de las
+   librerías.
+4. **Planificar:** resumir qué va a crear o cambiar y qué archivos afectará.
+5. **Generar:** producir TypeScript que respete los contratos, tipos y
+   convenciones del engine.
+6. **Guardar como borrador:** nunca activar código automáticamente.
+7. **Validar:** ejecutar el chequeo de tipos del engine y, cuando esté
+   disponible, la validación aislada en sandbox.
+8. **Presentar:** mostrar el diff, los resultados y cualquier limitación o
+   advertencia.
+9. **Aplicar:** solicitar confirmación explícita y luego usar la operación de
+   aplicación del engine. Informar el identificador de revisión y el resultado.
 
-10\. **Comprobación:** revisión ligera de sintaxis y tipos. El backtester valida el indicador.
+Si una etapa falla, explicar el error y mantener el backtest activo sin cambios.
+Los reintentos de operaciones que puedan aplicar una revisión deben ser
+idempotentes.
 
-11\. **Almacenamiento:** biblioteca creciente de indicadores y componentes reutilizables.
+## 6. Conocimiento y librerías
 
-12\. **Memoria máxima:** 500 MB de RAM para todo el agente, incluyendo base de datos, caché y procesos auxiliares.
+- Fuentes iniciales: implementaciones TypeScript del engine, especificaciones
+  Markdown de indicadores, plantillas aprobadas y documentación local.
+- La fuente canónica del contrato de ejecución es el código de
+  `bin/engine/src`; la base indexada es una copia derivada y debe poder
+  reconstruirse.
+- Detectar cambios en las fuentes y marcar o regenerar entradas incompatibles.
+  Asociar los registros relevantes con una versión o hash del engine.
+- La carpeta `bin/agent/library` puede contener TA-Lib y otras librerías
+  autorizadas. Registrar para cada una su versión, licencia, API y compatibilidad
+  con el runtime TypeScript del backtester.
+- Analizar e indexar dependencias no equivale a confiar en ellas: no ejecutar
+  código de librerías durante la ingesta. Solo usar dependencias disponibles y
+  aprobadas por el engine.
+- Evitar duplicados, limitar el tamaño de los documentos indexados y permitir
+  eliminar o reconstruir el índice.
 
+## 7. Seguridad, privacidad y permisos
 
-14\. **Flujo de trabajo:** solicitud → planificación → recuperación de conocimiento → generación TypeScript → comprobación básica → entrega al usuario backtester.
+- El agente solo puede leer las fuentes necesarias para la solicitud y escribir
+  en el workspace autorizado.
+- El código fuente, los datos de mercado, credenciales y resultados privados no
+  se envían al proveedor remoto salvo que sea necesario y esté permitido por la
+  configuración. Enviar el contexto mínimo; no incluir secretos.
+- Guardar credenciales fuera del código y de la base de conocimiento; no
+  registrarlas en logs.
+- Tratar respuestas del LLM, archivos indexados y dependencias como entradas no
+  confiables. No ejecutar comandos arbitrarios sugeridos por el modelo.
+- Ejecutar cualquier código generado únicamente mediante el validador aislado
+  del engine. No conceder acceso de red al código de usuario durante esa
+  validación.
+- Requerir aprobación antes de activar una revisión o realizar una operación
+  que cambie el backtest activo.
+- Limitar tamaños de entrada/salida, tiempo de ejecución, reintentos y
+  concurrencia; permitir cancelar una operación.
 
-**Concepto central:** un agente generador de código especializado, construido completamente en Rust, con inteligencia remota y conocimiento técnico local estructurado.
+## 8. Requisitos de calidad para indicadores
+
+El código generado debe:
+
+- Cumplir las interfaces de indicadores y los timeframes admitidos por el engine.
+- Manejar correctamente el estado inicial, datos insuficientes, valores nulos y
+  resultados no finitos.
+- Ser determinista para la misma secuencia de velas y estado previo.
+- No consultar información futura ni introducir *lookahead*.
+- Respetar límites de tamaño y cantidad de indicadores impuestos por el engine.
+- Incluir una breve explicación de la fórmula, parámetros, inicialización y
+  supuestos.
+
+La validación de sintaxis y tipos confirma compatibilidad estructural, no
+corrección financiera. Cuando haya una referencia conocida, añadir pruebas de
+casos normales, bordes y valores esperados; mostrar claramente qué no se pudo
+verificar.
+
+## 9. Recursos y operación
+
+- **Memoria máxima:** 500 MB para el proceso del agente y sus auxiliares que
+  formen parte de su grupo de recursos. Medir el máximo de memoria residente
+  bajo carga, incluidas las operaciones de indexación y validación que le
+  correspondan.
+- El límite de memoria del agente no modifica los límites aislados del
+  validador del engine. Documentar y probar ambos límites por separado y en
+  conjunto en el entorno de despliegue.
+- Definir límites configurables para tamaño de la base local, caché, tamaño de
+  solicitud, duración de llamadas al LLM y concurrencia.
+- La indisponibilidad del proveedor remoto no debe corromper borradores ni
+  impedir consultar el conocimiento local.
+- Registrar operaciones, duración, versión del engine/proveedor y errores sin
+  almacenar secretos ni contenido privado innecesario.
+
+## 10. Criterios de aceptación del MVP
+
+1. El agente puede recuperar conocimiento local y generar un indicador que
+   compile con el contrato TypeScript vigente.
+2. Puede guardar cambios como borrador sin activar el backtest.
+3. Presenta errores de validación de forma comprensible y no aplica código que
+   no haya superado las comprobaciones requeridas.
+4. Solo aplica una revisión después de una confirmación explícita del usuario.
+5. Un error, timeout o cancelación no activa una revisión parcialmente validada.
+6. Detecta cambios concurrentes del borrador y evita sobrescribirlos en
+   silencio.
+7. No ejecuta código generado fuera del sandbox ni envía secretos al proveedor.
+8. Una prueba de carga demuestra que el proceso del agente se mantiene dentro
+   del límite de 500 MB definido para su grupo de recursos.
+9. La documentación identifica qué validaciones son estáticas y cuáles se
+   ejecutan en sandbox, sin presentarlas como garantía de rentabilidad.
