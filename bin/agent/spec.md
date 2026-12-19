@@ -12,10 +12,11 @@
 ## 1. Propósito
 
 Agente local para ayudar al usuario a crear y validar componentes TypeScript del
-backtester mediante instrucciones en lenguaje natural. El razonamiento y la
-generación de código usan DeepSeek a través de OpenRouter. La inferencia se
-ejecuta en la nube; el agente y su memoria técnica se ejecutan en el VPS o PC del
-usuario.
+backtester mediante instrucciones en lenguaje natural. El proveedor de inferencia
+depende del perfil de despliegue: OpenRouter con DeepSeek para desarrollo y
+pruebas de desarrollador; la API externa propia de la empresa para producción.
+La inferencia se ejecuta en la nube; el agente y su memoria técnica se ejecutan en
+el VPS o PC del usuario.
 
 El agente es una herramienta de asistencia para backtesting. La validación
 técnica de un componente no garantiza su rentabilidad ni constituye
@@ -50,7 +51,10 @@ asesoramiento financiero.
 - El único contenido que el agente puede proponer para modificar son los archivos
   existentes `indicators.ts` y `strategy.ts`, mediante inserciones, reemplazos o
   eliminaciones de código. No puede crear, borrar, renombrar ni editar ningún
-  otro archivo. La generación integral de estrategias sigue fuera del MVP.
+  otro archivo. En `strategy.ts` solo puede realizar cambios puntuales solicitados
+  explícitamente sobre una estrategia existente; crear o reescribir una estrategia
+  completa y cambiar su lógica de trading por iniciativa propia queda fuera del
+  MVP. Crear un indicador no autoriza por sí solo cambios en `strategy.ts`.
 - Al crear un indicador, mostrar en el chat una vista previa breve del código,
   con acceso a la pestaña **Code** para revisar la propuesta completa, y
   preguntar en el idioma detectado la versión equivalente de «¿Quieres que lo
@@ -79,11 +83,12 @@ asesoramiento financiero.
   concurrentes.
 - **Orquestación:** motor ligero propio en Rust, responsable del flujo, permisos,
   límites, cancelación y registro de resultados.
-- **LLM:** el agente llama directamente a la API de OpenRouter por HTTPS y usa
-  DeepSeek como modelo. El endpoint, el identificador de modelo y la clave deben
-  configurarse según `bin/agent/test.py`; la clave se lee desde
-  `OPENROUTER_API_KEY`. La inferencia es remota y el agente no cambia
-  silenciosamente a otro proveedor o modelo.
+- **LLM:** cliente desacoplado del proveedor, con un perfil de proveedor fijado
+  por la configuración confiable del despliegue. Desarrollo y pruebas de
+  desarrollador usan OpenRouter con DeepSeek; producción usa exclusivamente la
+  API externa propia de la empresa. El agente no cambia de perfil, proveedor ni
+  modelo automáticamente, ni permite que una solicitud del usuario o una
+  respuesta del LLM cambie el perfil.
 - **Memoria técnica:** SQLite con FTS5 para recuperar código, plantillas,
   especificaciones y documentación.
 - **Análisis de TypeScript:** Tree-sitter para extraer estructuras y símbolos.
@@ -100,24 +105,27 @@ El agente debe tratar la API del engine como contrato. No debe duplicar en Rust
 la validación ni asumir que el validador del engine puede enlazarse como una
 librería Rust.
 
-El contrato de OpenRouter y el del engine deben tener versiones identificables.
-Cada operación debe registrar el identificador de modelo y las versiones
-compatibles usadas. Si no se puede confirmar la configuración requerida, el
-agente debe detener la generación o cualquier operación con efectos externos y
-explicar el motivo.
+Los contratos del proveedor activo, de la UI y del engine deben tener versiones
+identificables. Cada operación debe registrar el perfil, proveedor, identificador
+de modelo o despliegue y versiones de contrato usadas, sin registrar secretos ni
+contenido privado innecesario. Si no se puede confirmar la configuración
+requerida, el agente debe detener la generación o cualquier operación con efectos
+externos y explicar el motivo.
 
-La clave de OpenRouter la proporciona el usuario mediante la variable de entorno
-`OPENROUTER_API_KEY`. No solicitarla en el chat, incluirla en prompts, escribirla
-en archivos, indexarla ni registrarla en logs. El agente no implementa login,
-OAuth ni almacenamiento o renovación de credenciales. Mantener el cliente HTTP
-desacoplado y usar un proveedor simulado en pruebas.
+Las credenciales de cualquier proveedor se obtienen del entorno seguro de
+ejecución o del gestor de secretos aprobado; nunca se solicitan en el chat, se
+incluyen en prompts, se escriben en archivos, se indexan ni se registran en logs.
+`OPENROUTER_API_KEY` solo se usa en desarrollo y pruebas de desarrollador. En
+producción, el agente no debe leerla ni enviar solicitudes a OpenRouter. No
+implementar login, OAuth ni almacenamiento o renovación de credenciales en el
+agente. Usar proveedores simulados en pruebas automatizadas.
 
-### Configuración de OpenRouter
+### Perfil de desarrollo y pruebas con OpenRouter
 
 - Endpoint: `https://openrouter.ai/api/v1/chat/completions`.
 - Modelo predeterminado: `deepseek/deepseek-v4.1-flash-1214`, como en
   `bin/agent/test.py`. Permitir sustituirlo mediante `OPENROUTER_MODEL`, sin
-  cambiar de modelo o proveedor automáticamente.
+  cambiar de modelo o proveedor automáticamente dentro de este perfil.
 - Timeout predeterminado: 120 segundos, configurable mediante
   `OPENROUTER_TIMEOUT`.
 - Enviar la clave como `Authorization: Bearer ...` y usar los encabezados
@@ -128,9 +136,29 @@ desacoplado y usar un proveedor simulado en pruebas.
 - Validar la respuesta JSON y el contenido del mensaje antes de usarlo. El modelo
   no puede invocar herramientas ni endpoints; el orquestador valida propuestas
   estructuradas y ejecuta únicamente operaciones permitidas.
-- No llamar al proveedor si falta la clave, vence el timeout o el servicio falla.
-  Informar el error y mantener disponibles las funciones locales; no usar otro
-  proveedor ni modelo como fallback.
+- Usar datos sintéticos o no sensibles en pruebas de desarrollador. No llamar a
+  OpenRouter si falta la clave, vence el timeout o el servicio falla. Informar el
+  error y mantener disponibles las funciones locales; no usar otro proveedor ni
+  modelo como fallback.
+
+### Perfil de producción con la API de la empresa
+
+- En producción, usar exclusivamente la API externa propia de la empresa. No
+  usar OpenRouter como fallback, incluso ante fallos o indisponibilidad de la API
+  empresarial.
+- Antes del despliegue, la configuración versionada debe identificar el endpoint
+  HTTPS permitido, el modelo o despliegue, el método de autenticación y la fuente
+  segura de credenciales, los encabezados requeridos, el esquema de petición y
+  respuesta, los límites, los timeouts y los errores de transporte. Estos valores
+  pertenecen a la configuración de producción y no deben inventarse ni inferirse
+  desde OpenRouter.
+- Si falta cualquiera de esos datos, el agente debe fallar la comprobación de
+  configuración y deshabilitar la generación remota; no debe sustituirlos por
+  valores de OpenRouter.
+- Validar las respuestas contra el contrato versionado de la API empresarial.
+  El modelo o despliegue no puede invocar herramientas ni endpoints; el
+  orquestador valida propuestas estructuradas y ejecuta únicamente operaciones
+  permitidas.
 
 ### Orquestación de workflows
 
@@ -219,6 +247,11 @@ No puede modificar la configuración del agregador ni ningún otro archivo o
 recurso del workspace. Debe conservar los cambios del usuario fuera del alcance
 de la solicitud.
 
+En `strategy.ts`, el agente solo puede hacer una modificación acotada cuando el
+usuario la solicita explícitamente y sobre una estrategia existente. No puede
+generar una estrategia completa, reemplazar la existente ni inferir o cambiar
+reglas de trading a partir de una solicitud de indicador.
+
 Para crear un indicador, el agente debe devolver una propuesta estructurada a la
 UI, no escribir directamente en el workspace. El chat muestra una vista previa
 truncada y una acción «Ver en Code»; esta abre `indicators.ts` en la pestaña
@@ -246,6 +279,12 @@ archivos fuente de la aplicación).
 
 ### Contrato entre el agente y la UI
 
+- La comunicación agente–UI debe usar un protocolo local autenticado y
+  versionado. Su esquema debe especificar identidad de sesión, autorización,
+  creación y consulta de operaciones, progreso, cancelación, plazos, errores y
+  resultados. La UI y el agente deben rechazar versiones incompatibles y
+  respuestas que no validen contra el esquema; no deben ejecutar contenido
+  recibido fuera de las operaciones permitidas.
 - La UI debe enviar al agente una instantánea del contenido relevante del editor,
   no solo el borrador guardado en el engine. Para cada archivo incluir: ruta
   permitida, contenido, hash SHA-256 del contenido UTF-8 exacto y versión del
@@ -253,7 +292,10 @@ archivos fuente de la aplicación).
 - La respuesta del agente debe ser una propuesta estructurada, con identificador,
   archivos base y hashes, resumen, diff y ediciones concretas. Cada edición debe
   especificar el rango de Monaco, el texto esperado en ese rango y el texto de
-  reemplazo. El agente no debe escribir en el modelo de Monaco ni en el
+  reemplazo. Los rangos deben usar líneas y columnas de Monaco (base 1, fin
+  exclusivo y columnas contadas en unidades UTF-16); el esquema debe definir
+  cómo se representan inserciones, finales de línea y varias ediciones
+  coincidentes. El agente no debe escribir en el modelo de Monaco ni en el
   workspace por su cuenta.
 - La UI debe mostrar el diff completo y aplicar todas las ediciones como una
   operación atómica solo si los hashes y las versiones base siguen coincidiendo
@@ -271,6 +313,13 @@ archivos fuente de la aplicación).
 - El agente no debe escribir directamente en ningún archivo del workspace. La
   UI aplica las propuestas aprobadas en Monaco; guardar el borrador sigue siendo
   una acción explícita de la UI/usuario.
+- Los resultados de validación deben identificar el hash y la revisión exactos
+  que se comprobaron. Como `/workspace/validate` valida el borrador guardado, la
+  UI debe, ante una acción explícita de guardar y validar, persistir la
+  instantánea exacta del editor y validar esa revisión. Si el engine no puede
+  garantizarlo, debe añadirse una operación de validación de instantánea o
+  revisión, sin efectos secundarios. Nunca presentar como validado contenido
+  distinto del que se comprobó.
 
 ### Contrato de las APIs
 
@@ -278,9 +327,15 @@ archivos fuente de la aplicación).
   mantenerse en un esquema versionado (OpenAPI o equivalente) junto al engine.
   Las pruebas del agente deben comprobar sus peticiones y respuestas contra ese
   contrato; evitar mantener una segunda definición divergente en Rust.
-- Documentar el contrato de la API de OpenRouter usada por el agente: endpoint,
-  modelo, petición y respuesta esperadas, límites y errores de transporte. El
-  agente debe rechazar respuestas malformadas o no compatibles; no inferir
+- Los `PUT` de borrador deben incluir control de revisión (por ejemplo, ETag y
+  `If-Match`, o un mecanismo equivalente) y rechazar escrituras basadas en una
+  revisión obsoleta. La respuesta debe identificar la revisión resultante y
+  `/workspace/validate` debe validar una revisión identificable. La UI no debe
+  sobrescribir cambios concurrentes silenciosamente.
+- Documentar y versionar por separado los contratos de OpenRouter (solo
+  desarrollo/pruebas) y de la API empresarial (producción): endpoint, modelo o
+  despliegue, petición y respuesta esperadas, autenticación, límites y errores de
+  transporte. Rechazar respuestas malformadas o incompatibles; no inferir
   llamadas a herramientas desde texto libre.
 - Informar por separado los resultados de validación estática, ejecución aislada
   y activación. `/workspace/validate` comprueba fuentes y tipos; no demuestra que
@@ -368,22 +423,25 @@ idempotentes.
 - El agente solo puede leer las fuentes necesarias para la solicitud y escribir
   propuestas para `indicators.ts` y `strategy.ts`; no puede escribir otros
   archivos ni la configuración del agregador.
-- El código fuente, los datos de mercado y los resultados privados solo se
-  envían a OpenRouter cuando el usuario haya habilitado explícitamente la
-  generación remota y configurado su clave. Enviar el contexto mínimo e informar
-  que la inferencia es en la nube y puede estar sujeta a costes y condiciones del
-  proveedor.
+- El código fuente, los datos de mercado y los resultados privados solo se envían
+  al proveedor del perfil activo cuando el usuario haya habilitado explícitamente
+  la generación remota. Antes de generar, la UI debe identificar el proveedor y
+  explicar qué categorías de datos se enviarán y que la inferencia es remota.
+  Enviar el contexto mínimo. En desarrollo/pruebas, usar solo datos sintéticos o
+  no sensibles; en producción, usar la API empresarial y aplicar sus condiciones
+  de privacidad y retención.
 - La clave `OPENROUTER_API_KEY` pertenece al usuario y nunca se incluye en
   prompts, archivos indexados, estado persistido o logs. No introducir claves
   compartidas ni guardar secretos en esta fase.
-- Si OpenRouter no está disponible, falta la clave o el modelo configurado no se
-  puede usar, el agente debe abstenerse de llamar a la IA y comunicar que la
-  generación no está disponible. No debe cambiar a otro proveedor ni modelo, ni
-  habilitar el envío de datos implícitamente.
+- Si el proveedor del perfil activo no está disponible, falta su configuración o
+  credencial, o el modelo/despliegue configurado no se puede usar, el agente debe
+  abstenerse de llamar a la IA y comunicar que la generación no está disponible.
+  No debe cambiar de proveedor ni modelo, ni habilitar el envío de datos
+  implícitamente. En particular, producción nunca debe recurrir a OpenRouter.
 - Tratar respuestas del LLM, archivos indexados y dependencias como entradas no
   confiables. No ejecutar comandos arbitrarios sugeridos por el modelo.
-- Permitir salida de red del agente únicamente al endpoint HTTPS de OpenRouter
-  configurado y a los servicios locales autorizados del engine. El código de
+- Permitir salida de red del agente únicamente al endpoint HTTPS autorizado para
+  el perfil activo y a los servicios locales autorizados del engine. El código de
   usuario ejecutado en el validador aislado no obtiene acceso de red.
 - En el MVP, extraer archivos comprimidos únicamente desde fuentes autorizadas,
   con límites de tamaño y cantidad de archivos; rechazar rutas de destino fuera
@@ -436,7 +494,7 @@ validación estática.
 - Aplicar el límite duro en el sistema operativo, preferentemente con cgroups
   v2/systemd en Linux (`memory.max`); usar un límite preventivo (`memory.high`)
   alrededor del 80 % para empezar a liberar recursos antes de llegar al máximo.
-- La inferencia de OpenRouter es remota y no se contabiliza como memoria del
+- La inferencia del proveedor remoto activo no se contabiliza como memoria del
   agente; sí cuentan sus buffers y conexiones HTTP locales. El validador del
   engine es un proceso/servicio separado, con límites propios. Medir también el
   consumo del validador y del host para no ocultar presión de memoria en el VPS/PC.
@@ -455,6 +513,11 @@ validación estática.
   memoria, tamaños de entrada y salida, contexto, timeouts por etapa y global,
   concurrencia, reintentos y expiración de aprobaciones. No desplegar con valores
   obligatorios sin definir ni aceptar silenciosamente valores fuera de rango.
+- La configuración de ejemplo debe enumerar cada parámetro con nombre, tipo,
+  unidad, valor por defecto, mínimo, máximo y perfil al que aplica; incluir los
+  datos obligatorios del proveedor empresarial. Si un valor requerido no está
+  definido o no valida, el perfil de despliegue correspondiente no puede iniciar
+  operaciones de generación.
 - Probar cada perfil de configuración admitido. Si el sistema operativo no puede
   imponer un límite duro de memoria, el agente debe informar que ese perfil no
   garantiza el presupuesto de 500 MB; no presentarlo como límite aplicado.
@@ -494,9 +557,9 @@ validación estática.
   último estado válido. Al reiniciar, identificar las operaciones que quedaron
   interrumpidas; no reanudar automáticamente acciones con efectos externos y
   permitir reconstruir los índices derivados.
-- Degradarse de forma controlada: si OpenRouter no está disponible, mantener la
-  consulta del conocimiento local y explicar que la generación no está
-  disponible, sin cambiar de proveedor implícitamente.
+- Degradarse de forma controlada: si el proveedor remoto del perfil activo no
+  está disponible, mantener la consulta del conocimiento local y explicar que la
+  generación no está disponible, sin cambiar de proveedor implícitamente.
 - Probar la estabilidad ante timeouts, cancelaciones, indisponibilidad de
   servicios, errores de almacenamiento y cambios concurrentes; verificar que no
   haya corrupción, tareas huérfanas ni cambios parciales en el backtest.
@@ -532,7 +595,8 @@ validación estática.
     huérfanas ni active una revisión parcial.
 15. Pruebas de fallos y recuperación demuestran que el agente conserva el último
     estado válido, no corrompe el índice o los borradores y se degrada de forma
-     controlada cuando OpenRouter o el engine no están disponibles.
+     controlada cuando el proveedor remoto del perfil activo o el engine no
+     están disponibles.
 16. Las pruebas de reinicio demuestran que el agente identifica operaciones
     interrumpidas, recupera solo etapas seguras y no repite efectos externos ni
     activa una revisión automáticamente.
@@ -548,7 +612,8 @@ validación estática.
     `backtest.activate` queda ligada al hash y la revisión exactos, y se invalida
     tras cambios o reinicio.
 21. Las peticiones y respuestas del agente pasan pruebas de contrato contra el
-    esquema versionado de la API de OpenRouter y del contrato del engine.
+    esquema versionado del proveedor correspondiente al perfil y del contrato
+    del engine.
 22. Los resultados distinguen validación estática, ejecución aislada y
     activación; nunca presentan la validación estática como prueba de ejecución
     correcta.
@@ -558,3 +623,24 @@ validación estática.
 24. Las pruebas demuestran que el agente solo puede proponer cambios para
     `indicators.ts` y `strategy.ts`, y que rechaza cualquier intento de modificar
     otros archivos o la configuración del agregador.
+25. Las pruebas demuestran que OpenRouter solo se usa en desarrollo/pruebas y que
+    producción solo puede usar la API empresarial configurada; una falla nunca
+    activa un fallback a otro proveedor. La producción rechaza una configuración
+    incompleta o incompatible.
+26. La generación remota está deshabilitada hasta que el usuario la habilite
+    explícitamente. Antes de cada operación, la UI identifica el proveedor activo
+    y los tipos de datos que se enviarán; las pruebas verifican que el agente
+    envía solo el contexto mínimo.
+27. Las peticiones, respuestas, estados, errores y cancelaciones del protocolo
+    agente–UI validan contra su esquema versionado. Una versión incompatible o
+    una edición con rangos, hash o texto esperado incorrectos se rechaza sin
+    cambios parciales.
+28. Guardar y validar comprueba la misma revisión/hash del editor. Una escritura
+    concurrente basada en una revisión obsoleta se rechaza, y el agente no afirma
+    que se validó contenido diferente.
+29. Las pruebas cubren `prev`, `next`, `play`, `pause`, `speed` y `batch`,
+    incluyendo rangos inválidos, rechazos de Master, pausado antes de navegar y
+    reintentos idempotentes tras timeout.
+30. Las pruebas demuestran que una solicitud para crear un indicador no modifica
+    `strategy.ts`; los cambios de estrategia solo se proponen ante una petición
+    explícita y puntual, nunca como generación o reemplazo integral.
