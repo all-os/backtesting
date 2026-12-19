@@ -1653,126 +1653,123 @@ onUnmounted(() => {
                 variant: 'soft',
               }"
               should-auto-scroll
-            >
-              <template #footer>
-                <div class="agent-chat-footer">
-                  <UAlert
-                    v-if="pendingAgentProposal || proposalUndo"
-                    color="info"
-                    variant="subtle"
-                    :title="
-                      pendingAgentProposal
-                        ? 'Indicator proposal ready'
-                        : proposalUndo?.undone
-                          ? 'Indicator proposal undone'
-                          : 'Indicator proposal applied'
-                    "
-                    :description="
-                      pendingAgentProposal
-                        ? 'Review the diff. Apply saves the proposal and activates it in Master.'
-                        : proposalUndo?.undone
-                          ? 'The previous backtest revision and editor code have been restored.'
-                          : 'The proposal is active in Master. Undo it to restore the previous revision.'
-                    "
-                  >
-                    <template #actions>
-                      <div class="agent-proposal-actions">
-                        <template v-if="pendingAgentProposal">
-                          <UButton
-                            type="button"
-                            size="xs"
-                            color="neutral"
-                            variant="outline"
-                            @click="viewProposalInCode"
-                          >
-                            View in Code
-                          </UButton>
-                          <UButton
-                            type="button"
-                            size="xs"
-                            color="neutral"
-                            variant="ghost"
-                            :disabled="
-                              agentStatus !== 'ready' ||
-                              busy ||
-                              pendingAgentProposal.approvalRecorded
-                            "
-                            @click="cancelAgentProposal"
-                          >
-                            Cancel
-                          </UButton>
-                          <UButton
-                            type="button"
-                            size="xs"
-                            color="primary"
-                            :disabled="
-                              agentStatus !== 'ready' || busy || backtestBusy
-                            "
-                            @click="applyAgentProposal"
-                          >
-                            Apply
-                          </UButton>
-                        </template>
-                        <UButton
-                          v-else
-                          type="button"
-                          size="xs"
-                          color="neutral"
-                          variant="outline"
-                          :loading="proposalUndo?.undoing"
-                          :disabled="
-                            proposalUndo?.undone ||
-                            proposalUndo?.undoing ||
-                            busy ||
-                            backtestBusy
-                          "
-                          @click="undoAgentProposal"
-                        >
-                          Undo
-                        </UButton>
-                      </div>
+            />
+            <div class="agent-chat-footer">
+              <UAlert
+                v-if="pendingAgentProposal || proposalUndo"
+                color="info"
+                variant="subtle"
+                :title="
+                  pendingAgentProposal
+                    ? 'Indicator proposal ready'
+                    : proposalUndo?.undone
+                      ? 'Indicator proposal undone'
+                      : 'Indicator proposal applied'
+                "
+                :description="
+                  pendingAgentProposal
+                    ? 'Review the diff. Apply saves the proposal and activates it in Master.'
+                    : proposalUndo?.undone
+                      ? 'The previous backtest revision and editor code have been restored.'
+                      : 'The proposal is active in Master. Undo it to restore the previous revision.'
+                "
+              >
+                <template #actions>
+                  <div class="agent-proposal-actions">
+                    <template v-if="pendingAgentProposal">
+                      <UButton
+                        type="button"
+                        size="xs"
+                        color="neutral"
+                        variant="outline"
+                        @click="viewProposalInCode"
+                      >
+                        View in Code
+                      </UButton>
+                      <UButton
+                        type="button"
+                        size="xs"
+                        color="neutral"
+                        variant="ghost"
+                        :disabled="
+                          agentStatus !== 'ready' ||
+                          busy ||
+                          pendingAgentProposal.approvalRecorded
+                        "
+                        @click="cancelAgentProposal"
+                      >
+                        Cancel
+                      </UButton>
+                      <UButton
+                        type="button"
+                        size="xs"
+                        color="primary"
+                        :disabled="
+                          agentStatus !== 'ready' || busy || backtestBusy
+                        "
+                        @click="applyAgentProposal"
+                      >
+                        Apply
+                      </UButton>
                     </template>
-                  </UAlert>
-                  <div
-                    v-if="agentMessages.length === 1"
-                    class="agent-suggestions"
-                    aria-label="Preguntas sugeridas"
-                  >
                     <UButton
-                      v-for="suggestion in agentSuggestions"
-                      :key="suggestion"
+                      v-else
                       type="button"
                       size="xs"
                       color="neutral"
                       variant="outline"
-                      class="agent-suggestion"
-                      @click="sendAgentSuggestion(suggestion)"
+                      :loading="proposalUndo?.undoing"
+                      :disabled="
+                        proposalUndo?.undone ||
+                        proposalUndo?.undoing ||
+                        busy ||
+                        backtestBusy
+                      "
+                      @click="undoAgentProposal"
                     >
-                      {{ suggestion }}
+                      Undo
                     </UButton>
                   </div>
-                  <UChatPrompt
-                    v-model="agentInput"
-                    class="agent-prompt"
+                </template>
+              </UAlert>
+              <div
+                v-if="agentMessages.length === 1"
+                class="agent-suggestions"
+                aria-label="Preguntas sugeridas"
+              >
+                <UButton
+                  v-for="suggestion in agentSuggestions"
+                  :key="suggestion"
+                  type="button"
+                  size="xs"
+                  color="neutral"
+                  variant="outline"
+                  class="agent-suggestion"
+                  @click="sendAgentSuggestion(suggestion)"
+                >
+                  {{ suggestion }}
+                </UButton>
+              </div>
+              <UChatPrompt
+                v-model="agentInput"
+                class="agent-prompt"
+                :status="agentStatus"
+                variant="subtle"
+                :autofocus="false"
+                :maxrows="6"
+                placeholder="Pregunta sobre tu estrategia o indicadores…"
+                @submit="sendAgentMessage"
+              >
+                <template #footer>
+                  <UChatPromptSubmit
+                    class="ms-auto"
+                    size="sm"
                     :status="agentStatus"
-                    variant="subtle"
-                    :autofocus="false"
-                    :maxrows="6"
-                    placeholder="Pregunta sobre tu estrategia o indicadores…"
-                    @submit="sendAgentMessage"
-                  >
-                    <template #footer>
-                      <UChatPromptSubmit
-                        class="ms-auto"
-                        size="sm"
-                        :status="agentStatus"
-                        @stop="stopAgentReply"
-                      />
-                    </template>
-                  </UChatPrompt>
-                </div>
-              </template>
-            </UChatMessages>
+                    @stop="stopAgentReply"
+                  />
+                </template>
+              </UChatPrompt>
+            </div>
           </div>
           <div v-show="activeTab === 'code'" class="code-pane">
             <div class="editor-file-tabbar">
@@ -2085,9 +2082,12 @@ onUnmounted(() => {
 }
 
 .agent-messages {
+  position: relative;
   width: 100%;
+  min-width: 0;
   min-height: 0;
-  flex: 1;
+  flex: 1 1 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 16px;
@@ -2095,17 +2095,36 @@ onUnmounted(() => {
   line-height: var(--text-small--line-height);
 }
 
+.agent-messages :deep([data-slot="root"]),
+.agent-messages :deep([data-slot="body"]),
 .agent-messages :deep([data-slot="content"]) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.agent-messages :deep([data-slot="content"]) {
+  overflow-wrap: anywhere;
   font-size: var(--text-small);
   line-height: var(--text-small--line-height);
+}
+
+.agent-messages :deep(pre) {
+  box-sizing: border-box;
+  max-width: 100%;
+  max-height: min(50dvh, 32rem);
+  overflow: auto;
 }
 
 .agent-chat-footer {
   display: flex;
   width: min(100%, 760px);
+  min-width: 0;
+  flex: 0 0 auto;
   flex-direction: column;
   gap: 10px;
   margin: 0 auto;
+  padding: 10px 16px 16px;
+  border-top: 1px solid var(--color-border);
   background: color-mix(in srgb, var(--color-background) 94%, transparent);
   backdrop-filter: blur(12px);
 }
