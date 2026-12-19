@@ -1,13 +1,20 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import {
   mkdir,
+  mkdtemp,
+  readdir,
   readFile,
   rename,
   rm,
   writeFile,
 } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,14 +32,14 @@ import { DEFAULT_CHART_TIMEFRAME } from "../indicators/catalog.js";
 const WORKSPACE_DIR = process.env.BACKTEST_WORKSPACE_DIR
   ? process.env.BACKTEST_WORKSPACE_DIR
   : fileURLToPath(new URL("../../workspace/", import.meta.url));
-const DRAFT_DIR = join(WORKSPACE_DIR, "drafts");
-const REVISION_DIR = join(WORKSPACE_DIR, "revisions");
-const VALIDATION_DIR = join(WORKSPACE_DIR, "validation");
+const DEFAULT_VALIDATION_DIR = join(WORKSPACE_DIR, "validation");
 const TSC_PATH = fileURLToPath(
   new URL("../../node_modules/typescript/bin/tsc", import.meta.url),
 );
 const MAX_SOURCE_BYTES = 256 * 1024;
+const MAX_REQUEST_BYTES = MAX_SOURCE_BYTES * 12 + 64 * 1024;
 const DEFAULT_SYMBOL = "BTCUSDT";
+const TYPE_CHECK_TIMEOUT_MS = 30_000;
 
 const DEFAULT_AGGREGATOR_TIMEFRAMES =
   process.env.AGGREGATOR_TIMEFRAMES === undefined
@@ -48,21 +55,32 @@ interface WorkspaceDraft {
   aggregator: { timeframes: number[] };
 }
 
+interface WorkspaceContext {
+  draftDir: string;
+  revisionDir: string;
+  validationDir: string;
+  lock: Promise<void>;
+  unhealthy: boolean;
+}
+
+interface WorkspaceDraftChanges {
+  files?: Partial<Record<"indicators" | "strategy", string>>;
+  aggregator?: { timeframes: unknown };
+}
+
+interface WorkspaceRevisionInfo {
+  workspace_revision: string;
+  file_hashes: {
+    indicators: string;
+    strategy: string;
+    aggregator: string;
+  };
+}
+
 export async function runWorkspaceServer(): Promise<void> {
-  await Promise.all([
-    mkdir(DRAFT_DIR, { recursive: true }),
-    mkdir(REVISION_DIR, { recursive: true }),
-    mkdir(VALIDATION_DIR, { recursive: true }),
-  ]);
+  const server = await createWorkspaceServer();
   const port = Number(process.env.WORKSPACE_PORT ?? 3101);
   const host = process.env.WORKSPACE_HOST ?? "127.0.0.1";
-  const server = createServer((request, response) => {
-    void route(request, response).catch((error: unknown) => {
-      sendJson(response, error instanceof WorkspaceHttpError ? error.status : 500, {
-        error: error instanceof Error ? error.message : "Workspace error",
-      });
-    });
-  });
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -71,13 +89,49 @@ export async function runWorkspaceServer(): Promise<void> {
   console.info(`Workspace API listening on http://${host}:${port}`);
 }
 
+export async function createWorkspaceServer(options: {
+  workspaceDir?: string;
+} = {}): Promise<Server> {
+  const workspaceDir = options.workspaceDir ?? WORKSPACE_DIR;
+  const context: WorkspaceContext = {
+    draftDir: join(workspaceDir, "drafts"),
+    revisionDir: join(workspaceDir, "revisions"),
+    validationDir: join(workspaceDir, "validation"),
+    lock: Promise.resolve(),
+    unhealthy: false,
+  };
+
+  await Promise.all([
+    mkdir(context.draftDir, { recursive: true }),
+    mkdir(context.revisionDir, { recursive: true }),
+    mkdir(context.validationDir, { recursive: true }),
+  ]);
+  await recoverDraftTransactions(context.draftDir);
+
+  const server = createServer((request, response) => {
+    void route(request, response, context).catch((error: unknown) => {
+      sendJson(response, error instanceof WorkspaceHttpError ? error.status : 500, {
+        error: error instanceof Error ? error.message : "Workspace error",
+      });
+    });
+  });
+  return server;
+}
+
 async function route(
   request: IncomingMessage,
   response: ServerResponse,
+  context: WorkspaceContext,
 ): Promise<void> {
   const url = new URL(request.url ?? "/", "http://workspace.local");
   if (url.pathname === "/workspace/files" && request.method === "GET") {
-    sendJson(response, 200, await readDraft());
+    const snapshot = await withWorkspaceLock(context, async () => {
+      const draft = await readDraft(context);
+      return { ...draft, ...workspaceRevisionInfo(draft) };
+    });
+    sendJson(response, 200, snapshot, {
+      etag: quoteEtag(snapshot.workspace_revision),
+    });
     return;
   }
 
@@ -107,52 +161,152 @@ async function route(
     return;
   }
 
+  if (url.pathname === "/workspace/files" && request.method === "PUT") {
+    const body = await readJsonBody(request);
+    assertAllowedKeys(body, ["expected_revision", "files", "aggregator"]);
+    if (!isSha256(body.expected_revision)) {
+      throw new WorkspaceHttpError(400, "expected_revision must be a SHA-256 hash");
+    }
+
+    const changes: WorkspaceDraftChanges = {};
+    if (body.files !== undefined) {
+      if (!isRecord(body.files)) {
+        throw new WorkspaceHttpError(400, "files must be an object");
+      }
+      assertAllowedKeys(body.files, ["indicators", "strategy"], "files");
+      if (Object.keys(body.files).length === 0) {
+        throw new WorkspaceHttpError(400, "files must include at least one source");
+      }
+      const files: NonNullable<WorkspaceDraftChanges["files"]> = {};
+      for (const [name, content] of Object.entries(body.files)) {
+        if (name !== "indicators" && name !== "strategy") {
+          throw new WorkspaceHttpError(400, `Unsupported workspace file: ${name}`);
+        }
+        if (typeof content !== "string") {
+          throw new WorkspaceHttpError(400, `${name} must be a string`);
+        }
+        assertSourceSize(content);
+        files[name] = content;
+      }
+      if (Object.keys(files).length > 0) changes.files = files;
+    }
+    if (body.aggregator !== undefined) {
+      if (!isRecord(body.aggregator)) {
+        throw new WorkspaceHttpError(400, "aggregator must be an object");
+      }
+      assertAllowedKeys(body.aggregator, ["timeframes"], "aggregator");
+      changes.aggregator = { timeframes: body.aggregator.timeframes };
+    }
+    if (!changes.files && !changes.aggregator) {
+      throw new WorkspaceHttpError(400, "At least one workspace change is required");
+    }
+
+    const saved = await withWorkspaceLock(context, async () => {
+      const current = await readDraft(context);
+      assertWorkspaceRevision(current, body.expected_revision);
+      if (changes.aggregator) {
+        try {
+          changes.aggregator = {
+            timeframes: normalizeAggregatorTimeframes(
+              changes.aggregator.timeframes,
+            ),
+          };
+        } catch (error) {
+          throw new WorkspaceHttpError(
+            400,
+            error instanceof Error ? error.message : "Invalid aggregator timeframes",
+          );
+        }
+      }
+      await writeDraftBatch(context, changes);
+      const draft = await readDraft(context);
+      return { ...draft, ...workspaceRevisionInfo(draft) };
+    });
+    sendJson(response, 200, { saved: true, ...saved }, {
+      etag: quoteEtag(saved.workspace_revision),
+    });
+    return;
+  }
+
   const fileMatch = /^\/workspace\/files\/(indicators|strategy)$/.exec(
     url.pathname,
   );
   if (fileMatch && request.method === "PUT") {
     const body = await readJsonBody(request);
+    assertAllowedKeys(body, ["content"]);
     if (typeof body.content !== "string") {
       sendJson(response, 400, { error: "content must be a string" });
       return;
     }
-    if (Buffer.byteLength(body.content, "utf8") > MAX_SOURCE_BYTES) {
-      sendJson(response, 413, { error: "Source file exceeds the 256 KiB limit" });
-      return;
-    }
-    await writeDraft(fileMatch[1]!, body.content);
-    sendJson(response, 200, { saved: true, file: fileMatch[1] });
+    assertSourceSize(body.content);
+    const expectedRevision = parseIfMatch(request);
+    const saved = await withWorkspaceLock(context, async () => {
+      const current = await readDraft(context);
+      assertWorkspaceRevision(current, expectedRevision);
+      await writeDraft(context.draftDir, fileMatch[1]!, body.content as string);
+      const draft = await readDraft(context);
+      return { ...draft, ...workspaceRevisionInfo(draft) };
+    });
+    sendJson(response, 200, { saved: true, file: fileMatch[1], ...saved }, {
+      etag: quoteEtag(saved.workspace_revision),
+    });
     return;
   }
 
   if (url.pathname === "/workspace/aggregator" && request.method === "PUT") {
     const body = await readJsonBody(request);
-    try {
-      const timeframes = normalizeAggregatorTimeframes(body.timeframes);
+    assertAllowedKeys(body, ["timeframes"]);
+    const expectedRevision = parseIfMatch(request);
+    const saved = await withWorkspaceLock(context, async () => {
+      const current = await readDraft(context);
+      assertWorkspaceRevision(current, expectedRevision);
+      let timeframes: number[];
+      try {
+        timeframes = normalizeAggregatorTimeframes(body.timeframes);
+      } catch (error) {
+        throw new WorkspaceHttpError(
+          400,
+          error instanceof Error ? error.message : "Invalid aggregator timeframes",
+        );
+      }
       await atomicWrite(
-        join(DRAFT_DIR, "aggregator.json"),
+        join(context.draftDir, "aggregator.json"),
         JSON.stringify({ timeframes }),
       );
-      sendJson(response, 200, { saved: true, aggregator: { timeframes } });
-    } catch (error) {
-      sendJson(response, 400, {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Invalid aggregator timeframes",
-      });
-    }
+      const draft = await readDraft(context);
+      return {
+        aggregator: { timeframes },
+        ...workspaceRevisionInfo(draft),
+      };
+    });
+    sendJson(response, 200, { saved: true, ...saved }, {
+      etag: quoteEtag(saved.workspace_revision),
+    });
     return;
   }
 
   if (url.pathname === "/workspace/validate" && request.method === "POST") {
-    const draft = await readDraft();
+    const body = await readJsonBody(request);
+    assertAllowedKeys(body, ["expected_revision"]);
+    if (!isSha256(body.expected_revision)) {
+      throw new WorkspaceHttpError(400, "expected_revision must be a SHA-256 hash");
+    }
+    const snapshot = await withWorkspaceLock(context, async () => {
+      const draft = await readDraft(context);
+      assertWorkspaceRevision(draft, body.expected_revision);
+      return {
+        draft,
+        validatedRevision: workspaceRevisionInfo(draft).workspace_revision,
+      };
+    });
     const errors = await validateSources(
-      draft.indicators,
-      draft.strategy,
-      draft.aggregator.timeframes,
+      snapshot.draft.indicators,
+      snapshot.draft.strategy,
+      snapshot.draft.aggregator.timeframes,
+      context.validationDir,
     );
     sendJson(response, 200, {
+      validated_revision: snapshot.validatedRevision,
       valid: errors.length === 0,
       errors,
     });
@@ -161,6 +315,11 @@ async function route(
 
   if (url.pathname === "/workspace/apply" && request.method === "POST") {
     const body = await readJsonBody(request);
+    assertAllowedKeys(body, ["expected_revision", "idempotency_key", "symbol"]);
+    if (!isSha256(body.expected_revision)) {
+      throw new WorkspaceHttpError(400, "expected_revision must be a SHA-256 hash");
+    }
+    const expectedRevision = body.expected_revision;
     const idempotencyKeyPattern =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (
@@ -175,16 +334,21 @@ async function route(
       typeof body.idempotency_key === "string"
         ? body.idempotency_key
         : randomUUID();
+    const draft = await withWorkspaceLock(context, async () => {
+      const current = await readDraft(context);
+      assertWorkspaceRevision(current, expectedRevision);
+      return current;
+    });
     const symbol =
       typeof body.symbol === "string" && body.symbol.trim()
         ? body.symbol.trim().toUpperCase()
         : await activeSymbol();
     const previousBacktest = await activeBacktest().catch(() => null);
-    const draft = await readDraft();
     const errors = await validateSources(
       draft.indicators,
       draft.strategy,
       draft.aggregator.timeframes,
+      context.validationDir,
     );
     if (errors.length > 0) {
       sendJson(response, 422, { error: "Validation failed", errors });
@@ -196,7 +360,7 @@ async function route(
       draft.strategy,
       draft.aggregator.timeframes,
     );
-    await writeRevision(revisionId, draft);
+    await writeRevision(context.revisionDir, revisionId, draft);
 
     try {
       // Execute the revision smoke test in the isolated validator before
@@ -205,13 +369,17 @@ async function route(
       if (!validation.ok) {
         throw new Error(validation.error ?? "User code validation failed");
       }
-      const backtest = await createBacktest(
-        symbol,
-        revisionId,
-        idempotencyKey,
-      );
+      const backtest = await withWorkspaceLock(context, async () => {
+        const current = await readDraft(context);
+        assertWorkspaceRevision(current, expectedRevision);
+        return createBacktest(symbol, revisionId, idempotencyKey);
+      });
       sendJson(response, 200, { revision_id: revisionId, backtest });
     } catch (error) {
+      if (error instanceof WorkspaceHttpError && error.status === 409) {
+        sendJson(response, 409, { error: error.message });
+        return;
+      }
       // Activation is persisted before Master waits for the Engine's initial
       // state. If that wait or its response times out, reconcile the active
       // backtest before reporting failure so the UI does not roll back only
@@ -240,14 +408,15 @@ async function route(
   sendJson(response, 404, { error: "Workspace route not found" });
 }
 
-async function readDraft(): Promise<WorkspaceDraft> {
-  const aggregator = await readAggregatorDraft();
+async function readDraft(context: WorkspaceContext): Promise<WorkspaceDraft> {
+  const aggregator = await readAggregatorDraft(context.draftDir);
   const [indicators, strategy] = await Promise.all([
     readDraftFile(
+      context.draftDir,
       "indicators",
       createDefaultIndicatorSource(),
     ),
-    readDraftFile("strategy", createDefaultStrategySource()),
+    readDraftFile(context.draftDir, "strategy", createDefaultStrategySource()),
   ]);
   return {
     files: [
@@ -258,6 +427,242 @@ async function readDraft(): Promise<WorkspaceDraft> {
     strategy,
     aggregator,
   };
+}
+
+function workspaceRevisionInfo(draft: WorkspaceDraft): WorkspaceRevisionInfo {
+  const fileHashes = {
+    indicators: sha256(draft.indicators),
+    strategy: sha256(draft.strategy),
+    aggregator: sha256(JSON.stringify({ timeframes: draft.aggregator.timeframes })),
+  };
+  const canonicalEntries = [
+    ["aggregator.json", fileHashes.aggregator],
+    ["indicators.ts", fileHashes.indicators],
+    ["strategy.ts", fileHashes.strategy],
+  ];
+  return {
+    workspace_revision: sha256(JSON.stringify(canonicalEntries)),
+    file_hashes: fileHashes,
+  };
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function isSha256(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+
+function quoteEtag(revision: string): string {
+  return `"${revision}"`;
+}
+
+function parseIfMatch(request: IncomingMessage): string {
+  const value = request.headers["if-match"];
+  if (typeof value !== "string") {
+    throw new WorkspaceHttpError(428, "If-Match workspace revision is required");
+  }
+  const match = /^"([a-f0-9]{64})"$/.exec(value.trim());
+  if (!match) {
+    throw new WorkspaceHttpError(400, "If-Match must contain a strong workspace ETag");
+  }
+  return match[1]!;
+}
+
+function assertWorkspaceRevision(
+  draft: WorkspaceDraft,
+  expectedRevision: unknown,
+): asserts expectedRevision is string {
+  if (
+    !isSha256(expectedRevision) ||
+    workspaceRevisionInfo(draft).workspace_revision !== expectedRevision
+  ) {
+    throw new WorkspaceHttpError(409, "Workspace revision is stale");
+  }
+}
+
+function assertSourceSize(content: string): void {
+  if (Buffer.byteLength(content, "utf8") > MAX_SOURCE_BYTES) {
+    throw new WorkspaceHttpError(413, "Source file exceeds the 256 KiB limit");
+  }
+}
+
+function assertAllowedKeys(
+  value: Record<string, unknown>,
+  allowed: readonly string[],
+  name = "request",
+): void {
+  const unexpected = Object.keys(value).find((key) => !allowed.includes(key));
+  if (unexpected) {
+    throw new WorkspaceHttpError(400, `${name} contains unsupported field: ${unexpected}`);
+  }
+}
+
+async function withWorkspaceLock<T>(
+  context: WorkspaceContext,
+  action: () => Promise<T>,
+): Promise<T> {
+  const previous = context.lock;
+  let release!: () => void;
+  context.lock = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    if (context.unhealthy) {
+      throw new WorkspaceHttpError(
+        503,
+        "Workspace draft is unavailable; restart the workspace service to recover",
+      );
+    }
+    return await action();
+  } finally {
+    release();
+  }
+}
+
+interface DraftTransactionManifest {
+  version: 1;
+  entries: Array<{ name: "indicators.ts" | "strategy.ts" | "aggregator.json"; existed: boolean }>;
+}
+
+async function writeDraftBatch(
+  context: WorkspaceContext,
+  changes: WorkspaceDraftChanges,
+): Promise<void> {
+  const { draftDir } = context;
+  const contents = new Map<string, string>();
+  if (changes.files?.indicators !== undefined) {
+    contents.set("indicators.ts", changes.files.indicators);
+  }
+  if (changes.files?.strategy !== undefined) {
+    contents.set("strategy.ts", changes.files.strategy);
+  }
+  if (changes.aggregator !== undefined) {
+    contents.set(
+      "aggregator.json",
+      JSON.stringify({
+        timeframes: normalizeAggregatorTimeframes(changes.aggregator.timeframes),
+      }),
+    );
+  }
+  if (contents.size === 0) {
+    throw new WorkspaceHttpError(400, "At least one workspace change is required");
+  }
+
+  const transactionDir = join(draftDir, `.txn-${randomUUID()}`);
+  const entries: DraftTransactionManifest["entries"] = [];
+  await mkdir(transactionDir, { recursive: false });
+  let manifestWritten = false;
+  try {
+    for (const [name, content] of contents) {
+      const target = join(draftDir, name);
+      let existed = true;
+      try {
+        const previous = await readFile(target);
+        await writeFile(join(transactionDir, `backup-${name}`), previous, {
+          mode: 0o600,
+        });
+      } catch (error) {
+        if (!isNodeError(error) || error.code !== "ENOENT") throw error;
+        existed = false;
+      }
+      await writeFile(join(transactionDir, `staged-${name}`), content, {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      entries.push({
+        name: name as DraftTransactionManifest["entries"][number]["name"],
+        existed,
+      });
+    }
+
+    const manifest: DraftTransactionManifest = { version: 1, entries };
+    await atomicWrite(
+      join(transactionDir, "manifest.json"),
+      JSON.stringify(manifest),
+    );
+    manifestWritten = true;
+
+    for (const { name } of entries) {
+      await rename(join(transactionDir, `staged-${name}`), join(draftDir, name));
+    }
+    await rm(transactionDir, { recursive: true, force: true });
+  } catch (error) {
+    if (manifestWritten) {
+      try {
+        await rollbackDraftTransaction(draftDir, transactionDir, {
+          version: 1,
+          entries,
+        });
+      } catch (rollbackError) {
+        context.unhealthy = true;
+        throw new Error(
+          `Draft batch failed and rollback requires service recovery: ${
+            rollbackError instanceof Error
+              ? rollbackError.message
+              : "unknown rollback error"
+          }`,
+        );
+      }
+    } else {
+      await rm(transactionDir, { recursive: true, force: true });
+    }
+    throw error;
+  }
+}
+
+async function recoverDraftTransactions(draftDir: string): Promise<void> {
+  const children = await readdir(draftDir, { withFileTypes: true });
+  for (const child of children) {
+    if (!child.isDirectory() || !child.name.startsWith(".txn-")) continue;
+    const transactionDir = join(draftDir, child.name);
+    let manifest: DraftTransactionManifest;
+    try {
+      manifest = JSON.parse(
+        await readFile(join(transactionDir, "manifest.json"), "utf8"),
+      ) as DraftTransactionManifest;
+    } catch (error) {
+      if (isNodeError(error) && error.code === "ENOENT") {
+        await rm(transactionDir, { recursive: true, force: true });
+        continue;
+      }
+      throw new Error(`Could not recover draft transaction ${child.name}`);
+    }
+    if (
+      manifest.version !== 1 ||
+      !Array.isArray(manifest.entries) ||
+      manifest.entries.some(
+        (entry) =>
+          !isRecord(entry) ||
+          !["indicators.ts", "strategy.ts", "aggregator.json"].includes(
+            String(entry.name),
+          ) ||
+          typeof entry.existed !== "boolean",
+      )
+    ) {
+      throw new Error(`Invalid draft transaction manifest ${child.name}`);
+    }
+    await rollbackDraftTransaction(draftDir, transactionDir, manifest);
+  }
+}
+
+async function rollbackDraftTransaction(
+  draftDir: string,
+  transactionDir: string,
+  manifest: DraftTransactionManifest,
+): Promise<void> {
+  for (const entry of [...manifest.entries].reverse()) {
+    const target = join(draftDir, entry.name);
+    if (entry.existed) {
+      const backup = await readFile(join(transactionDir, `backup-${entry.name}`));
+      await atomicWrite(target, backup.toString("utf8"));
+    } else {
+      await rm(target, { force: true });
+    }
+  }
+  await rm(transactionDir, { recursive: true, force: true });
 }
 
 export function createDefaultIndicatorSource(): string {
@@ -285,9 +690,11 @@ function formatTimeframe(minutes: number): string {
   return `${minutes}m`;
 }
 
-async function readAggregatorDraft(): Promise<{ timeframes: number[] }> {
+async function readAggregatorDraft(
+  draftDir: string,
+): Promise<{ timeframes: number[] }> {
   try {
-    const raw = await readFile(join(DRAFT_DIR, "aggregator.json"), "utf8");
+    const raw = await readFile(join(draftDir, "aggregator.json"), "utf8");
     const value: unknown = JSON.parse(raw);
     if (!isRecord(value)) throw new Error("Invalid aggregator draft");
     return { timeframes: normalizeAggregatorTimeframes(value.timeframes) };
@@ -300,11 +707,12 @@ async function readAggregatorDraft(): Promise<{ timeframes: number[] }> {
 }
 
 async function readDraftFile(
+  draftDir: string,
   name: "indicators" | "strategy",
   fallback: string,
 ): Promise<string> {
   try {
-    return await readFile(join(DRAFT_DIR, `${name}.ts`), "utf8");
+    return await readFile(join(draftDir, `${name}.ts`), "utf8");
   } catch (error) {
     if (isNodeError(error) && error.code === "ENOENT") return fallback;
     throw error;
@@ -312,19 +720,21 @@ async function readDraftFile(
 }
 
 async function writeDraft(
+  draftDir: string,
   name: string,
   content: string,
 ): Promise<void> {
-  const destination = join(DRAFT_DIR, `${name}.ts`);
+  const destination = join(draftDir, `${name}.ts`);
   await atomicWrite(destination, content);
 }
 
 async function writeRevision(
+  revisionDir: string,
   revisionId: string,
   draft: WorkspaceDraft,
 ): Promise<void> {
-  const destination = join(REVISION_DIR, revisionId);
-  const temporary = join(REVISION_DIR, `.tmp-${revisionId}-${randomUUID()}`);
+  const destination = join(revisionDir, revisionId);
+  const temporary = join(revisionDir, `.tmp-${revisionId}-${randomUUID()}`);
   await mkdir(temporary, { recursive: true });
   try {
     const [indicatorsJavaScript, strategyJavaScript] = await Promise.all([
@@ -374,6 +784,7 @@ export async function validateSources(
   indicators: string,
   strategy: string,
   aggregatorTimeframes: unknown = DEFAULT_AGGREGATOR_TIMEFRAMES,
+  validationDirectory = DEFAULT_VALIDATION_DIR,
 ): Promise<string[]> {
   let timeframes: number[];
   try {
@@ -386,8 +797,7 @@ export async function validateSources(
   const errors = sourceDiagnostics(indicators, strategy);
   if (errors.length > 0) return errors;
 
-  const directory = join(VALIDATION_DIR, randomUUID());
-  await mkdir(directory, { recursive: true });
+  const directory = await mkdtemp(join(validationDirectory, "validate-"));
   try {
     await Promise.all([
       writeFile(join(directory, "indicators.ts"), indicators, { mode: 0o600 }),
@@ -546,7 +956,7 @@ async function runTypeScriptCheck(directory: string): Promise<string[]> {
     const stderr: Buffer[] = [];
     const timeout = setTimeout(() => {
       child.kill("SIGKILL");
-    }, 15_000);
+    }, TYPE_CHECK_TIMEOUT_MS);
     timeout.unref();
     child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
     child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
@@ -709,7 +1119,7 @@ async function readJsonBody(
   for await (const chunk of request) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     bytes += buffer.length;
-    if (bytes > MAX_SOURCE_BYTES + 1024) {
+    if (bytes > MAX_REQUEST_BYTES) {
       throw new WorkspaceHttpError(413, "Request body exceeds the allowed size");
     }
     chunks.push(buffer);
@@ -720,7 +1130,9 @@ async function readJsonBody(
   } catch {
     throw new WorkspaceHttpError(400, "Request body must be valid JSON");
   }
-  if (!isRecord(value)) throw new Error("Request body must be a JSON object");
+  if (!isRecord(value)) {
+    throw new WorkspaceHttpError(400, "Request body must be a JSON object");
+  }
   return value;
 }
 
@@ -728,10 +1140,12 @@ function sendJson(
   response: ServerResponse,
   statusCode: number,
   body: unknown,
+  headers: Record<string, string> = {},
 ): void {
   response.writeHead(statusCode, {
     "content-type": "application/json; charset=utf-8",
     "cache-control": "no-store",
+    ...headers,
   });
   response.end(JSON.stringify(body));
 }

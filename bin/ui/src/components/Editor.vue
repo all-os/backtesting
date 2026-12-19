@@ -27,8 +27,7 @@ import {
 import {
   applyWorkspace,
   getWorkspaceDraft,
-  saveWorkspaceAggregator,
-  saveWorkspaceFile,
+  saveWorkspaceBatch,
   validateWorkspace,
   WorkspaceError,
   type WorkspaceAggregator,
@@ -324,17 +323,27 @@ async function loadDraft() {
 }
 
 async function persistDraft() {
+  const files: Partial<Record<WorkspaceFileId, string>> = {};
   for (const id of ["indicators", "strategy"] as const) {
-    if (sources[id] === savedSources[id]) continue;
-    await saveWorkspaceFile(id, sources[id]);
-    savedSources[id] = sources[id];
+    if (sources[id] !== savedSources[id]) files[id] = sources[id];
   }
-  const aggregator: WorkspaceAggregator = {
+  const nextAggregator: WorkspaceAggregator = {
     timeframes: normalizeTimeframes(aggregatorTimeframes.value),
   };
-  if (!sameTimeframes(aggregator.timeframes, savedAggregatorTimeframes.value)) {
-    await saveWorkspaceAggregator(aggregator);
-    savedAggregatorTimeframes.value = [...aggregator.timeframes];
+  const aggregatorChanged = !sameTimeframes(
+    nextAggregator.timeframes,
+    savedAggregatorTimeframes.value,
+  );
+  if (Object.keys(files).length > 0 || aggregatorChanged) {
+    await saveWorkspaceBatch(
+      files,
+      aggregatorChanged ? nextAggregator : undefined,
+    );
+    savedSources.indicators = sources.indicators;
+    savedSources.strategy = sources.strategy;
+    if (aggregatorChanged) {
+      savedAggregatorTimeframes.value = [...nextAggregator.timeframes];
+    }
   }
 }
 

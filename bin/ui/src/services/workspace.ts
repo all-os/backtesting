@@ -11,6 +11,12 @@ export interface WorkspaceDraft {
   indicators: string;
   strategy: string;
   aggregator: WorkspaceAggregator;
+  workspace_revision: string;
+  file_hashes: {
+    indicators: string;
+    strategy: string;
+    aggregator: string;
+  };
 }
 
 export interface WorkspaceAggregator {
@@ -21,12 +27,15 @@ export interface WorkspaceAggregator {
 export interface WorkspaceValidation {
   valid: boolean;
   errors: string[];
+  validated_revision: string;
 }
 
 export interface WorkspaceApplyResult {
   revision_id: string;
   backtest: MasterView;
 }
+
+let currentWorkspaceRevision: string | null = null;
 
 export async function loadIndicatorVisuals(
   revisionId: string,
@@ -55,6 +64,11 @@ export async function getWorkspaceDraft(): Promise<WorkspaceDraft> {
     !isRecord(value) ||
     typeof value.indicators !== "string" ||
     typeof value.strategy !== "string" ||
+    !isSha256(value.workspace_revision) ||
+    !isRecord(value.file_hashes) ||
+    !isSha256(value.file_hashes.indicators) ||
+    !isSha256(value.file_hashes.strategy) ||
+    !isSha256(value.file_hashes.aggregator) ||
     !isRecord(value.aggregator) ||
     !Array.isArray(value.aggregator.timeframes) ||
     !value.aggregator.timeframes.every(
@@ -66,6 +80,7 @@ export async function getWorkspaceDraft(): Promise<WorkspaceDraft> {
   const files = Array.isArray(value.files)
     ? value.files.filter(isWorkspaceFile)
     : [];
+  currentWorkspaceRevision = value.workspace_revision;
   return {
     files,
     indicators: value.indicators,
@@ -73,33 +88,72 @@ export async function getWorkspaceDraft(): Promise<WorkspaceDraft> {
     aggregator: {
       timeframes: value.aggregator.timeframes as number[],
     },
+    workspace_revision: value.workspace_revision,
+    file_hashes: {
+      indicators: value.file_hashes.indicators,
+      strategy: value.file_hashes.strategy,
+      aggregator: value.file_hashes.aggregator,
+    },
   };
+}
+
+export async function saveWorkspaceBatch(
+  files: Partial<Record<WorkspaceFileId, string>>,
+  aggregator?: WorkspaceAggregator,
+): Promise<void> {
+  const expectedRevision = await requireWorkspaceRevision();
+  const changes = Object.fromEntries(
+    Object.entries(files).filter(
+      (entry): entry is [WorkspaceFileId, string] =>
+        entry[1] !== undefined,
+    ),
+  ) as Partial<Record<WorkspaceFileId, string>>;
+  if (Object.keys(changes).length === 0 && !aggregator) return;
+
+  const result = await requestJson<WorkspaceRevisionResponse>("/workspace/files", {
+    method: "PUT",
+    body: JSON.stringify({
+      expected_revision: expectedRevision,
+      ...(Object.keys(changes).length > 0 ? { files: changes } : {}),
+      ...(aggregator ? { aggregator } : {}),
+    }),
+  });
+  updateWorkspaceRevision(result);
 }
 
 export async function saveWorkspaceFile(
   file: WorkspaceFileId,
   content: string,
 ): Promise<void> {
+  const expectedRevision = await requireWorkspaceRevision();
   await requestJson(`/workspace/files/${file}`, {
     method: "PUT",
     body: JSON.stringify({ content }),
-  });
+    headers: { "If-Match": `"${expectedRevision}"` },
+  }).then(updateWorkspaceRevision);
 }
 
 export async function saveWorkspaceAggregator(
   aggregator: WorkspaceAggregator,
 ): Promise<void> {
+  const expectedRevision = await requireWorkspaceRevision();
   await requestJson("/workspace/aggregator", {
     method: "PUT",
     body: JSON.stringify(aggregator),
-  });
+    headers: { "If-Match": `"${expectedRevision}"` },
+  }).then(updateWorkspaceRevision);
 }
 
 export async function validateWorkspace(): Promise<WorkspaceValidation> {
-  return requestJson("/workspace/validate", {
+  const expectedRevision = await requireWorkspaceRevision();
+  const result = await requestJson<WorkspaceValidation>("/workspace/validate", {
     method: "POST",
-    body: "{}",
+    body: JSON.stringify({ expected_revision: expectedRevision }),
   });
+  if (result.validated_revision !== expectedRevision) {
+    throw new Error("Engine validated a different workspace revision.");
+  }
+  return result;
 }
 
 export async function applyWorkspace(
@@ -109,6 +163,7 @@ export async function applyWorkspace(
   const body = JSON.stringify({
     ...(symbol ? { symbol } : {}),
     idempotency_key: idempotencyKey,
+    expected_revision: await requireWorkspaceRevision(),
   });
   const request = () =>
     requestJson<WorkspaceApplyResult>("/workspace/apply", {
@@ -134,6 +189,37 @@ export async function applyWorkspace(
       throw error;
     }
   }
+}
+
+async function requireWorkspaceRevision(): Promise<string> {
+  if (!currentWorkspaceRevision) await getWorkspaceDraft();
+  if (!currentWorkspaceRevision) {
+    throw new Error("Workspace revision is unavailable; reload the draft.");
+  }
+  return currentWorkspaceRevision;
+}
+
+interface WorkspaceRevisionResponse {
+  workspace_revision: string;
+  file_hashes: {
+    indicators: string;
+    strategy: string;
+    aggregator: string;
+  };
+}
+
+function updateWorkspaceRevision(value: unknown): void {
+  if (
+    !isRecord(value) ||
+    !isSha256(value.workspace_revision) ||
+    !isRecord(value.file_hashes) ||
+    !isSha256(value.file_hashes.indicators) ||
+    !isSha256(value.file_hashes.strategy) ||
+    !isSha256(value.file_hashes.aggregator)
+  ) {
+    throw new Error("Workspace response did not include a valid revision.");
+  }
+  currentWorkspaceRevision = value.workspace_revision;
 }
 
 async function requestJson<T>(
@@ -176,6 +262,10 @@ export class WorkspaceError extends Error {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isSha256(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 }
 
 function parseIndicatorVisualEntry(

@@ -39,6 +39,17 @@ export default defineConfig({
         target: process.env.WORKSPACE_URL ?? 'http://127.0.0.1:3101',
         changeOrigin: true,
       },
+      '/agent': {
+        target: process.env.AGENT_URL ?? 'http://127.0.0.1:3200',
+        changeOrigin: true,
+        ...(process.env.AGENT_SESSION_TOKEN
+          ? {
+              headers: {
+                authorization: `Bearer ${process.env.AGENT_SESSION_TOKEN}`,
+              },
+            }
+          : {}),
+      },
     },
     fs: {
       allow: [fileURLToPath(new URL('..', import.meta.url))],

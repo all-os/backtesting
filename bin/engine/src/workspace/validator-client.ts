@@ -9,13 +9,16 @@ export interface RevisionValidationResult {
 
 const DEFAULT_SOCKET_PATH = "/run/backtest-validator/launcher.sock";
 const MAX_RESPONSE_BYTES = 1024 * 1024;
-const REQUEST_TIMEOUT_MS = 20_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const MIN_REQUEST_TIMEOUT_MS = 10_000;
+const MAX_REQUEST_TIMEOUT_MS = 300_000;
 
 export async function validateRevisionInSandbox(
   revisionId: string,
   socketPath = process.env.USER_CODE_VALIDATOR_SOCKET ?? DEFAULT_SOCKET_PATH,
 ): Promise<RevisionValidationResult> {
   const body = JSON.stringify({ revision_id: revisionId });
+  const timeoutMs = requestTimeoutMs();
   return new Promise((resolve, reject) => {
     const req = request(
       {
@@ -68,11 +71,27 @@ export async function validateRevisionInSandbox(
     req.once("error", (error) => {
       reject(new Error(`Could not reach the isolated code validator: ${error.message}`));
     });
-    req.setTimeout(REQUEST_TIMEOUT_MS, () => {
+    req.setTimeout(timeoutMs, () => {
       req.destroy(new Error("Isolated code validation timed out"));
     });
     req.end(body);
   });
+}
+
+function requestTimeoutMs(): number {
+  const raw = process.env.USER_CODE_VALIDATOR_TIMEOUT_MS;
+  if (raw === undefined) return DEFAULT_REQUEST_TIMEOUT_MS;
+  const value = Number(raw);
+  if (
+    !Number.isSafeInteger(value) ||
+    value < MIN_REQUEST_TIMEOUT_MS ||
+    value > MAX_REQUEST_TIMEOUT_MS
+  ) {
+    throw new Error(
+      `USER_CODE_VALIDATOR_TIMEOUT_MS must be between ${MIN_REQUEST_TIMEOUT_MS} and ${MAX_REQUEST_TIMEOUT_MS}`,
+    );
+  }
+  return value;
 }
 
 function isRevisionValidationResult(

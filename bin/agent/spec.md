@@ -149,6 +149,20 @@ agente. Usar proveedores simulados en pruebas automatizadas.
   el cliente empresarial. Debe ser local, determinista, no usar credenciales ni
   realizar conexiones de red; sus respuestas de fixture deben identificarse
   claramente como simuladas.
+- El contrato de la interfaz mock y sus fixtures versionados viven en
+  `bin/agent/contracts/company-provider/v1/`. `success.json` es una respuesta
+  simulada de propuesta, `transient-error.json` y `permanent-error.json` prueban
+  la clasificación de errores y `malformed.json` debe rechazarse por esquema.
+- El perfil `production_mock` tiene la generación deshabilitada para uso normal.
+  Solo las pruebas pueden inyectar una fixture concreta; el selector de fixture
+  pertenece al harness de pruebas y nunca se acepta desde el mensaje del usuario
+  ni desde una respuesta del modelo.
+- La interfaz común acepta una solicitud versionada con `request_id`, perfil,
+  idioma, contexto limitado y contrato de salida solicitado. Devuelve una
+  respuesta versionada con `provider_id`, `model_id`, contenido JSON validable o
+  un error tipado. El mock ofrece fixtures fijos para propuesta válida,
+  respuesta malformada, error transitorio y error permanente; no genera texto
+  libre ni inventa una propuesta fuera de los fixtures.
 - En el MVP, no afirmar que producción tiene generación IA real ni enviar código,
   datos o resultados a un servicio externo desde este perfil. Si el mock no puede
   satisfacer una operación, devolver “generación real no configurada” y no usar
@@ -193,15 +207,21 @@ agente. Usar proveedores simulados en pruebas automatizadas.
 El engine ya ofrece estas rutas de workspace en
 `bin/engine/src/workspace/server.ts`:
 
-- `GET /workspace/files`: devuelve borradores de indicadores, estrategia y
-  configuración del agregador.
-- `PUT /workspace/files/indicators` y `PUT /workspace/files/strategy`: guardan
-  el contenido completo del archivo de borrador correspondiente.
-- `PUT /workspace/aggregator`: guarda los timeframes del agregador.
-- `POST /workspace/validate`: comprueba fuentes y tipos de TypeScript; **no**
-  ejecuta el componente generado en el sandbox.
-- `POST /workspace/apply`: valida y aplica una revisión al backtest activo.
-  Puede cambiar el estado activo, por lo que requiere confirmación del usuario.
+- `GET /workspace/files`: devuelve borradores, `workspace_revision`, hashes por
+  archivo y un ETag fuerte entre comillas.
+- `PUT /workspace/files/indicators`, `PUT /workspace/files/strategy` y
+  `PUT /workspace/aggregator`: requieren `If-Match` con el ETag vigente y
+  rechazan revisiones obsoletas con `409`.
+- `PUT /workspace/files`: guarda cambios de varios archivos y, opcionalmente,
+  del agregador como un lote transaccional con `expected_revision`.
+- `POST /workspace/validate` recibe `expected_revision`, valida una instantánea
+  exacta y devuelve `validated_revision`; comprueba fuentes y tipos de TypeScript,
+  pero **no** ejecuta el componente generado en el sandbox.
+- `POST /workspace/apply` requiere `expected_revision`, vuelve a comprobar la
+  revisión antes de activar y puede cambiar el estado activo; requiere
+  confirmación explícita del usuario.
+- Las rutas mutables devuelven `428` cuando falta el `If-Match` requerido,
+  `409` para una revisión obsoleta y `413` si el contenido supera los límites.
 - `GET /master/playback` y `POST /master/playback` (`{"playing": true|false}`):
   consultan y cambian el estado de reproducción del backtest.
 - `POST /master/prev` y `POST /master/next` (`{"idempotency_key": "<UUID>"}`):
@@ -232,10 +252,10 @@ ejecución; las operaciones de cursor también pueden rechazarse durante Finish 
 un replay. En esos casos, informar el motivo y no afirmar que el estado cambió.
 No simular clics.
 
-Las rutas de borrador actuales son compartidas. Antes de permitir sesiones
-concurrentes del agente y la UI, se debe implementar aislamiento de borradores
-por sesión o un mecanismo equivalente de bloqueo y control de revisiones. El
-agente no debe sobrescribir cambios ajenos sin detectarlo y avisar.
+Las rutas de borrador son compartidas. El engine serializa lecturas/escrituras y
+usa control optimista de revisiones; si la revisión base no coincide, devuelve
+`409` sin escribir. Las escrituras por lote usan staging y recuperación tras
+reinicio. El agente no debe sobrescribir cambios ajenos sin detectarlo y avisar.
 
 Para validar código en ejecución sin cambiar el backtest activo, el engine debe
 exponer una operación de validación aislada y sin efectos secundarios. Esta
@@ -253,6 +273,13 @@ En `strategy.ts`, el agente solo puede hacer una modificación acotada cuando el
 usuario la solicita explícitamente y sobre una estrategia existente. No puede
 generar una estrategia completa, reemplazar la existente ni inferir o cambiar
 reglas de trading a partir de una solicitud de indicador.
+
+Se consideran cambios puntuales permitidos: corregir un error de tipos sin
+cambiar semántica; conectar o desconectar un indicador nombrado por el usuario;
+o cambiar un parámetro o regla de entrada/salida que el usuario haya especificado
+explícitamente. La propuesta debe preservar el resto del archivo y su formato
+cuando sea posible. Si el cambio pedido no identifica suficientemente el
+parámetro, indicador o regla, el agente debe aclararlo antes de generar.
 
 Para una edición solicitada de `strategy.ts`, la UI usa el mismo flujo de
 propuesta: resumen del efecto, vista previa, diff completo en **Code** y la
@@ -293,6 +320,11 @@ archivos fuente de la aplicación).
   `Authorization: Bearer`. El token se entrega por el launcher local, vive solo
   en memoria, no se registra ni persiste, y no se aceptan CORS comodín ni
   conexiones remotas directas.
+- En desarrollo, el proxy Vite lee `AGENT_URL` (por defecto
+  `http://127.0.0.1:3200`) y `AGENT_SESSION_TOKEN`; la misma configuración debe
+  entregarse al agente desde el launcher. En despliegues no-Vite, un proxy de
+  origen local debe aplicar las mismas reglas y nunca exponer el listener del
+  agente directamente a la red.
 - El `session_id` es un UUID creado por la UI y queda ligado al token de sesión.
   Toda operación queda asociada a esa sesión; consultar, cancelar o aprobar una
   operación de otra sesión devuelve `404` y no revela si existe.
@@ -317,7 +349,7 @@ archivos fuente de la aplicación).
     `proposal_sha256` y `base_revision`. Rechaza aprobaciones vencidas, ya usadas,
     obsoletas o no asociadas a esa operación.
 - Todas las peticiones y respuestas incluyen `protocol_version`; una versión
-  incompatible, campo desconocido que altere permisos o cuerpo inválido se
+  incompatible, cualquier campo desconocido o cuerpo inválido se
   rechaza sin efectos. El contrato define límites de cuerpo, códigos HTTP (400
   inválida, 401 sin token, 404 recurso no visible para la sesión, 409 conflicto,
   413 cuerpo excesivo y 429 capacidad excedida), errores, idempotencia de
@@ -335,6 +367,11 @@ archivos fuente de la aplicación).
   cómo se representan inserciones, finales de línea y varias ediciones
   coincidentes. El agente no debe escribir en el modelo de Monaco ni en el
   workspace por su cuenta.
+- Calcular `proposal_sha256` como SHA-256 del JSON UTF-8 canónico de la propuesta
+  sin el campo `proposal_sha256`, con claves ordenadas lexicográficamente, sin
+  espacios insignificantes y con los mismos valores/codificación que se envían a
+  la UI. Rechazar ediciones solapadas o duplicadas en un mismo archivo antes de
+  mostrarlas o aplicarlas.
 - La UI debe mostrar el diff completo y aplicar todas las ediciones como una
   operación atómica solo si los hashes y las versiones base siguen coincidiendo
   y el texto esperado no cambió. Si hay una discrepancia, no aplicar ninguna
@@ -361,30 +398,37 @@ archivos fuente de la aplicación).
 
 ### Contrato de las APIs
 
-- La definición de cada ruta, petición, respuesta, rango válido y error debe
-  mantenerse en un esquema versionado (OpenAPI o equivalente) junto al engine.
+- La definición de cada ruta, petición, respuesta, rango válido y error se
+  mantiene en `bin/engine/src/workspace/openapi.json`, versionado junto al
+  engine. El protocolo agente–UI se mantiene en
+  `bin/agent/contracts/ui/v1/openapi.json`.
   Las pruebas del agente deben comprobar sus peticiones y respuestas contra ese
   contrato; evitar mantener una segunda definición divergente en Rust.
 - `GET /workspace/files` debe devolver una `workspace_revision` determinista:
-  SHA-256 de una representación canónica, ordenada por ruta, de los hashes
-  SHA-256 de cada archivo y de la configuración del agregador. También devuelve
-  el hash de cada archivo. Los `PUT` individuales requieren
-  `If-Match: <workspace_revision>`; para guardar más de un archivo se añade
-  `PUT /workspace/files` con `expected_revision` y los contenidos a guardar. El
-  engine compara la revisión y persiste el lote atómicamente. Un conflicto
-  devuelve `409` sin escrituras parciales; una respuesta exitosa devuelve la
-  nueva revisión y hashes.
+  SHA-256 de la serialización JSON canónica del array ordenado
+  `[["aggregator.json", aggregator_sha256], ["indicators.ts", indicators_sha256],
+  ["strategy.ts", strategy_sha256]]`. También devuelve el hash de cada recurso.
+  Los `PUT` individuales requieren
+   `If-Match: "<workspace_revision>"`; sin ese encabezado responden `428`.
+   Para guardar más de un archivo se añade
+  `PUT /workspace/files` con `expected_revision`, los contenidos a guardar y,
+  opcionalmente, la configuración del agregador. El engine compara la revisión y
+  persiste el lote atómicamente. `PUT /workspace/aggregator` también requiere
+  `If-Match`. Un conflicto devuelve `409` sin escrituras parciales; una respuesta
+  exitosa devuelve la nueva revisión y hashes.
 - `POST /workspace/validate` recibe `expected_revision`. Bajo bloqueo, el engine
   comprueba esa revisión y captura una instantánea inmutable antes de validar;
   devuelve `validated_revision`, `valid` y errores estructurados. Si la revisión
   no coincide, responde `409`. `/workspace/apply` requiere la revisión/hash
-  aprobados y los rechaza si el borrador cambió. La UI nunca sobrescribe cambios
-  concurrentes silenciosamente.
+  aprobados en `expected_revision` y los rechaza si el borrador cambió. Antes de
+  activar, el engine vuelve a comprobar la revisión y no activa una aprobación
+  obsoleta. La UI nunca sobrescribe cambios concurrentes silenciosamente.
 - Documentar y versionar por separado el contrato de OpenRouter (solo desarrollo
   y pruebas manuales) y el contrato local de `CompanyApiMock` (sin red, fixtures
-  deterministas). La especificación del futuro contrato empresarial queda como
-  pendiente hasta que la empresa la proporcione. Rechazar respuestas malformadas
-  o incompatibles; no inferir llamadas a herramientas desde texto libre.
+  deterministas en `bin/agent/contracts/company-provider/v1/`). La especificación
+  del futuro contrato empresarial queda como pendiente hasta que la empresa la
+  proporcione. Rechazar respuestas malformadas o incompatibles; no inferir
+  llamadas a herramientas desde texto libre.
 - Informar por separado los resultados de validación estática, ejecución aislada
   y activación. `/workspace/validate` comprueba fuentes y tipos; no demuestra que
   el componente se ejecute correctamente. La ejecución aislada y
@@ -513,8 +557,21 @@ idempotentes.
   requiere acceso remoto, documentar y exigir autenticación, autorización y
   transporte cifrado antes de habilitarlo.
 - No guardar el contenido completo de prompts o respuestas en logs por defecto.
-  Definir retención para operaciones y logs, y permitir eliminar la base de
-  conocimiento local y sus datos derivados.
+  Retener metadatos de operación y logs por un máximo de 30 días; no registrar
+  prompts ni respuestas completos. Permitir borrar los metadatos antes de ese
+  plazo y eliminar la base de conocimiento y sus derivados a petición del usuario.
+- Versionar el esquema SQLite con `PRAGMA user_version`. Aplicar migraciones
+  secuenciales guardadas en `bin/agent/migrations/` y transaccionales al inicio;
+  la versión 1 está en `0001_initial.sql`. Crear cualquier copia temporal con la
+  API de backup de SQLite (incluido WAL), permisos `0600`, y eliminarla al
+  confirmar el éxito. Si una migración falla, hacer rollback/restaurar la última
+  base válida y detener el inicio; si la base tiene una versión más nueva que el
+  binario, no degradarla ni sobrescribirla. El índice de conocimiento es derivado
+  y debe poder reconstruirse desde sus fuentes canónicas.
+- La base no debe guardar prompts ni respuestas completos en la tabla de
+  operaciones: conserva solo hash de la solicitud, etapa, estado, versiones,
+  referencias a resultados y errores saneados. Los resultados privados necesarios
+  para recuperar una propuesta se guardan localmente y caducan con la operación.
 
 ## 9. Requisitos de calidad para indicadores
 
@@ -732,6 +789,15 @@ validación estática.
 30. Las pruebas demuestran que una solicitud para crear un indicador no modifica
     `strategy.ts`; los cambios de estrategia solo se proponen ante una petición
     explícita y puntual, nunca como generación o reemplazo integral.
+35. Los fixtures de `CompanyApiMock` cubren propuesta válida, respuesta
+    malformada, error transitorio y permanente; el mock nunca realiza solicitudes
+    de red y la UI etiqueta todas sus respuestas como simuladas.
+36. Las ediciones de `strategy.ts` se limitan a las categorías permitidas y
+    conservan el código no relacionado; las solicitudes insuficientemente
+    específicas piden aclaración.
+37. Las pruebas verifican la retención máxima de 30 días, el borrado anticipado,
+    la migración SQLite con rollback ante fallo y el rechazo de una base de datos
+    con versión más nueva.
 31. Pruebas UI–agente validan rutas, campos, estados, autorización por token,
     cancelación, expiración e incompatibilidad de versión contra los esquemas
     JSON de `bin/agent/contracts/ui/v1/`.

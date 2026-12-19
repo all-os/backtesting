@@ -1,0 +1,64 @@
+config_version = 1
+active_profile = "development"
+
+[agent]
+listen_host = "127.0.0.1"
+listen_port = 3200
+session_token_env = "AGENT_SESSION_TOKEN"
+max_request_body_bytes = 3211264
+max_user_message_bytes = 16384
+max_provider_response_bytes = 262144
+operation_timeout_seconds = 180
+max_queued_operations = 4
+max_concurrent_heavy_operations = 1
+max_transient_retries = 2
+approval_ttl_seconds = 600
+
+[resources]
+memory_max_bytes = 500000000
+memory_high_bytes = 400000000
+sqlite_cache_bytes = 16777216
+knowledge_db_max_bytes = 1073741824
+
+[knowledge]
+timeout_seconds = 5
+max_retrieved_fragments = 8
+max_fragment_bytes = 8192
+metadata_retention_days = 30
+
+[validation]
+static_validation_timeout_seconds = 30
+isolated_validation_timeout_seconds = 60
+max_source_bytes_per_file = 262144
+
+[privacy]
+remote_generation_consent_default = false
+log_full_prompts = false
+log_full_responses = false
+
+[profiles.development]
+provider = "openrouter"
+remote_generation_enabled = true
+use_synthetic_or_non_sensitive_data = true
+
+[profiles.development.openrouter]
+endpoint = "https://openrouter.ai/api/v1/chat/completions"
+model = "deepseek/deepseek-v4.1-flash-1214"
+api_key_env = "OPENROUTER_API_KEY"
+timeout_seconds = 120
+max_context_tokens = 16000
+max_output_tokens = 4096
+http_referer = "http://localhost"
+x_title = "Backtesting agent test"
+
+[profiles.production_mock]
+provider = "company_api_mock"
+remote_generation_enabled = false
+network_enabled = false
+contract_version = "company-provider.v1"
+fixture_directory = "contracts/company-provider/v1/fixtures"
+
+[storage]
+sqlite_schema_version = 1
+log_retention_days = 30
+allow_user_deletion = true

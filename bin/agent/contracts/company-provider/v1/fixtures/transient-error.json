@@ -1,0 +1,13 @@
+{
+  "contract_version": "company-provider.v1",
+  "request_id": "c1be5b30-f1d3-4f48-84e2-17016c104e25",
+  "provider_id": "company-api-mock",
+  "model_id": "company-api-mock/fixtures-v1",
+  "status": "error",
+  "mock": true,
+  "error": {
+    "code": "mock_transient",
+    "message": "SIMULATED FIXTURE — temporary provider failure.",
+    "retryable": true
+  }
+}

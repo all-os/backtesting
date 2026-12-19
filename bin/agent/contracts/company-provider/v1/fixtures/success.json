@@ -1,0 +1,39 @@
+{
+  "contract_version": "company-provider.v1",
+  "request_id": "c1be5b30-f1d3-4f48-84e2-17016c104e23",
+  "provider_id": "company-api-mock",
+  "model_id": "company-api-mock/fixtures-v1",
+  "status": "success",
+  "mock": true,
+  "fixture_id": "valid-indicator-proposal",
+  "output": {
+    "kind": "proposal",
+    "message": "SIMULATED FIXTURE — no AI inference or network request was performed.",
+    "proposal": {
+      "proposal_id": "c1be5b30-f1d3-4f48-84e2-17016c104e24",
+      "base_revision": "0000000000000000000000000000000000000000000000000000000000000000",
+      "summary": "Deterministic fixture for proposal-contract tests.",
+      "diff": "--- a/indicators.ts\n+++ b/indicators.ts\n@@ -1 +1 @@\n+// SIMULATED FIXTURE",
+      "files": [
+        {
+          "path": "indicators.ts",
+          "base_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+          "monaco_version": 1,
+          "edits": [
+            {
+              "range": {
+                "startLineNumber": 1,
+                "startColumn": 1,
+                "endLineNumber": 1,
+                "endColumn": 1
+              },
+              "expected_text": "",
+              "replacement_text": "// SIMULATED FIXTURE\n"
+            }
+          ]
+        }
+      ],
+      "proposal_sha256": "7ca755a0bc6366e6801979d403071703ca3b793818bd745da150a11bf18a9955"
+    }
+  }
+}

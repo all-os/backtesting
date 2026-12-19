@@ -71,6 +71,23 @@ test("validator client reports isolated runtime diagnostics", async () => {
   }
 });
 
+test("validator client rejects out-of-range timeout configuration", async () => {
+  const previous = process.env.USER_CODE_VALIDATOR_TIMEOUT_MS;
+  process.env.USER_CODE_VALIDATOR_TIMEOUT_MS = "999";
+  try {
+    await assert.rejects(
+      validateRevisionInSandbox(revisionId, "/not-used.sock"),
+      /USER_CODE_VALIDATOR_TIMEOUT_MS must be between 10000 and 300000/,
+    );
+  } finally {
+    if (previous === undefined) {
+      delete process.env.USER_CODE_VALIDATOR_TIMEOUT_MS;
+    } else {
+      process.env.USER_CODE_VALIDATOR_TIMEOUT_MS = previous;
+    }
+  }
+});
+
 async function listenOnSocket(
   handler: RequestListener,
 ): Promise<{
