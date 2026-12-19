@@ -95,6 +95,32 @@ renovación de tokens; tampoco conectarse directamente a proveedores externos ni
 copiar sus credenciales. Mantener una interfaz desacoplada para el cliente de la
 API local de OpenCode y usar un proveedor simulado en pruebas.
 
+### Orquestación de workflows
+
+- En el MVP, implementar el flujo como una máquina de estados explícita en Rust,
+  con el estado necesario persistido en SQLite. No incorporar un framework
+  genérico de agentes o workflows en esta fase.
+- El LLM puede producir propuestas y resultados estructurados, pero no invocar
+  herramientas, endpoints ni comandos arbitrarios. El orquestador valida las
+  respuestas y ejecuta únicamente operaciones permitidas por el contrato.
+- Persistir para cada operación su identificador, versión del formato de estado,
+  etapa, plazos, referencias a los resultados necesarios y, cuando corresponda,
+  la revisión o hash del workspace y las claves de idempotencia. No guardar
+  secretos ni contenido privado innecesario en el estado o los logs.
+- Asociar cada aprobación a la propuesta, revisión y hash exactos que el usuario
+  revisó. Si cambia el contenido relevante antes de ejecutar la acción, invalidar
+  la aprobación y pedir que el usuario revise la nueva propuesta.
+- Después de un reinicio, identificar las operaciones interrumpidas. Reanudar
+  automáticamente solo etapas de lectura o idempotentes. Antes de repetir una
+  operación con efectos externos, consultar su resultado o estado y reutilizar la
+  misma clave de idempotencia; nunca activar automáticamente una revisión.
+- Evaluar Temporal en una fase posterior solo si se necesitan workflows duraderos
+  con esperas prolongadas, varios workers o recuperación distribuida. Si se
+  adopta, ejecutar llamadas externas como Activities y recibir aprobaciones como
+  señales del workflow. El servicio de workflows debe tener límites de recursos
+  propios; guardar en su historial solo los datos mínimos necesarios, prefiriendo
+  referencias a contenido privado almacenado localmente.
+
 ## 5. Integración con el backtester
 
 El engine ya ofrece estas rutas de workspace en
@@ -384,3 +410,11 @@ validación estática.
 15. Pruebas de fallos y recuperación demuestran que el agente conserva el último
     estado válido, no corrompe el índice o los borradores y se degrada de forma
     controlada cuando OpenCode o el engine no están disponibles.
+16. Las pruebas de reinicio demuestran que el agente identifica operaciones
+    interrumpidas, recupera solo etapas seguras y no repite efectos externos ni
+    activa una revisión automáticamente.
+17. Una aprobación pendiente queda invalidada si cambia el hash de la propuesta
+    o la revisión asociada; el agente solicita que el usuario revise el contenido
+    actualizado antes de continuar.
+18. Las pruebas demuestran que una respuesta del LLM no puede ejecutar
+    herramientas, endpoints o comandos fuera de la lista permitida.
