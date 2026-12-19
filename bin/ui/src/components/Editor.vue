@@ -180,31 +180,6 @@ const floatingEditorMenuItems = computed<DropdownMenuItem[][]>(() => {
           })),
         ],
       },
-      {
-        label: "Save",
-        icon: "i-lucide-save",
-        disabled: busy.value || !dirty.value,
-        onSelect: () => {
-          void saveDraft();
-        },
-      },
-      {
-        label: "Validate",
-        icon: "i-lucide-list-checks",
-        disabled: busy.value,
-        onSelect: () => {
-          void validateDraft();
-        },
-      },
-      {
-        label: props.deferApply ? "Save and go back" : "Apply",
-        icon: "i-lucide-play",
-        disabled: busy.value || props.backtestBusy || !hasTimeframes.value,
-        onSelect: () => {
-          if (props.deferApply) void prepareDraft();
-          else void applyDraft();
-        },
-      },
     ]);
   }
   groups.push([
@@ -930,59 +905,60 @@ onUnmounted(() => {
               aria-label="Editor workspace tabs"
             />
             <div class="editor-actions">
+              <template v-if="activeTab === 'code'">
+                <USelect
+                  v-if="!isFloating"
+                  v-model="selectedPreset"
+                  :items="EDITOR_PRESET_OPTIONS"
+                  placeholder="Load preset"
+                  size="xs"
+                  color="neutral"
+                  class="editor-preset-select"
+                  aria-label="Load code preset"
+                  :disabled="busy"
+                />
+                <UButton
+                  size="xs"
+                  color="neutral"
+                  variant="outline"
+                  :loading="busy"
+                  :disabled="busy || !dirty"
+                  @click="saveDraft"
+                >
+                  Save
+                </UButton>
+                <UButton
+                  size="xs"
+                  color="neutral"
+                  variant="outline"
+                  :loading="busy"
+                  :disabled="busy"
+                  @click="validateDraft"
+                >
+                  Validate
+                </UButton>
+                <UButton
+                  v-if="deferApply"
+                  size="xs"
+                  color="primary"
+                  :loading="busy"
+                  :disabled="busy || backtestBusy || !hasTimeframes"
+                  @click="prepareDraft"
+                >
+                  Save and go back
+                </UButton>
+                <UButton
+                  v-else
+                  size="xs"
+                  color="primary"
+                  :loading="busy"
+                  :disabled="busy || backtestBusy || !hasTimeframes"
+                  @click="applyDraft"
+                >
+                  Apply
+                </UButton>
+              </template>
               <template v-if="!isFloating">
-                <template v-if="activeTab === 'code'">
-                  <USelect
-                    v-model="selectedPreset"
-                    :items="EDITOR_PRESET_OPTIONS"
-                    placeholder="Load preset"
-                    size="xs"
-                    color="neutral"
-                    class="editor-preset-select"
-                    aria-label="Load code preset"
-                    :disabled="busy"
-                  />
-                  <UButton
-                    size="xs"
-                    color="neutral"
-                    variant="outline"
-                    :loading="busy"
-                    :disabled="busy || !dirty"
-                    @click="saveDraft"
-                  >
-                    Save
-                  </UButton>
-                  <UButton
-                    size="xs"
-                    color="neutral"
-                    variant="outline"
-                    :loading="busy"
-                    :disabled="busy"
-                    @click="validateDraft"
-                  >
-                    Validate
-                  </UButton>
-                  <UButton
-                    v-if="deferApply"
-                    size="xs"
-                    color="primary"
-                    :loading="busy"
-                    :disabled="busy || backtestBusy || !hasTimeframes"
-                    @click="prepareDraft"
-                  >
-                    Save and go back
-                  </UButton>
-                  <UButton
-                    v-else
-                    size="xs"
-                    color="primary"
-                    :loading="busy"
-                    :disabled="busy || backtestBusy || !hasTimeframes"
-                    @click="applyDraft"
-                  >
-                    Apply
-                  </UButton>
-                </template>
                 <UButton
                   type="button"
                   size="xs"
