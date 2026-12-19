@@ -49,7 +49,7 @@ const FLOATING_SIZE_OPTIONS: {
   icon: string;
 }[] = [
   { value: "medium", label: "Medium", icon: "i-lucide-square" },
-  { value: "large", label: "Large", icon: "i-lucide-maximize-2" },
+  { value: "large", label: "Large", icon: "i-lucide-circle" },
 ];
 const FLOATING_SIZE_DIMENSIONS: Record<
   FloatingSize,
