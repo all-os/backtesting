@@ -1208,7 +1208,7 @@ onUnmounted(() => {
   align-items: stretch;
   justify-content: space-between;
   gap: 8px;
-  padding: 0 10px 0 14px;
+  padding: 0 10px;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-surface);
 }
