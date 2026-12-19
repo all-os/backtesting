@@ -5,10 +5,15 @@ import type { AgentProposal } from "@/services/agent";
 defineProps<{
   proposal: AgentProposal;
   source: string;
+  pending?: boolean;
+  cancelDisabled?: boolean;
+  applyDisabled?: boolean;
 }>();
 
 const emit = defineEmits<{
   "view-in-code": [];
+  "cancel-proposal": [];
+  "apply-proposal": [];
 }>();
 </script>
 
@@ -19,6 +24,12 @@ const emit = defineEmits<{
         <p class="proposal-message-title">Propuesta de indicadores</p>
         <p class="proposal-message-summary">{{ proposal.summary }}</p>
       </div>
+    </div>
+    <AgentProposalPreview
+      :source="source"
+      :expected-revision="proposal.base_revision"
+    />
+    <div class="proposal-message-actions">
       <UButton
         type="button"
         size="xs"
@@ -28,13 +39,30 @@ const emit = defineEmits<{
         :disabled="!source"
         @click="emit('view-in-code')"
       >
-        View in Code
+        Code
       </UButton>
+      <div v-if="pending" class="proposal-decision-actions">
+        <UButton
+          type="button"
+          size="xs"
+          color="neutral"
+          variant="ghost"
+          :disabled="cancelDisabled"
+          @click="emit('cancel-proposal')"
+        >
+          Cancel
+        </UButton>
+        <UButton
+          type="button"
+          size="xs"
+          color="primary"
+          :disabled="applyDisabled"
+          @click="emit('apply-proposal')"
+        >
+          Apply
+        </UButton>
+      </div>
     </div>
-    <AgentProposalPreview
-      :source="source"
-      :expected-revision="proposal.base_revision"
-    />
   </div>
 </template>
 
@@ -70,5 +98,21 @@ const emit = defineEmits<{
   color: var(--color-muted);
   font-size: var(--text-chart-legend);
   line-height: var(--text-chart-legend--line-height);
+}
+
+.proposal-message-actions {
+  display: flex;
+  width: min(100%, 760px);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: -4px auto 0;
+}
+
+.proposal-decision-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
 }
 </style>

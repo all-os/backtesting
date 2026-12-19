@@ -1824,61 +1824,43 @@ onUnmounted(() => {
                   v-if="part.type === 'text' && message.proposal"
                   :proposal="message.proposal"
                   :source="sourceForAgentMessage(message)"
+                  :pending="
+                    pendingAgentProposal?.proposal.proposal_id ===
+                    message.proposal.proposal_id
+                  "
+                  :cancel-disabled="
+                    agentStatus !== 'ready' ||
+                    busy ||
+                    pendingAgentProposal?.approvalRecorded
+                  "
+                  :apply-disabled="
+                    agentStatus !== 'ready' || busy || backtestBusy
+                  "
                   @view-in-code="viewProposalInCode(message)"
+                  @cancel-proposal="cancelAgentProposal"
+                  @apply-proposal="applyAgentProposal"
                 />
               </template>
             </UChatMessages>
             <div class="agent-chat-footer">
               <UAlert
-                v-if="pendingAgentProposal || proposalUndo"
+                v-if="proposalUndo"
                 color="info"
                 variant="subtle"
                 :title="
-                  pendingAgentProposal
-                    ? 'Indicator proposal ready'
-                    : proposalUndo?.undone
-                      ? 'Indicator proposal undone'
-                      : 'Indicator proposal applied'
+                  proposalUndo.undone
+                    ? 'Indicator proposal undone'
+                    : 'Indicator proposal applied'
                 "
                 :description="
-                  pendingAgentProposal
-                    ? 'Review the diff. Apply saves the proposal and activates it in Master.'
-                    : proposalUndo?.undone
-                      ? 'The previous backtest revision and editor code have been restored.'
-                      : 'The proposal is active in Master. Undo it to restore the previous revision.'
+                  proposalUndo.undone
+                    ? 'The previous backtest revision and editor code have been restored.'
+                    : 'The proposal is active in Master. Undo it to restore the previous revision.'
                 "
               >
                 <template #actions>
                   <div class="agent-proposal-actions">
-                    <template v-if="pendingAgentProposal">
-                      <UButton
-                        type="button"
-                        size="xs"
-                        color="neutral"
-                        variant="ghost"
-                        :disabled="
-                          agentStatus !== 'ready' ||
-                          busy ||
-                          pendingAgentProposal.approvalRecorded
-                        "
-                        @click="cancelAgentProposal"
-                      >
-                        Cancel
-                      </UButton>
-                      <UButton
-                        type="button"
-                        size="xs"
-                        color="primary"
-                        :disabled="
-                          agentStatus !== 'ready' || busy || backtestBusy
-                        "
-                        @click="applyAgentProposal"
-                      >
-                        Apply
-                      </UButton>
-                    </template>
                     <UButton
-                      v-else
                       type="button"
                       size="xs"
                       color="neutral"
