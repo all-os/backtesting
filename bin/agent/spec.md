@@ -279,6 +279,14 @@ corrección financiera. Cuando haya una referencia conocida, añadir pruebas de
 casos normales, bordes y valores esperados; mostrar claramente qué no se pudo
 verificar.
 
+Para las pruebas automatizadas de indicadores TypeScript, usar Vitest para
+comprobar vectores de referencia y resultados esperados, y fast-check para
+pruebas basadas en propiedades y generación de casos límite. Estas herramientas
+deben estar aprobadas y el código generado solo puede ejecutarse mediante el
+validador aislado del engine. Hasta que esa validación aislada esté disponible,
+no ejecutar el código generado para probarlo y comunicar que solo se realizó
+validación estática.
+
 ## 10. Recursos y operación
 
 - **Presupuesto del agente:** máximo de 500 MB (500 000 000 bytes) para el
