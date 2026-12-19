@@ -261,8 +261,8 @@ async function createPreview(): Promise<void> {
 }
 
 .preview-chart {
-  flex: 0 0 230px;
-  height: 230px;
-  min-height: 230px;
+  flex: 0 0 420px;
+  height: 420px;
+  min-height: 420px;
 }
 </style>

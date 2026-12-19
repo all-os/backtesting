@@ -72,13 +72,18 @@ pub(crate) fn spawn_operation(task: OperationTask) {
                 true,
             ),
         };
+        let result_ttl_seconds = if outcome.status == "awaiting_user" {
+            config.agent.proposal_ttl_seconds
+        } else {
+            config.agent.approval_ttl_seconds
+        };
         let finished = store.finish(
             &operation_id,
             outcome.status,
             outcome.stage,
             outcome.result.as_ref(),
             outcome.error.as_ref(),
-            config.agent.approval_ttl_seconds,
+            result_ttl_seconds,
         );
         if finished.is_ok() {
             memory_agent.observe_after_operation(config.clone(), store.clone());

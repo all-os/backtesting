@@ -733,7 +733,7 @@ impl Store {
         let interrupted = {
             let mut statement = transaction.prepare(
                 "SELECT operation_id, session_id FROM operations
-                 WHERE status IN ('queued','running','awaiting_user')",
+                 WHERE status IN ('queued','running')",
             )?;
             statement
                 .query_map([], |row| {
@@ -743,15 +743,19 @@ impl Store {
         };
         transaction.execute(
             "UPDATE approvals SET status='invalidated'
-             WHERE status IN ('pending','recorded')",
+             WHERE status IN ('pending','recorded')
+               AND operation_id IN (
+                 SELECT operation_id FROM operations
+                 WHERE status IN ('queued','running')
+               )",
             [],
         )?;
         transaction.execute(
             "UPDATE operations SET status='failed', stage='interrupted',
-             error_code='agent_restarted',
-             error_message='Operation interrupted by agent restart',
-             updated_at=?1, last_progress_at=?1
-             WHERE status IN ('queued','running','awaiting_user')",
+              error_code='agent_restarted',
+              error_message='Operation interrupted by agent restart',
+              updated_at=?1, last_progress_at=?1
+              WHERE status IN ('queued','running')",
             [unix_now()],
         )?;
         for (operation_id, session_id) in interrupted {
@@ -763,6 +767,38 @@ impl Store {
                 "Operation interrupted by agent restart",
             )?;
         }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn extend_pending_proposal_ttl(&self, ttl_seconds: u64) -> Result<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction()?;
+        let ttl_seconds = ttl_seconds.min(i64::MAX as u64) as i64;
+        transaction.execute(
+            "UPDATE operations
+             SET deadline_at=MAX(deadline_at, updated_at + ?1)
+             WHERE status='awaiting_user'
+               AND EXISTS (
+                 SELECT 1 FROM operation_results
+                 WHERE operation_results.operation_id=operations.operation_id
+               )",
+            [ttl_seconds],
+        )?;
+        transaction.execute(
+            "UPDATE operation_results
+             SET expires_at=MAX(
+               expires_at,
+               (SELECT operations.updated_at + ?1
+                FROM operations
+                WHERE operations.operation_id=operation_results.operation_id
+                  AND operations.status='awaiting_user')
+             )
+             WHERE operation_id IN (
+               SELECT operation_id FROM operations WHERE status='awaiting_user'
+             )",
+            [ttl_seconds],
+        )?;
         transaction.commit()?;
         Ok(())
     }
@@ -1629,7 +1665,7 @@ mod tests {
     }
 
     #[test]
-    fn proposal_expiration_uses_approval_ttl_not_operation_timeout() {
+    fn proposal_expiration_uses_review_ttl_not_operation_timeout() {
         let temp = std::env::temp_dir().join(format!("agent-ttl-{}.sqlite3", uuid::Uuid::new_v4()));
         let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
         let session_id = uuid::Uuid::new_v4().to_string();
@@ -1656,14 +1692,97 @@ mod tests {
                 "awaiting_user",
                 Some(&serde_json::json!({"kind": "proposal"})),
                 None,
-                600,
+                86_400,
             )
             .unwrap();
         let operation = store
             .get_operation(&session_id, &operation_id)
             .unwrap()
             .unwrap();
-        assert!(operation.deadline_at >= unix_now() + 590);
+        assert!(operation.deadline_at >= unix_now() + 86_390);
+        drop(store);
+        remove_database_files(&temp);
+    }
+
+    #[test]
+    fn pending_proposals_survive_agent_restart_and_running_operations_fail() {
+        let temp =
+            std::env::temp_dir().join(format!("agent-restart-{}.sqlite3", uuid::Uuid::new_v4()));
+        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let proposal_operation_id = uuid::Uuid::new_v4().to_string();
+        let running_operation_id = uuid::Uuid::new_v4().to_string();
+        store.create_session(&session_id).unwrap();
+
+        for operation_id in [&proposal_operation_id, &running_operation_id] {
+            store
+                .create_operation(
+                    operation_id,
+                    &session_id,
+                    &uuid::Uuid::new_v4().to_string(),
+                    &"c".repeat(64),
+                    unix_now() + 600,
+                    "development",
+                    "openrouter",
+                    "test-model",
+                    "openrouter.chat-completions.v1",
+                    "workspace.v1",
+                    "",
+                )
+                .unwrap();
+        }
+
+        let proposal = json!({
+            "proposal_id": uuid::Uuid::new_v4().to_string(),
+            "proposal_sha256": "d".repeat(64),
+            "base_revision": "e".repeat(64),
+            "summary": "New indicator",
+            "diff": "diff",
+            "files": [],
+        });
+        store
+            .finish(
+                &proposal_operation_id,
+                "awaiting_user",
+                "awaiting_user",
+                Some(&json!({
+                    "kind": "proposal",
+                    "message": "Proposal ready.",
+                    "proposal": proposal,
+                    "generated_code": "export function createIndicators() {}",
+                    "base_content": "export function createIndicators() { return []; }",
+                })),
+                None,
+                600,
+            )
+            .unwrap();
+        store.mark_running(&running_operation_id).unwrap();
+
+        store.extend_pending_proposal_ttl(86_400).unwrap();
+        store.interrupted_operations().unwrap();
+        store.cleanup_expired(30).unwrap();
+
+        let pending = store
+            .get_operation(&session_id, &proposal_operation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(pending.status, "awaiting_user");
+        assert!(pending.result.is_some());
+        assert!(pending.deadline_at >= unix_now() + 86_390);
+
+        let interrupted = store
+            .get_operation(&session_id, &running_operation_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(interrupted.status, "failed");
+
+        let (_, transcript) = store.current_session_transcript().unwrap().unwrap();
+        let proposal_message = transcript
+            .iter()
+            .find(|message| message.get("proposal").is_some())
+            .unwrap();
+        assert_eq!(proposal_message["proposal_state"], "pending");
+
         drop(store);
         remove_database_files(&temp);
     }

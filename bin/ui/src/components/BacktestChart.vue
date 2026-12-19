@@ -1171,6 +1171,7 @@ onBeforeUnmount(() => {
 <template>
   <UCard
     class="timeframe-chart-card"
+    :class="{ 'timeframe-chart-card--preview': previewMode }"
     variant="subtle"
     :ui="{
       root: 'h-full min-h-[220px] overflow-hidden',
@@ -1289,6 +1290,11 @@ onBeforeUnmount(() => {
 .backtest-chart-main {
   flex: 1 0 220px;
   min-height: 180px;
+}
+
+.timeframe-chart-card--preview .backtest-chart-main {
+  flex: 1 0 320px;
+  min-height: 280px;
 }
 
 .indicator-pane {

@@ -60,6 +60,7 @@ pub async fn run() -> Result<()> {
             None
         };
     let memory_agent = subagents::memory::MemoryAgent::new(memory_store, embedding_client);
+    store.extend_pending_proposal_ttl(config.agent.proposal_ttl_seconds)?;
     store.interrupted_operations()?;
     let metadata_retention_days = config
         .knowledge

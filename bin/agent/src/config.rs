@@ -34,7 +34,13 @@ pub struct AgentConfig {
     pub max_queued_operations: usize,
     pub max_concurrent_heavy_operations: usize,
     pub max_transient_retries: u8,
+    #[serde(default = "default_proposal_ttl_seconds")]
+    pub proposal_ttl_seconds: u64,
     pub approval_ttl_seconds: u64,
+}
+
+fn default_proposal_ttl_seconds() -> u64 {
+    86_400
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -201,6 +207,7 @@ impl Config {
             || self.agent.max_transient_retries != 2
             || self.agent.approval_ttl_seconds < 60
             || self.agent.approval_ttl_seconds > 3600
+            || !(60..=604_800).contains(&self.agent.proposal_ttl_seconds)
         {
             bail!("agent limits are missing or outside their supported ranges");
         }
@@ -435,6 +442,9 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
         let config = Config::load(&path);
         assert!(config.is_ok(), "{config:?}");
+        let config = config.unwrap();
+        assert_eq!(config.agent.proposal_ttl_seconds, 86_400);
+        assert_eq!(config.agent.approval_ttl_seconds, 600);
     }
 
     #[test]
@@ -449,5 +459,14 @@ mod tests {
         assert!(config.validate().is_ok());
         assert!(!config.memory.embeddings_enabled);
         assert!(!config.memory.auto_learn_from_sessions);
+    }
+
+    #[test]
+    fn config_without_proposal_ttl_uses_the_24_hour_default() {
+        let contents = include_str!("../config.example.toml")
+            .replace("proposal_ttl_seconds = 86400\n", "");
+        let config: Config = toml::from_str(&contents).unwrap();
+        assert!(config.validate().is_ok());
+        assert_eq!(config.agent.proposal_ttl_seconds, 86_400);
     }
 }

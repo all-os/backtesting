@@ -13,7 +13,10 @@ operation_timeout_seconds = 600
 max_queued_operations = 4
 max_concurrent_heavy_operations = 1
 max_transient_retries = 2
+# Time to complete the application after the user approves a proposal.
 approval_ttl_seconds = 600
+# Time a proposal remains available for review.
+proposal_ttl_seconds = 86400
 
 [resources]
 memory_max_bytes = 500000000
