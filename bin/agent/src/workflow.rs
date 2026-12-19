@@ -9,6 +9,7 @@ use crate::{
     config::Config,
     provider::{self, ProviderError},
     store::{OperationErrorRow, Store},
+    subagents,
     tools::{
         backtest_status,
         playback::{self, PlaybackAction},
@@ -272,7 +273,7 @@ async fn run_playback_intent_fallback(
         _ => return Ok(playback_clarification(&request.locale)),
     };
     store.update_stage(operation_id, "intent", 15)?;
-    let classification = provider::classify_playback_intent(
+    let classification = subagents::interpret_playback_intent(
         provider_config,
         &api_key,
         &request.locale,
