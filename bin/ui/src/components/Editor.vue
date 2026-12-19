@@ -564,6 +564,7 @@ function beginPointerGesture(
   event: PointerEvent,
   cursor: string,
   onMove: (deltaX: number, deltaY: number) => void,
+  onEnd?: () => void,
 ) {
   if (event.button !== 0) return;
   resizeCleanup?.();
@@ -583,6 +584,7 @@ function beginPointerGesture(
     document.body.style.cursor = previousCursor;
     document.body.style.userSelect = previousUserSelect;
     resizeCleanup = undefined;
+    onEnd?.();
   };
   window.addEventListener("pointermove", onPointerMove);
   window.addEventListener("pointerup", onPointerUp);
@@ -612,11 +614,42 @@ function startFloatingMove(event: PointerEvent) {
 
   const startTop = floatingPanel.top;
   const startRight = floatingPanel.right;
-  beginPointerGesture(event, "grabbing", (deltaX, deltaY) => {
-    floatingPanel.top = startTop + deltaY;
-    floatingPanel.right = startRight - deltaX;
-    clampFloatingPanel();
-  });
+  let nextTop = startTop;
+  let nextRight = startRight;
+  let dragFrame: number | undefined;
+  const rootStyle = document.documentElement.style;
+  const maxTop = Math.max(8, window.innerHeight - floatingPanel.height - 8);
+  const maxRight = Math.max(8, window.innerWidth - floatingPanel.width - 8);
+
+  beginPointerGesture(
+    event,
+    "grabbing",
+    (deltaX, deltaY) => {
+      nextTop = Math.max(8, Math.min(maxTop, startTop + deltaY));
+      nextRight = Math.max(8, Math.min(maxRight, startRight - deltaX));
+      if (dragFrame !== undefined) return;
+
+      dragFrame = requestAnimationFrame(() => {
+        dragFrame = undefined;
+        rootStyle.setProperty("--editor-floating-drag-x", `${startRight - nextRight}px`);
+        rootStyle.setProperty("--editor-floating-drag-y", `${nextTop - startTop}px`);
+      });
+    },
+    () => {
+      if (dragFrame !== undefined) cancelAnimationFrame(dragFrame);
+      dragFrame = undefined;
+      rootStyle.setProperty("--editor-floating-drag-x", `${startRight - nextRight}px`);
+      rootStyle.setProperty("--editor-floating-drag-y", `${nextTop - startTop}px`);
+      floatingPanel.top = nextTop;
+      floatingPanel.right = nextRight;
+      void nextTick(() => {
+        requestAnimationFrame(() => {
+          rootStyle.removeProperty("--editor-floating-drag-x");
+          rootStyle.removeProperty("--editor-floating-drag-y");
+        });
+      });
+    },
+  );
 }
 
 function onWindowResize() {
@@ -835,6 +868,8 @@ onUnmounted(() => {
   document.documentElement.style.removeProperty("--editor-floating-right");
   document.documentElement.style.removeProperty("--editor-floating-width");
   document.documentElement.style.removeProperty("--editor-floating-height");
+  document.documentElement.style.removeProperty("--editor-floating-drag-x");
+  document.documentElement.style.removeProperty("--editor-floating-drag-y");
   editorInstance?.dispose();
   sdkTypes?.dispose();
   for (const model of models.values()) model.dispose();
@@ -1403,6 +1438,10 @@ onUnmounted(() => {
   min-height: 0 !important;
   max-height: calc(100dvh - 16px) !important;
   border-radius: 12px !important;
+  translate:
+    var(--editor-floating-drag-x, 0px)
+    var(--editor-floating-drag-y, 0px);
+  will-change: translate;
 }
 
 .code-pane {
