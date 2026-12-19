@@ -1259,7 +1259,7 @@ onUnmounted(() => {
   min-height: 24px;
   align-items: stretch;
   margin-bottom: 8px;
-  padding: 4px 10px 0;
+  padding: 6px 10px 0;
   border-bottom: 1px solid var(--color-border);
   background: var(--color-featured-surface);
 }
