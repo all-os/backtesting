@@ -23,7 +23,7 @@ import Muuri from "muuri";
 import BacktestChart from "@/components/BacktestChart.vue";
 import BacktestReport from "@/components/BacktestReport.vue";
 import { useBacktestStore } from "@/stores/backtest";
-import { isMainIndicatorPane } from "@open-charts/visual";
+import { isMainChartPane } from "@/utils/chartPane";
 import {
   applyWorkspace,
   getWorkspaceDraft,
@@ -116,7 +116,7 @@ const indicatorPaneCounts = computed(() => {
   const paneIdsByTimeframe = new Map<string, Set<string>>();
   for (const entry of store.indicatorVisuals) {
     const paneId = entry.visual.paneId;
-    if (!paneId || isMainIndicatorPane(paneId)) continue;
+    if (!paneId || isMainChartPane(paneId)) continue;
     const paneIds = paneIdsByTimeframe.get(entry.timeframe) ?? new Set<string>();
     paneIds.add(paneId);
     paneIdsByTimeframe.set(entry.timeframe, paneIds);

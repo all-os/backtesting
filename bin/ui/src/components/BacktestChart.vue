@@ -23,11 +23,9 @@ import {
   createChartSeries,
   type OhlcvBar,
 } from "@backtest-chart";
-import {
-  isMainIndicatorPane,
-  type IndicatorVisual,
-} from "@open-charts/visual";
+import type { IndicatorVisual } from "@open-charts/visual";
 import type { AggregatedOhlcvBar } from "@/services/aggregateOhlcv";
+import { isMainChartPane } from "@/utils/chartPane";
 import type {
   ExecutionIntent,
   IndicatorMarker,
@@ -97,7 +95,7 @@ const indicatorPanes = computed<IndicatorPane[]>(() => {
     if (
       entry.timeframe !== props.timeframe ||
       paneId === undefined ||
-      isMainIndicatorPane(paneId) ||
+      isMainChartPane(paneId) ||
       panes.has(paneId)
     ) {
       continue;
@@ -644,7 +642,7 @@ function syncIndicatorSeries(): void {
       if (registeredSeries.has(key)) continue;
       const paneId = descriptor.visual?.paneId ?? "price";
       const targetChart =
-        isMainIndicatorPane(paneId)
+        isMainChartPane(paneId)
           ? chart.value
           : indicatorPaneCharts.get(paneId);
       if (!targetChart) continue;
