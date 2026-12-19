@@ -1,5 +1,6 @@
 mod api;
 mod config;
+mod embeddings;
 mod engine_validation;
 mod knowledge;
 mod provider;
@@ -44,6 +45,7 @@ pub async fn run() -> Result<()> {
         .unwrap_or_else(|| PathBuf::from("bin/agent/memory/data/memory.sqlite3"));
     let memory_store = MemoryStore::open(&memory_db_path)
         .with_context(|| format!("could not open {}", memory_db_path.display()))?;
+    let embedding_client = embeddings::EmbeddingClient::new(&config.memory)?;
     store.interrupted_operations()?;
     let metadata_retention_days = config
         .knowledge
@@ -63,6 +65,7 @@ pub async fn run() -> Result<()> {
         session_token,
         store,
         memory_store,
+        embedding_client,
     )));
 
     let memory = resources::memory_limit_status(&config.resources);

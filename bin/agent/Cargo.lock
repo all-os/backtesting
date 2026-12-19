@@ -130,6 +130,7 @@ dependencies = [
  "anyhow",
  "rusqlite",
  "serde",
+ "sha2",
  "uuid",
 ]
 

@@ -28,6 +28,15 @@ max_fragment_bytes = 8192
 metadata_retention_days = 30
 max_source_bytes_per_file = 262144
 
+[memory]
+embeddings_enabled = false
+embedding_endpoint = "http://127.0.0.1:3210/v1/embeddings"
+embedding_model_id = "BAAI/bge-m3"
+embedding_model_revision = "5617a9f61b028005a4858fdac845db406aefb181"
+embedding_dimensions = 1024
+embedding_timeout_seconds = 5
+minimum_similarity = 0.35
+
 [validation]
 static_validation_timeout_seconds = 30
 isolated_validation_timeout_seconds = 60

@@ -9,6 +9,7 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::{
     config::Config,
+    embeddings::EmbeddingClient,
     store::Store,
     utils::unix_now,
     workflow::{self, OperationRequest},
@@ -20,6 +21,7 @@ pub(crate) struct OperationTask {
     pub(crate) config: Arc<Config>,
     pub(crate) store: Store,
     pub(crate) memory_store: MemoryStore,
+    pub(crate) embedding_client: Option<EmbeddingClient>,
     pub(crate) heavy_operations: Arc<Semaphore>,
     pub(crate) cancellations: CancellationRegistry,
     pub(crate) operation_id: String,
@@ -34,6 +36,7 @@ pub(crate) fn spawn_operation(task: OperationTask) {
             config,
             store,
             memory_store,
+            embedding_client,
             heavy_operations,
             cancellations,
             operation_id,
@@ -58,6 +61,7 @@ pub(crate) fn spawn_operation(task: OperationTask) {
                 config.clone(),
                 store.clone(),
                 memory_store.clone(),
+                embedding_client.clone(),
                 operation_id.clone(),
                 request,
                 cancel_receiver,

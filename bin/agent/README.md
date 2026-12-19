@@ -73,6 +73,43 @@ provider prompt, so only save non-sensitive information that may be shared with
 the configured provider. The `/agent/v1/data` deletion endpoint removes both
 the agent database contents and the separate memory database.
 
+### Optional semantic memory search
+
+FTS5 remains enabled and is the fallback. To also use multilingual semantic
+search, the agent can call a separate, loopback-only embedding service. Its
+model and revision are configured under `[memory]`; they are independent of
+`[profiles.development.openrouter]`. The default is disabled so the agent's
+500 MB resource budget is not unexpectedly exceeded.
+
+The included service uses a pinned BAAI/bge-m3 revision. BGE-M3 is a large model
+and needs several GB of disk and RAM, so run it in a separate process with its
+own resource limits—not inside the agent's 500 MB cgroup. The first launch
+downloads model files from Hugging Face; subsequent launches use the local
+cache. For example:
+
+```sh
+python3 -m venv "$HOME/.venvs/backtesting-memory"
+"$HOME/.venvs/backtesting-memory/bin/python" -m pip install \
+  -r bin/agent/memory/requirements-embeddings.txt
+"$HOME/.venvs/backtesting-memory/bin/python" \
+  bin/agent/memory/embedding_service.py
+```
+
+Then set `memory.embeddings_enabled = true` in `bin/agent/config.toml` and start
+the agent. Keep the configured model ID, revision, and dimensions aligned with
+the service. The service listens only on `127.0.0.1:3210`, accepts the
+OpenAI-style `/v1/embeddings` request used by the agent (including a revision
+field to verify the pinned model), and does not log input text.
+
+On first semantic retrieval, existing memories are embedded in bounded batches
+and their vectors are saved in SQLite. New and edited memories are embedded on
+save. If the service is unavailable, memory writes and retrieval continue with
+FTS5. The hybrid result merges lexical and vector rankings; `minimum_similarity`
+can be tuned under `[memory]`. Changing the LLM does not invalidate embeddings
+or trigger reindexing. Changing the embedding model or revision causes a
+separate vector index to be generated for that model; vectors are never compared
+across different model revisions.
+
 ## Memory limits
 
 The agent reports whether its current cgroups v2 `memory.max` and `memory.high`

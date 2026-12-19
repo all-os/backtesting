@@ -10,6 +10,8 @@ pub struct Config {
     pub agent: AgentConfig,
     pub resources: ResourceConfig,
     pub knowledge: KnowledgeConfig,
+    #[serde(default)]
+    pub memory: MemoryConfig,
     pub validation: ValidationConfig,
     pub privacy: PrivacyConfig,
     pub profiles: ProfilesConfig,
@@ -52,6 +54,32 @@ pub struct KnowledgeConfig {
     pub max_fragment_bytes: usize,
     pub metadata_retention_days: u64,
     pub max_source_bytes_per_file: usize,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryConfig {
+    pub embeddings_enabled: bool,
+    pub embedding_endpoint: String,
+    pub embedding_model_id: String,
+    pub embedding_model_revision: String,
+    pub embedding_dimensions: usize,
+    pub embedding_timeout_seconds: u64,
+    pub minimum_similarity: f32,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            embeddings_enabled: false,
+            embedding_endpoint: "http://127.0.0.1:3210/v1/embeddings".to_owned(),
+            embedding_model_id: "BAAI/bge-m3".to_owned(),
+            embedding_model_revision: "5617a9f61b028005a4858fdac845db406aefb181".to_owned(),
+            embedding_dimensions: 1024,
+            embedding_timeout_seconds: 5,
+            minimum_similarity: 0.35,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -215,6 +243,31 @@ impl Config {
             30,
             "knowledge.timeout_seconds",
         )?;
+        validate_local_url(&self.memory.embedding_endpoint, "memory.embedding_endpoint")?;
+        if self.memory.embedding_model_id.trim().is_empty()
+            || self.memory.embedding_model_id.len() > 256
+            || self.memory.embedding_model_revision.trim().is_empty()
+            || self.memory.embedding_model_revision.len() > 256
+        {
+            bail!("memory embedding model metadata is invalid");
+        }
+        in_range(
+            self.memory.embedding_dimensions,
+            1,
+            4096,
+            "memory.embedding_dimensions",
+        )?;
+        in_range(
+            self.memory.embedding_timeout_seconds,
+            1,
+            30,
+            "memory.embedding_timeout_seconds",
+        )?;
+        if !self.memory.minimum_similarity.is_finite()
+            || !(0.0..=1.0).contains(&self.memory.minimum_similarity)
+        {
+            bail!("memory.minimum_similarity must be between 0 and 1");
+        }
         if self.knowledge.metadata_retention_days > 30 || self.storage.log_retention_days > 30 {
             bail!("metadata and log retention cannot exceed 30 days");
         }
@@ -377,5 +430,19 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
         let config = Config::load(&path);
         assert!(config.is_ok(), "{config:?}");
+    }
+
+    #[test]
+    fn legacy_config_without_memory_section_defaults_to_fts_only() {
+        let contents = include_str!("../config.example.toml");
+        let legacy_contents = contents.replace(
+            "[memory]\nembeddings_enabled = false\nembedding_endpoint = \"http://127.0.0.1:3210/v1/embeddings\"\nembedding_model_id = \"BAAI/bge-m3\"\nembedding_model_revision = \"5617a9f61b028005a4858fdac845db406aefb181\"\nembedding_dimensions = 1024\nembedding_timeout_seconds = 5\nminimum_similarity = 0.35\n\n",
+            "",
+        );
+        assert_ne!(legacy_contents, contents);
+        assert!(!legacy_contents.contains("[memory]"));
+        let config: Config = toml::from_str(&legacy_contents).unwrap();
+        assert!(config.validate().is_ok());
+        assert!(!config.memory.embeddings_enabled);
     }
 }
