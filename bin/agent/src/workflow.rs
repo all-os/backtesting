@@ -1,4 +1,5 @@
 use anyhow::Result;
+use backtesting_memory::MemoryStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -55,6 +56,7 @@ pub struct WorkflowOutcome {
 pub async fn run(
     config: Arc<Config>,
     store: Store,
+    memory_store: MemoryStore,
     operation_id: String,
     request: OperationRequest,
     mut cancellation: watch::Receiver<bool>,
@@ -109,7 +111,15 @@ pub async fn run(
                 .await
             }
             IntentAnalysis::IndicatorAssistant => {
-                run_generation(&config, &store, &operation_id, &request, &mut cancellation).await
+                run_generation(
+                    &config,
+                    &store,
+                    &memory_store,
+                    &operation_id,
+                    &request,
+                    &mut cancellation,
+                )
+                .await
             }
             IntentAnalysis::Clarification => Ok(playback_clarification(&request.locale)),
         }
@@ -287,6 +297,7 @@ fn playback_clarification(locale: &str) -> WorkflowOutcome {
 async fn run_generation(
     config: &Config,
     store: &Store,
+    memory_store: &MemoryStore,
     operation_id: &str,
     request: &OperationRequest,
     cancellation: &mut watch::Receiver<bool>,
@@ -386,6 +397,20 @@ async fn run_generation(
         .into_iter()
         .filter(|fragment| !contains_secret_material(fragment))
         .collect();
+    let memories = match memory_store.search(&request.session_id, &request.message, 4, 8192) {
+        Ok(memories) => memories
+            .into_iter()
+            .filter(|memory| {
+                !contains_secret_material(&memory.title)
+                    && !contains_secret_material(&memory.content)
+            })
+            .map(|memory| format!("{}\n{}", memory.title, memory.content))
+            .collect(),
+        Err(_) => {
+            eprintln!("local memory retrieval failed; generation will continue without memories");
+            Vec::new()
+        }
+    };
     // Read the credential only after the fixed development profile, request,
     // source snapshot, and secret checks have passed.
     let api_key = match std::env::var(&config.profiles.development.openrouter.api_key_env) {
@@ -450,6 +475,7 @@ async fn run_generation(
             candidate_content.clone(),
             validation_errors.clone(),
             fragments.clone(),
+            memories.clone(),
             max_response_bytes,
             max_context_tokens,
         );

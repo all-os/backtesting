@@ -169,6 +169,157 @@
         }
       }
     },
+    "/agent/v1/memories": {
+      "get": {
+        "operationId": "listMemories",
+        "summary": "List memories saved for this session",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved memories.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createMemory",
+        "summary": "Save a user-confirmed memory",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryWriteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Memory saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          }
+        }
+      }
+    },
+    "/agent/v1/memories/{memory_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/MemoryId"
+        }
+      ],
+      "put": {
+        "operationId": "updateMemory",
+        "summary": "Update a saved memory",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryWriteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Memory updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteMemory",
+        "summary": "Delete a saved memory",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Memory deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteDataResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/agent/v1/data": {
       "delete": {
         "operationId": "deleteLocalAgentData",
@@ -224,6 +375,15 @@
     "parameters": {
       "OperationId": {
         "name": "operation_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "MemoryId": {
+        "name": "memory_id",
         "in": "path",
         "required": true,
         "schema": {
@@ -907,6 +1067,103 @@
           },
           "deleted": {
             "const": true
+          }
+        }
+      },
+      "MemoryWriteRequest": {
+        "type": "object",
+        "description": "Explicitly saved memory. Relevant memories may be included in remote indicator-generation prompts; do not save sensitive content.",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "session_id",
+          "title",
+          "content"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "UTF-8 byte limit enforced by the agent: 256 bytes."
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "UTF-8 byte limit enforced by the agent: 4096 bytes."
+          }
+        }
+      },
+      "MemoryRecord": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "content",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "integer"
+          }
+        }
+      },
+      "MemoryResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "memory"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/MemoryRecord"
+          }
+        }
+      },
+      "MemoryListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "memories"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "memories": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/MemoryRecord"
+            }
           }
         }
       },

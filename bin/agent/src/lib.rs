@@ -11,6 +11,7 @@ mod utils;
 mod workflow;
 
 use anyhow::{Context, Result};
+use backtesting_memory::MemoryStore;
 use std::{env, net::SocketAddr, path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
 
@@ -38,6 +39,11 @@ pub async fn run() -> Result<()> {
         config.resources.sqlite_cache_bytes,
         config.resources.knowledge_db_max_bytes,
     )?;
+    let memory_db_path = env::var_os("AGENT_MEMORY_DATABASE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("bin/agent/memory/data/memory.sqlite3"));
+    let memory_store = MemoryStore::open(&memory_db_path)
+        .with_context(|| format!("could not open {}", memory_db_path.display()))?;
     store.interrupted_operations()?;
     let metadata_retention_days = config
         .knowledge
@@ -56,6 +62,7 @@ pub async fn run() -> Result<()> {
         config.clone(),
         session_token,
         store,
+        memory_store,
     )));
 
     let memory = resources::memory_limit_status(&config.resources);

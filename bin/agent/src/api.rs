@@ -1,12 +1,13 @@
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, Request, State, rejection::BytesRejection},
+    extract::{DefaultBodyLimit, Path, Query, Request, State, rejection::BytesRejection},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
+use backtesting_memory::{MAX_CONTENT_BYTES, MAX_TITLE_BYTES, MemoryStore};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,7 +22,7 @@ use crate::{
     config::Config,
     store::{CreateOperation, OperationRow, Store},
     subagents::{self, CancellationRegistry, OperationTask},
-    utils::{sha256_hex, unix_now, validate_sha256},
+    utils::{contains_secret_material, sha256_hex, unix_now, validate_sha256},
     workflow::{self, OperationRequest},
 };
 
@@ -30,6 +31,7 @@ pub struct AppState {
     pub config: Arc<Config>,
     token: Arc<str>,
     store: Store,
+    memory_store: MemoryStore,
     bound_session: Arc<Mutex<Option<String>>>,
     cancellations: CancellationRegistry,
     enqueue_lock: Arc<AsyncMutex<()>>,
@@ -37,12 +39,13 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(config: Config, token: String, store: Store) -> Self {
+    pub fn new(config: Config, token: String, store: Store, memory_store: MemoryStore) -> Self {
         let permits = config.agent.max_concurrent_heavy_operations;
         Self {
             config: Arc::new(config),
             token: Arc::from(token),
             store,
+            memory_store,
             bound_session: Arc::new(Mutex::new(None)),
             cancellations: Arc::new(Mutex::new(HashMap::new())),
             enqueue_lock: Arc::new(AsyncMutex::new(())),
@@ -82,6 +85,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(
             "/agent/v1/operations/{operation_id}/approval",
             post(submit_approval),
+        )
+        .route("/agent/v1/memories", get(list_memories).post(create_memory))
+        .route(
+            "/agent/v1/memories/{memory_id}",
+            put(update_memory).delete(delete_memory),
         )
         .route("/agent/v1/data", axum::routing::delete(delete_user_data))
         .layer(DefaultBodyLimit::max(max_request_bytes))
@@ -202,6 +210,7 @@ async fn create_operation(
     subagents::spawn_operation(OperationTask {
         config: state.config.clone(),
         store: state.store.clone(),
+        memory_store: state.memory_store.clone(),
         heavy_operations: state.heavy_operations.clone(),
         cancellations: state.cancellations.clone(),
         operation_id: operation_id.clone(),
@@ -344,6 +353,172 @@ struct DeleteDataRequest {
     session_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemorySessionQuery {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemoryWriteRequest {
+    protocol_version: String,
+    session_id: String,
+    title: String,
+    content: String,
+}
+
+async fn list_memories(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<MemorySessionQuery>,
+) -> Response {
+    if Uuid::parse_str(&query.session_id).is_err() {
+        return ApiError::bad_request("session_id must be a UUID").into_response();
+    }
+    if let Err(error) = state.bind_session(&query.session_id) {
+        return error.into_response();
+    }
+    match state.memory_store.list(&query.session_id) {
+        Ok(memories) => Json(json!({
+            "protocol_version": "1",
+            "memories": memories,
+        }))
+        .into_response(),
+        Err(_) => ApiError::internal("Could not read agent memories").into_response(),
+    }
+}
+
+async fn create_memory(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    let body = match extract_body(body) {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    if !is_json(&headers) {
+        return ApiError::bad_request("Content-Type must be application/json").into_response();
+    }
+    let request: MemoryWriteRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => {
+            return ApiError::bad_request("Memory body is invalid or contains unknown fields")
+                .into_response();
+        }
+    };
+    if let Some(error) = validate_memory_request(&request) {
+        return error.into_response();
+    }
+    if let Err(error) = state.bind_session(&request.session_id) {
+        return error.into_response();
+    }
+    match state
+        .memory_store
+        .create(&request.session_id, &request.title, &request.content)
+    {
+        Ok(memory) => (
+            StatusCode::CREATED,
+            Json(json!({"protocol_version": "1", "memory": memory})),
+        )
+            .into_response(),
+        Err(error) if error.to_string().contains("limit reached") => {
+            ApiError::conflict("The session memory limit has been reached").into_response()
+        }
+        Err(error) if error.to_string().contains("size limit") => {
+            ApiError::conflict("The memory database has reached its size limit").into_response()
+        }
+        Err(_) => ApiError::internal("Could not save agent memory").into_response(),
+    }
+}
+
+async fn update_memory(
+    State(state): State<Arc<AppState>>,
+    Path(memory_id): Path<String>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    if Uuid::parse_str(&memory_id).is_err() {
+        return ApiError::not_found().into_response();
+    }
+    let body = match extract_body(body) {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
+    if !is_json(&headers) {
+        return ApiError::bad_request("Content-Type must be application/json").into_response();
+    }
+    let request: MemoryWriteRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(_) => {
+            return ApiError::bad_request("Memory body is invalid or contains unknown fields")
+                .into_response();
+        }
+    };
+    if let Some(error) = validate_memory_request(&request) {
+        return error.into_response();
+    }
+    if let Err(error) = state.bind_session(&request.session_id) {
+        return error.into_response();
+    }
+    match state.memory_store.update(
+        &request.session_id,
+        &memory_id,
+        &request.title,
+        &request.content,
+    ) {
+        Ok(Some(memory)) => {
+            Json(json!({"protocol_version": "1", "memory": memory})).into_response()
+        }
+        Ok(None) => ApiError::not_found().into_response(),
+        Err(error) if error.to_string().contains("size limit") => {
+            ApiError::conflict("The memory database has reached its size limit").into_response()
+        }
+        Err(_) => ApiError::internal("Could not update agent memory").into_response(),
+    }
+}
+
+async fn delete_memory(
+    State(state): State<Arc<AppState>>,
+    Path(memory_id): Path<String>,
+    Query(query): Query<MemorySessionQuery>,
+) -> Response {
+    if Uuid::parse_str(&memory_id).is_err() || Uuid::parse_str(&query.session_id).is_err() {
+        return ApiError::not_found().into_response();
+    }
+    if let Err(error) = state.bind_session(&query.session_id) {
+        return error.into_response();
+    }
+    match state.memory_store.delete(&query.session_id, &memory_id) {
+        Ok(true) => Json(json!({"protocol_version": "1", "deleted": true})).into_response(),
+        Ok(false) => ApiError::not_found().into_response(),
+        Err(_) => ApiError::internal("Could not delete agent memory").into_response(),
+    }
+}
+
+fn validate_memory_request(request: &MemoryWriteRequest) -> Option<ApiError> {
+    if request.protocol_version != "1" || Uuid::parse_str(&request.session_id).is_err() {
+        return Some(ApiError::bad_request(
+            "Memory fields do not match protocol version 1",
+        ));
+    }
+    if request.title.trim().is_empty()
+        || request.title.len() > MAX_TITLE_BYTES
+        || request.content.trim().is_empty()
+        || request.content.len() > MAX_CONTENT_BYTES
+    {
+        return Some(ApiError::bad_request(
+            "Memory title or content is empty or exceeds its byte limit",
+        ));
+    }
+    if contains_secret_material(&format!("{}\n{}", request.title, request.content)) {
+        return Some(ApiError::bad_request(
+            "Likely credential material cannot be saved as memory",
+        ));
+    }
+    None
+}
+
 async fn delete_user_data(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -374,8 +549,25 @@ async fn delete_user_data(
     if let Err(error) = state.bind_session(&request.session_id) {
         return error.into_response();
     }
+    let _enqueue_guard = state.enqueue_lock.lock().await;
+    match state.store.count_active_operations() {
+        Ok(0) => {}
+        Ok(_) => {
+            return ApiError::conflict("Active operations must finish before deleting agent data")
+                .into_response();
+        }
+        Err(_) => {
+            return ApiError::internal("Could not inspect active agent operations").into_response();
+        }
+    }
     match state.store.delete_user_data() {
         Ok(()) => {
+            if state.memory_store.clear_all().is_err() {
+                return ApiError::internal(
+                    "Agent records were deleted but memory cleanup failed; retry deletion",
+                )
+                .into_response();
+            }
             if let Ok(mut bound) = state.bound_session.lock() {
                 *bound = None;
             }
@@ -570,10 +762,13 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config.example.toml");
         let config = Config::load(&config_path).unwrap();
         let db_path = std::env::temp_dir().join(format!("agent-api-{}.db", Uuid::new_v4()));
+        let memory_db_path =
+            std::env::temp_dir().join(format!("agent-api-memory-{}.db", Uuid::new_v4()));
         Arc::new(AppState::new(
             config,
             "t".repeat(48),
             Store::open(&db_path, 4_194_304, 64 * 1024 * 1024).unwrap(),
+            MemoryStore::open(&memory_db_path).unwrap(),
         ))
     }
 
@@ -682,6 +877,165 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(invisible.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn memories_support_scoped_crud_and_reject_secret_material() {
+        let session_id = Uuid::new_v4().to_string();
+        let app = router(test_state());
+        let saved = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/agent/v1/memories")
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "protocol_version": "1",
+                            "session_id": session_id,
+                            "title": "Indicator preference",
+                            "content": "Prefer Wilder smoothing for RSI."
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(saved.status(), StatusCode::CREATED);
+        let saved: Value =
+            serde_json::from_slice(&axum::body::to_bytes(saved.into_body(), 4096).await.unwrap())
+                .unwrap();
+        let memory_id = saved["memory"]["id"].as_str().unwrap().to_owned();
+
+        let listed = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/agent/v1/memories?session_id={session_id}"))
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(listed.status(), StatusCode::OK);
+        let listed: Value = serde_json::from_slice(
+            &axum::body::to_bytes(listed.into_body(), 4096)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(listed["memories"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["memories"][0]["id"], memory_id);
+
+        let other_session = Uuid::new_v4();
+        let isolated = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/agent/v1/memories?session_id={other_session}"))
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(isolated.status(), StatusCode::NOT_FOUND);
+
+        let updated = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri(format!("/agent/v1/memories/{memory_id}"))
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "protocol_version": "1",
+                            "session_id": session_id,
+                            "title": "Updated preference",
+                            "content": "Prefer a 14 period RSI."
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.status(), StatusCode::OK);
+
+        let secret = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/agent/v1/memories")
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "protocol_version": "1",
+                            "session_id": session_id,
+                            "title": "Credential",
+                            "content": "api_key = abcdefghijklmnop"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(secret.status(), StatusCode::BAD_REQUEST);
+
+        let deleted = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri(format!(
+                        "/agent/v1/memories/{memory_id}?session_id={session_id}"
+                    ))
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn delete_agent_data_also_clears_the_separate_memory_database() {
+        let state = test_state();
+        let session_id = Uuid::new_v4().to_string();
+        state
+            .memory_store
+            .create(&session_id, "Preference", "Use a 14 period RSI.")
+            .unwrap();
+        let app = router(state.clone());
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/agent/v1/data")
+                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(
+                        json!({
+                            "protocol_version": "1",
+                            "session_id": session_id
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(state.memory_store.list(&session_id).unwrap().is_empty());
     }
 
     #[tokio::test]

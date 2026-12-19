@@ -4,6 +4,7 @@ use std::{
     time::Duration,
 };
 
+use backtesting_memory::MemoryStore;
 use tokio::sync::{Semaphore, watch};
 
 use crate::{
@@ -18,6 +19,7 @@ pub(crate) type CancellationRegistry = Arc<Mutex<HashMap<String, watch::Sender<b
 pub(crate) struct OperationTask {
     pub(crate) config: Arc<Config>,
     pub(crate) store: Store,
+    pub(crate) memory_store: MemoryStore,
     pub(crate) heavy_operations: Arc<Semaphore>,
     pub(crate) cancellations: CancellationRegistry,
     pub(crate) operation_id: String,
@@ -31,6 +33,7 @@ pub(crate) fn spawn_operation(task: OperationTask) {
         let OperationTask {
             config,
             store,
+            memory_store,
             heavy_operations,
             cancellations,
             operation_id,
@@ -54,6 +57,7 @@ pub(crate) fn spawn_operation(task: OperationTask) {
             workflow::run(
                 config.clone(),
                 store.clone(),
+                memory_store.clone(),
                 operation_id.clone(),
                 request,
                 cancel_receiver,

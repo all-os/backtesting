@@ -21,6 +21,7 @@ pub(crate) fn spawn_generate(
     candidate_content: String,
     validation_errors: Vec<String>,
     knowledge: Vec<String>,
+    memories: Vec<String>,
     max_response_bytes: usize,
     max_context_tokens: u32,
 ) {
@@ -38,6 +39,7 @@ pub(crate) fn spawn_generate(
             &candidate_content,
             &validation_errors,
             &knowledge,
+            &memories,
             max_response_bytes,
             max_context_tokens,
         )

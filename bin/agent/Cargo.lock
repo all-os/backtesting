@@ -109,6 +109,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "backtesting-memory",
  "chrono",
  "openrouter-rs",
  "reqwest",
@@ -119,6 +120,16 @@ dependencies = [
  "tokio",
  "toml",
  "tower",
+ "uuid",
+]
+
+[[package]]
+name = "backtesting-memory"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "rusqlite",
+ "serde",
  "uuid",
 ]
 

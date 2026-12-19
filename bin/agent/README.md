@@ -28,7 +28,8 @@ when the agent exits; do not put it in TOML, source files, browser storage, or
 persistent logs. In the development profile, indicator generation can send the
 user message, the current `indicators.ts`, and relevant local engine/TA-Lib
 references. If validation fails, repair attempts also send the generated
-candidate and Engine diagnostics. Playback intent fallback sends only the user
+candidate and Engine diagnostics. Relevant, user-saved memories may also be sent
+during indicator generation. Playback intent fallback sends only the user
 message. Neither flow sends market data or backtest results. The UI displays the
 provider and the types of data that may be sent.
 OpenRouter transport failures and non-success HTTP statuses are logged to
@@ -46,6 +47,19 @@ default. Set `AGENT_DATABASE` to use another local path. Database files are
 created with mode `0600`; migration backups use SQLite's backup API and are
 removed after a successful migration. Never put the database in a shared or
 web-served directory.
+
+User memories use a separate Rust crate and SQLite/FTS5 database under
+`bin/agent/memory/`. The default database path is
+`bin/agent/memory/data/memory.sqlite3`; set `AGENT_MEMORY_DATABASE` to override
+it. The database is created with mode `0600` inside a private data directory
+and is excluded from version control.
+Memories are only stored through the authenticated memory API; the agent does
+not automatically persist conversation transcripts. The API supports listing,
+creating, updating, and deleting memories. When relevant memories are retrieved
+for indicator generation, their title and content are included in the remote
+provider prompt, so only save non-sensitive information that may be shared with
+the configured provider. The `/agent/v1/data` deletion endpoint removes both
+the agent database contents and the separate memory database.
 
 ## Memory limits
 
@@ -69,7 +83,8 @@ warning-only mode as meeting the memory acceptance criterion.
   Master query (without sending status, market data, or results to a provider),
   persist explicit proposal approvals, and index prioritized local engine
   TypeScript, TA-Lib C/header/API/license references, Markdown, and JSON
-  knowledge sources in SQLite/FTS5.
+  knowledge sources in SQLite/FTS5. User-curated memories are isolated in
+  `bin/agent/memory/` and are retrieved separately from source knowledge.
 - Every operation first runs the structured `intent` subagent in its own Tokio
   task. The Master then dispatches to the `status`, `playback`, or `indicators`
   subagent, each implemented under `src/subagents/<name>/` and run as a separate
@@ -100,7 +115,7 @@ generator.
 ## Checks
 
 ```sh
-cargo test --manifest-path bin/agent/Cargo.toml
+cargo test --manifest-path bin/agent/Cargo.toml --workspace
 cd bin/ui && npm run build
 ```
 
