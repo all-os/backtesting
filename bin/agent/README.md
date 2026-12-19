@@ -75,8 +75,13 @@ or reopen them. Session analyses run only in the enabled development
 remote-generation profile, skip transcripts containing likely credentials, and
 send bounded transcript excerpts plus existing memories to the configured
 provider. The subagent extracts durable preferences and confirmed error
-corrections, and can update or remove obsolete memories. Analysis progress is
-recorded separately so unchanged sessions are not repeatedly sent.
+corrections. It pays special attention to explicit cases where the user says the
+agent did something different from what was requested, and saves the correction
+when it expresses a reusable, domain-scoped rule for future indicator or strategy
+creation. Strategy-related preferences can be learned from discussion, but this
+does not enable strategy generation or editing. The subagent can update or remove
+obsolete memories. Analysis progress is recorded separately so unchanged
+sessions are not repeatedly sent.
 
 Relevant memories are also included in remote indicator-generation prompts and,
 when enabled, are sent to OpenRouter for embeddings. Therefore session analysis
