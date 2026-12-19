@@ -4,8 +4,9 @@
 
 Agente local para ayudar al usuario a crear y validar componentes TypeScript del
 backtester mediante instrucciones en lenguaje natural. El razonamiento y la
-generación de código pueden usar un LLM remoto; el agente, su configuración y
-su memoria técnica se ejecutan localmente en el VPS o PC del usuario.
+generación de código usan inicialmente un modelo gratuito a través de la API de
+una instancia local de OpenCode; el agente y su memoria técnica se ejecutan en
+el VPS o PC del usuario.
 
 El agente es una herramienta de asistencia para backtesting. La validación
 técnica de un componente no garantiza su rentabilidad ni constituye
@@ -39,8 +40,11 @@ asesoramiento financiero.
   concurrentes.
 - **Orquestación:** motor ligero propio en Rust, responsable del flujo, permisos,
   límites, cancelación y registro de resultados.
-- **LLM:** proveedor y modelo remotos configurables. El proveedor/modelo gratuito
-  actual es una opción de desarrollo, no una dependencia fija del diseño.
+- **LLM:** integración inicial con la API local de OpenCode y el modelo gratuito
+  que tenga configurado el usuario. Mantener proveedor y modelo configurables
+  para permitir alternativas futuras. La instancia y la configuración de
+  OpenCode son específicas del usuario; no se presupone una clave compartida de
+  la aplicación.
 - **Memoria técnica:** SQLite con FTS5 para recuperar código, plantillas,
   especificaciones y documentación.
 - **Análisis de TypeScript:** Tree-sitter para extraer estructuras y símbolos.
@@ -51,6 +55,14 @@ asesoramiento financiero.
 El agente debe tratar la API del engine como contrato. No debe duplicar en Rust
 la validación ni asumir que el validador del engine puede enlazarse como una
 librería Rust.
+
+La autenticación y gestión de credenciales para proveedores de IA quedan fuera
+de esta fase. El agente debe usar la instancia local de OpenCode ya configurada
+por el usuario y no implementar login, captura o almacenamiento de credenciales,
+OAuth, gestión de claves ni renovación de tokens. No debe conectarse directamente
+a proveedores externos ni copiar sus credenciales: OpenCode gestiona esa
+configuración. Mantener una interfaz desacoplada para el cliente LLM y usar un
+proveedor simulado en pruebas.
 
 ## 4. Integración con el backtester
 
@@ -129,11 +141,17 @@ idempotentes.
 
 - El agente solo puede leer las fuentes necesarias para la solicitud y escribir
   en el workspace autorizado.
-- El código fuente, los datos de mercado, credenciales y resultados privados no
-  se envían al proveedor remoto salvo que sea necesario y esté permitido por la
-  configuración. Enviar el contexto mínimo; no incluir secretos.
-- Guardar credenciales fuera del código y de la base de conocimiento; no
-  registrarlas en logs.
+- El código fuente, los datos de mercado y los resultados privados solo se
+  envían a través de la instancia local de OpenCode cuando el usuario haya
+  habilitado y configurado el uso del modelo. Enviar el contexto mínimo.
+- Las credenciales pertenecen al usuario y nunca se incluyen en prompts,
+  archivos indexados o logs. La autenticación y las credenciales de proveedores
+  se gestionan fuera del agente, en OpenCode; no introducir claves compartidas
+  ni persistir secretos en esta fase.
+- Si OpenCode no está disponible o el usuario no tiene un modelo habilitado, el
+  agente debe abstenerse de llamar a la IA y comunicar que la generación no está
+  disponible. No debe cambiar a otro proveedor ni habilitar el uso
+  implícitamente.
 - Tratar respuestas del LLM, archivos indexados y dependencias como entradas no
   confiables. No ejecutar comandos arbitrarios sugeridos por el modelo.
 - Ejecutar cualquier código generado únicamente mediante el validador aislado
