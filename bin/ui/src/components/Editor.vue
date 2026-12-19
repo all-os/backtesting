@@ -234,13 +234,6 @@ const floatingEditorMenuItems = computed<DropdownMenuItem[][]>(() => {
       },
     ]);
   }
-  groups.push([
-    {
-      label: "Dock editor",
-      icon: "i-lucide-panel-right",
-      onSelect: toggleFloating,
-    },
-  ]);
   return groups;
 });
 
@@ -1456,7 +1449,7 @@ onUnmounted(() => {
                 />
               </template>
               <UDropdownMenu
-                v-else
+                v-else-if="activeTab === 'code'"
                 :items="floatingEditorMenuItems"
                 size="xs"
                 :content="{ align: 'end', side: 'bottom', sideOffset: 6 }"
@@ -1506,6 +1499,18 @@ onUnmounted(() => {
                 :variant="floatingSize === option.value ? 'solid' : 'outline'"
                 :aria-pressed="floatingSize === option.value"
                 @click="setFloatingSize(option.value)"
+              />
+              <UButton
+                type="button"
+                size="xs"
+                square
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-move-diagonal-2"
+                :ui="{ leadingIcon: 'size-3' }"
+                aria-label="Dock editor"
+                title="Dock editor"
+                @click="toggleFloating"
               />
             </div>
           </div>
