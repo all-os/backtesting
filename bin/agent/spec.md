@@ -13,9 +13,10 @@
 
 Agente local para ayudar al usuario a crear y validar componentes TypeScript del
 backtester mediante instrucciones en lenguaje natural. El razonamiento y la
-generación de código usan inicialmente un modelo gratuito a través de la API de
-una instancia local de OpenCode; el agente y su memoria técnica se ejecutan en
-el VPS o PC del usuario.
+generación de código usan el modelo que el usuario haya habilitado en la API de
+una instancia local de OpenCode; puede ser gratuito o tener disponibilidad
+limitada y la inferencia puede ejecutarse en la nube. El agente y su memoria
+técnica se ejecutan en el VPS o PC del usuario.
 
 El agente es una herramienta de asistencia para backtesting. La validación
 técnica de un componente no garantiza su rentabilidad ni constituye
@@ -47,9 +48,10 @@ asesoramiento financiero.
 
 - Generar y modificar **indicadores TypeScript** compatibles con el contrato
   actual del engine.
-- Proponer cambios en el código del editor, incluyendo inserciones, reemplazos
-  y eliminaciones de líneas en `indicators.ts` y `strategy.ts`. La generación
-  integral de estrategias sigue fuera del MVP.
+- El único contenido que el agente puede proponer para modificar son los archivos
+  existentes `indicators.ts` y `strategy.ts`, mediante inserciones, reemplazos o
+  eliminaciones de código. No puede crear, borrar, renombrar ni editar ningún
+  otro archivo. La generación integral de estrategias sigue fuera del MVP.
 - Al crear un indicador, mostrar en el chat una vista previa breve del código,
   con acceso a la pestaña **Code** para revisar la propuesta completa, y
   preguntar en el idioma detectado la versión equivalente de «¿Quieres que lo
@@ -79,12 +81,12 @@ asesoramiento financiero.
 - **Orquestación:** motor ligero propio en Rust, responsable del flujo, permisos,
   límites, cancelación y registro de resultados.
 - **LLM:** el agente consume la API local que suministra/expone OpenCode. OpenCode
-  enruta las solicitudes al modelo gratuito (*free*) habilitado allí por el
-  usuario. «Local» describe la API de OpenCode disponible en la máquina; no
-  significa que el modelo de inferencia se ejecute localmente. Mantener esta
-  integración desacoplada para permitir alternativas futuras. No conectar el
-  agente directamente con el proveedor del modelo ni asumir una clave
-  compartida de la aplicación.
+  enruta las solicitudes al modelo habilitado y seleccionado por el usuario;
+  puede ser gratuito o tener disponibilidad limitada. «Local» describe la API de
+  OpenCode disponible en la máquina; no significa que el modelo de inferencia se
+  ejecute localmente. Mantener esta integración desacoplada para permitir
+  alternativas futuras. No conectar el agente directamente con el proveedor del
+  modelo ni asumir una clave compartida de la aplicación.
 - **Memoria técnica:** SQLite con FTS5 para recuperar código, plantillas,
   especificaciones y documentación.
 - **Análisis de TypeScript:** Tree-sitter para extraer estructuras y símbolos.
@@ -108,11 +110,39 @@ con efectos externos y explicar el motivo.
 
 La autenticación y gestión de credenciales para proveedores de IA quedan fuera
 de esta fase. El agente debe llamar a la API local suministrada por OpenCode, que
-gestiona el acceso al modelo *free* habilitado por el usuario. No implementar
+gestiona el acceso al modelo habilitado por el usuario. No implementar
 login, captura o almacenamiento de credenciales, OAuth, gestión de claves ni
 renovación de tokens; tampoco conectarse directamente a proveedores externos ni
 copiar sus credenciales. Mantener una interfaz desacoplada para el cliente de la
 API local de OpenCode y usar un proveedor simulado en pruebas.
+
+### Descubrimiento y configuración de OpenCode
+
+- La URL base de OpenCode debe ser configurable. Como valores orientativos, el
+  servicio suele usar `http://127.0.0.1:49374` en Linux, macOS y WSL, y
+  `http://127.0.0.1:28894` en Windows. No asumir que esos puertos son universales:
+  la dirección efectiva se obtiene con `opencode service status` y debe poder
+  configurarse explícitamente.
+- Antes de generar, comprobar disponibilidad con `GET /api/info` y obtener el
+  contrato HTTP de la instancia desde `/openapi.json`. Usar únicamente rutas y
+  formatos compatibles con ese contrato; no depender de endpoints experimentales
+  sin una decisión explícita de adoptarlos.
+- Antes de implementar, fijar la operación exacta de generación que usará el
+  agente, su esquema de petición/respuesta, cómo selecciona el modelo y cómo
+  gestiona streaming, cancelación y errores. Las rutas de sesión y generación
+  pueden ser experimentales en OpenCode; comprobarlo en el OpenAPI de la versión
+  objetivo y no asumir compatibilidad entre versiones.
+- El usuario conecta su cuenta/proveedor en OpenCode con `/connect` y elige el
+  modelo con `/models`. El agente debe usar el modelo configurado allí, no
+  iniciar flujos de autenticación ni cambiar de modelo o proveedor por su cuenta.
+- **Big Pickle** puede documentarse como ejemplo opcional si aparece en
+  `/models`; su disponibilidad gratuita y temporal puede cambiar. No es un
+  requisito del agente ni se debe asumir que seguirá disponible. La inferencia
+  puede ejecutarse en la nube y, por tanto, el contexto enviado sale de la
+  máquina según las condiciones del proveedor conectado.
+- Por defecto, aceptar solo una URL de loopback para el servicio. Una dirección
+  remota requiere configuración explícita y las protecciones de autenticación,
+  autorización y transporte seguro definidas en la sección de seguridad.
 
 ### Orquestación de workflows
 
@@ -196,9 +226,10 @@ estructurados. Hasta que exista, el agente puede usar `/workspace/validate`
 para el chequeo de tipos, pero no debe llamar a `/workspace/apply` como método
 de prueba.
 
-El agente solo puede editar los archivos y la configuración de workspace
-permitidos por el contrato. Debe conservar los cambios del usuario fuera del
-alcance de la solicitud.
+El agente solo puede proponer cambios para `indicators.ts` y `strategy.ts`.
+No puede modificar la configuración del agregador ni ningún otro archivo o
+recurso del workspace. Debe conservar los cambios del usuario fuera del alcance
+de la solicitud.
 
 Para crear un indicador, el agente debe devolver una propuesta estructurada a la
 UI, no escribir directamente en el workspace. El chat muestra una vista previa
@@ -244,9 +275,14 @@ archivos fuente de la aplicación).
 - Tras aplicar una propuesta, la UI debe dejar los archivos pendientes de guardar
   y ofrecer deshacer. Deshacer debe restaurar exactamente el contenido anterior
   de esa operación, sin descartar cambios posteriores del usuario.
-- Las rutas aceptadas deben estar en una lista explícita de archivos del
-  workspace. Rechazar rutas absolutas, rutas fuera de esa lista y operaciones
-  sobre archivos que no formen parte de la solicitud.
+- La lista blanca de edición contiene exclusivamente `indicators.ts` y
+  `strategy.ts`. Rechazar rutas absolutas, rutas fuera de esa lista y operaciones
+  sobre archivos que no formen parte de la solicitud. El agente puede leer la
+  configuración del agregador como contexto, pero no modificarla ni llamar a
+  `PUT /workspace/aggregator`.
+- El agente no debe escribir directamente en ningún archivo del workspace. La
+  UI aplica las propuestas aprobadas en Monaco; guardar el borrador sigue siendo
+  una acción explícita de la UI/usuario.
 
 ### Contrato de las APIs
 
@@ -343,7 +379,8 @@ idempotentes.
 ## 8. Seguridad, privacidad y permisos
 
 - El agente solo puede leer las fuentes necesarias para la solicitud y escribir
-  en el workspace autorizado.
+  propuestas para `indicators.ts` y `strategy.ts`; no puede escribir otros
+  archivos ni la configuración del agregador.
 - El código fuente, los datos de mercado y los resultados privados solo se
   envían a través de la instancia local de OpenCode cuando el usuario haya
   habilitado y configurado el uso del modelo. Enviar el contexto mínimo.
@@ -368,8 +405,8 @@ idempotentes.
 - Limitar tamaños de entrada/salida, tiempo de ejecución, reintentos y
   concurrencia; permitir cancelar una operación.
 - No exponer las APIs locales a interfaces de red no confiables. Si la topología
-  requiere acceso remoto, documentar y exigir autenticación y autorización antes
-  de habilitarlo.
+  requiere acceso remoto, documentar y exigir autenticación, autorización y
+  transporte cifrado antes de habilitarlo.
 - No guardar el contenido completo de prompts o respuestas en logs por defecto.
   Definir retención para operaciones y logs, y permitir eliminar la base de
   conocimiento local y sus datos derivados.
@@ -528,3 +565,6 @@ validación estática.
 23. La configuración de despliegue define y valida los límites y valores por
     defecto requeridos, y las pruebas verifican los perfiles de sistemas
     operativos que se declaran compatibles.
+24. Las pruebas demuestran que el agente solo puede proponer cambios para
+    `indicators.ts` y `strategy.ts`, y que rechaza cualquier intento de modificar
+    otros archivos o la configuración del agregador.
