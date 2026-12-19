@@ -12,6 +12,13 @@ El agente tiene limites y consulta sus limites antes de actuar.
 
 El agente usa maximo 500mb de RAM.
 
+El agente conoce directamente el codigo de /engine para su base de conocmiento. y se adapta a los cambios futuros del codigo de /engine
+
+Debido a que el agente genera codigo para el /ui editor puede reutilizar el validador de /engine.
+
+El agente cuenta con la libreria ta-lib en /library por default para indicadores basicos. Pero puede aceptar otras librerias que se coloquen en la carpeta /library.
+
+
 
 1\. **Objetivo:** agente local especializado en generar indicadores de trading en TypeScript.
 
@@ -31,13 +38,12 @@ El agente usa maximo 500mb de RAM.
 
 9\. **Generación:** producir código TypeScript reutilizando el conocimiento técnico recuperado.
 
-10\. **Comprobación:** revisión ligera de sintaxis y tipos. El backtester externo valida el indicador.
+10\. **Comprobación:** revisión ligera de sintaxis y tipos. El backtester valida el indicador.
 
 11\. **Almacenamiento:** biblioteca creciente de indicadores y componentes reutilizables.
 
 12\. **Memoria máxima:** 500 MB de RAM para todo el agente, incluyendo base de datos, caché y procesos auxiliares.
 
-13\. **Restricciones:** sin LLM local, sin backtester integrado, sin simulación de mercado y sin bases de datos pesadas.
 
 14\. **Flujo de trabajo:** solicitud → planificación → recuperación de conocimiento → generación TypeScript → comprobación básica → entrega al backtester.
 
