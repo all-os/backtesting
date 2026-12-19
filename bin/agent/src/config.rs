@@ -64,7 +64,6 @@ pub struct ValidationConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PrivacyConfig {
-    pub remote_generation_consent_default: bool,
     pub log_full_prompts: bool,
     pub log_full_responses: bool,
 }
@@ -279,9 +278,6 @@ impl Config {
             || self.profiles.production_mock.remote_generation_enabled
         {
             bail!("production_mock must not enable network or real generation");
-        }
-        if self.privacy.remote_generation_consent_default {
-            bail!("remote generation consent must be disabled by default");
         }
         if self.privacy.log_full_prompts || self.privacy.log_full_responses {
             bail!("full prompt and response logging is prohibited");

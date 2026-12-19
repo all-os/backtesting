@@ -71,33 +71,8 @@ function getAgentSessionId(): string {
 
 export const agentSessionId = getAgentSessionId();
 
-let workspaceIdPromise: Promise<string> | undefined;
-
-export function getAgentWorkspaceId(): Promise<string> {
-  workspaceIdPromise ??= loadWorkspaceId();
-  return workspaceIdPromise;
-}
-
-async function loadWorkspaceId(): Promise<string> {
-  const storageKey = "backtesting-agent-workspace-id-v1";
-  const existing = localStorage.getItem(storageKey);
-  if (existing && /^[a-f0-9-]{36}$/i.test(existing)) return existing;
-  const id = crypto.randomUUID();
-  localStorage.setItem(storageKey, id);
-  return id;
-}
-
-export function getRemoteConsentRemembered(): boolean {
-  return localStorage.getItem("backtesting-agent-openrouter-consent-v1") === "true";
-}
-
-export function setRemoteConsentRemembered(value: boolean): void {
-  if (value) {
-    localStorage.setItem("backtesting-agent-openrouter-consent-v1", "true");
-  } else {
-    localStorage.removeItem("backtesting-agent-openrouter-consent-v1");
-  }
-}
+localStorage.removeItem("backtesting-agent-openrouter-consent-v1");
+localStorage.removeItem("backtesting-agent-workspace-id-v1");
 
 export async function createAgentOperation(
   message: string,
@@ -106,7 +81,6 @@ export async function createAgentOperation(
   indicatorContent: string,
   monacoVersion: number,
 ): Promise<{ operation_id: string }> {
-  const workspaceId = await getAgentWorkspaceId();
   const snapshot = {
     workspace_revision: draft.workspace_revision,
     files: [
@@ -125,7 +99,6 @@ export async function createAgentOperation(
       protocol_version: "1",
       session_id: agentSessionId,
       request_id: crypto.randomUUID(),
-      workspace_id: workspaceId,
       locale,
       message,
       editor_snapshot: snapshot,
@@ -151,25 +124,6 @@ export async function deleteLocalAgentData(): Promise<void> {
     body: JSON.stringify({
       protocol_version: "1",
       session_id: agentSessionId,
-    }),
-  });
-}
-
-export async function setAgentRemoteConsent(
-  enabled: boolean,
-  remember = false,
-): Promise<void> {
-  const workspaceId = await getAgentWorkspaceId();
-  await requestAgentJson("/agent/v1/consent", {
-    method: "POST",
-    body: JSON.stringify({
-      protocol_version: "1",
-      session_id: agentSessionId,
-      workspace_id: workspaceId,
-      provider_id: "openrouter",
-      categories: ["user_message", "source_code"],
-      enabled,
-      remember,
     }),
   });
 }

@@ -83,7 +83,6 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/agent/v1/operations/{operation_id}/approval",
             post(submit_approval),
         )
-        .route("/agent/v1/consent", post(set_remote_consent))
         .route("/agent/v1/data", axum::routing::delete(delete_user_data))
         .layer(DefaultBodyLimit::max(max_request_bytes))
         .layer(middleware::from_fn_with_state(state.clone(), authenticate))
@@ -336,90 +335,6 @@ async fn submit_approval(
         .into_response(),
         Err(error) => ApiError::conflict(&error.to_string()).into_response(),
     }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ConsentRequest {
-    protocol_version: String,
-    session_id: String,
-    workspace_id: String,
-    provider_id: String,
-    categories: Vec<String>,
-    enabled: bool,
-    remember: bool,
-}
-
-async fn set_remote_consent(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Response {
-    let body = match extract_body(body) {
-        Ok(body) => body,
-        Err(response) => return response,
-    };
-    if !is_json(&headers) {
-        return ApiError::bad_request("Content-Type must be application/json").into_response();
-    }
-    let request: ConsentRequest = match serde_json::from_slice(&body) {
-        Ok(request) => request,
-        Err(_) => {
-            return ApiError::bad_request("Consent request is invalid or contains unknown fields")
-                .into_response();
-        }
-    };
-    if request.protocol_version != "1"
-        || Uuid::parse_str(&request.session_id).is_err()
-        || !(2..=128).contains(&request.workspace_id.len())
-        || request.provider_id != "openrouter"
-        || request.categories.is_empty()
-        || request.categories.iter().any(|category| {
-            !matches!(
-                category.as_str(),
-                "user_message" | "source_code" | "market_data" | "results"
-            )
-        })
-    {
-        return ApiError::bad_request("Consent fields do not match protocol version 1")
-            .into_response();
-    }
-    if let Err(error) = state.bind_session(&request.session_id) {
-        return error.into_response();
-    }
-    if state.config.active_profile != "development" {
-        return ApiError::conflict("Remote consent is unavailable in the production mock profile")
-            .into_response();
-    }
-    let provider_scope = format!(
-        "openrouter:{}",
-        state.config.profiles.development.openrouter.model
-    );
-    let unique: std::collections::HashSet<&String> = request.categories.iter().collect();
-    if unique.len() != request.categories.len() {
-        return ApiError::bad_request("Consent categories must be unique").into_response();
-    }
-    if state
-        .store
-        .set_consents(
-            &request.workspace_id,
-            &provider_scope,
-            &request.categories,
-            request.enabled,
-            request.remember,
-        )
-        .is_err()
-    {
-        return ApiError::internal("Could not persist consent").into_response();
-    }
-    Json(json!({
-        "protocol_version": "1",
-        "workspace_id": request.workspace_id,
-        "provider_id": request.provider_id,
-        "categories": request.categories,
-        "enabled": request.enabled,
-    }))
-    .into_response()
 }
 
 #[derive(Deserialize)]
@@ -776,7 +691,7 @@ mod tests {
             .oneshot(
                 Request::builder()
                     .method("POST")
-                    .uri("/agent/v1/consent")
+                    .uri("/agent/v1/operations")
                     .header("Authorization", format!("Bearer {}", "t".repeat(48)))
                     .header("Content-Type", "application/json")
                     .body(Body::from(vec![b'x'; 3_211_265]))
@@ -793,91 +708,6 @@ mod tests {
         .unwrap();
         assert_eq!(body["protocol_version"], "1");
         assert_eq!(body["error"]["code"], "request_too_large");
-    }
-
-    #[tokio::test]
-    async fn one_time_consent_is_explicit_atomic_and_consumed_by_generation() {
-        let state = test_state();
-        let app = router(state.clone());
-        let session_id = Uuid::new_v4().to_string();
-        let workspace_id = Uuid::new_v4().to_string();
-        let consent = |categories: Vec<&str>| {
-            json!({
-                "protocol_version": "1",
-                "session_id": session_id,
-                "workspace_id": workspace_id,
-                "provider_id": "openrouter",
-                "categories": categories,
-                "enabled": true,
-                "remember": false
-            })
-        };
-        let duplicate = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/agent/v1/consent")
-                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
-                    .header("Content-Type", "application/json")
-                    .body(Body::from(
-                        consent(vec!["user_message", "user_message"]).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(duplicate.status(), StatusCode::BAD_REQUEST);
-        let provider_scope = format!(
-            "openrouter:{}",
-            state.config.profiles.development.openrouter.model
-        );
-        assert!(
-            !state
-                .store
-                .authorize_remote_consent(
-                    &workspace_id,
-                    &provider_scope,
-                    &["user_message", "source_code"]
-                )
-                .unwrap()
-        );
-
-        let accepted = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/agent/v1/consent")
-                    .header("Authorization", format!("Bearer {}", "t".repeat(48)))
-                    .header("Content-Type", "application/json")
-                    .body(Body::from(
-                        consent(vec!["user_message", "source_code"]).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(accepted.status(), StatusCode::OK);
-        assert!(
-            state
-                .store
-                .authorize_remote_consent(
-                    &workspace_id,
-                    &provider_scope,
-                    &["user_message", "source_code"]
-                )
-                .unwrap()
-        );
-        assert!(
-            !state
-                .store
-                .authorize_remote_consent(
-                    &workspace_id,
-                    &provider_scope,
-                    &["user_message", "source_code"]
-                )
-                .unwrap()
-        );
     }
 
     #[test]

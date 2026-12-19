@@ -38,9 +38,6 @@ import {
   createAgentOperation,
   deleteLocalAgentData,
   getAgentOperation,
-  getRemoteConsentRemembered,
-  setAgentRemoteConsent,
-  setRemoteConsentRemembered,
   submitAgentApproval,
   verifyProposalHash,
   type AgentOperationResult,
@@ -160,12 +157,7 @@ const statusKind = ref<"success" | "error" | "info">("info");
 const agentInput = ref("");
 const agentStatus = ref<"ready" | "submitted">("ready");
 const agentConversationLocale = ref("en");
-const remoteConsentOpen = ref(false);
 const deleteAgentDataOpen = ref(false);
-const remoteConsentAccepted = ref(false);
-const rememberRemoteConsent = ref(false);
-const rememberedRemoteConsent = ref(false);
-const pendingAgentMessage = ref("");
 const agentOperationId = ref<string | null>(null);
 const agentStopRequested = ref(false);
 const pendingAgentProposal = ref<PendingAgentProposal | null>(null);
@@ -522,16 +514,7 @@ function sendAgentMessage() {
     return;
   }
   agentConversationLocale.value = detectRequestLocale(text);
-  pendingAgentMessage.value = text;
-  if (rememberedRemoteConsent.value) {
-    rememberRemoteConsent.value = true;
-    void startAgentOperation(text);
-  } else {
-    remoteConsentAccepted.value = false;
-    rememberRemoteConsent.value = false;
-    agentStatus.value = "submitted";
-    remoteConsentOpen.value = true;
-  }
+  void startAgentOperation(text);
 }
 
 function sendAgentSuggestion(suggestion: string) {
@@ -540,52 +523,10 @@ function sendAgentSuggestion(suggestion: string) {
 }
 
 function stopAgentReply() {
-  if (remoteConsentOpen.value) {
-    cancelRemoteConsent();
-    return;
-  }
   agentStopRequested.value = true;
   const operationId = agentOperationId.value;
   if (operationId) {
     void cancelAgentOperation(operationId).catch(() => undefined);
-  }
-}
-
-async function confirmRemoteConsent() {
-  if (!remoteConsentAccepted.value || !pendingAgentMessage.value) return;
-  remoteConsentOpen.value = false;
-  try {
-    await setAgentRemoteConsent(true, rememberRemoteConsent.value);
-    await startAgentOperation(pendingAgentMessage.value, true);
-  } catch (error) {
-    addAgentMessage(
-      "assistant",
-      error instanceof Error ? error.message : "Could not save your consent.",
-    );
-    agentStatus.value = "ready";
-    remoteConsentOpen.value = true;
-  }
-}
-
-async function revokeRemoteConsent() {
-  agentStopRequested.value = true;
-  if (agentOperationId.value) {
-    await cancelAgentOperation(agentOperationId.value).catch(() => undefined);
-  }
-  let revoked = false;
-  try {
-    await setAgentRemoteConsent(false);
-    revoked = true;
-  } catch (error) {
-    statusKind.value = "error";
-    statusMessage.value =
-      error instanceof Error ? error.message : "Could not revoke remote consent.";
-  } finally {
-    rememberedRemoteConsent.value = false;
-    setRemoteConsentRemembered(false);
-    addAgentMessage("assistant", revoked
-      ? "Remote consent was revoked. If the request had already reached OpenRouter, it cannot be recalled."
-      : "Remembered consent is disabled in this UI, but the agent could not confirm revocation. No new request will be sent until you explicitly consent again.");
   }
 }
 
@@ -594,8 +535,6 @@ async function confirmDeleteAgentData() {
   agentStatus.value = "submitted";
   try {
     await deleteLocalAgentData();
-    rememberedRemoteConsent.value = false;
-    setRemoteConsentRemembered(false);
     pendingAgentProposal.value = null;
     proposalUndo.value = null;
     showProposalCode.value = false;
@@ -620,7 +559,7 @@ async function confirmDeleteAgentData() {
   }
 }
 
-async function startAgentOperation(message: string, temporaryConsentGranted = false) {
+async function startAgentOperation(message: string) {
   agentStatus.value = "submitted";
   agentStopRequested.value = false;
   agentOperationId.value = null;
@@ -645,14 +584,6 @@ async function startAgentOperation(message: string, temporaryConsentGranted = fa
       }
       const state = await getAgentOperation(accepted.operation_id);
       if (state.status === "failed" || state.status === "cancelled" || state.status === "expired") {
-        if (state.error?.code === "remote_consent_required") {
-          rememberedRemoteConsent.value = false;
-          setRemoteConsentRemembered(false);
-          rememberRemoteConsent.value = false;
-          remoteConsentAccepted.value = false;
-          pendingAgentMessage.value = message;
-          remoteConsentOpen.value = true;
-        }
         throw new Error(state.error?.message ?? "The agent operation did not complete.");
       }
       if (state.status === "awaiting_user" || state.status === "completed") {
@@ -663,20 +594,12 @@ async function startAgentOperation(message: string, temporaryConsentGranted = fa
         await new Promise<void>((resolve) => window.setTimeout(resolve, 350));
       }
     }
-    pendingAgentMessage.value = "";
   } catch (error) {
     addAgentMessage(
       "assistant",
       error instanceof Error ? error.message : "The agent operation failed.",
     );
   } finally {
-    if (temporaryConsentGranted && !rememberRemoteConsent.value) {
-      await setAgentRemoteConsent(false).catch(() => undefined);
-    }
-    if (temporaryConsentGranted && rememberRemoteConsent.value) {
-      rememberedRemoteConsent.value = true;
-      setRemoteConsentRemembered(true);
-    }
     agentOperationId.value = null;
     agentStatus.value = "ready";
     agentStopRequested.value = false;
@@ -921,12 +844,6 @@ function undoAgentProposal() {
   proposalUndo.value = null;
   statusKind.value = "success";
   statusMessage.value = "The proposal change was undone without removing later edits.";
-}
-
-function cancelRemoteConsent() {
-  remoteConsentOpen.value = false;
-  pendingAgentMessage.value = "";
-  agentStatus.value = "ready";
 }
 
 async function hashEditorText(text: string): Promise<string> {
@@ -1226,7 +1143,6 @@ function refreshSdkTypes() {
 }
 
 onMounted(async () => {
-  rememberedRemoteConsent.value = getRemoteConsentRemembered();
   updatePanelWidthStyle(panelWidth.value);
 
   const workerScope = globalThis as typeof globalThis & {
@@ -1568,19 +1484,8 @@ onUnmounted(() => {
                     </template>
                   </UAlert>
                   <div class="agent-privacy-notice">
-                    <span>Provider: OpenRouter. Playback classification sends only your request text. Indicator coding may also send indicators.ts and relevant local technical references. No market data/results are attached.</span>
+                    <span>Provider: OpenRouter. Playback classification sends only your request text. Indicator coding may also send indicators.ts and relevant local technical references. No market data or backtest results are attached.</span>
                     <div class="agent-proposal-actions">
-                      <UButton
-                        v-if="rememberedRemoteConsent"
-                        type="button"
-                        size="xs"
-                        color="neutral"
-                        variant="link"
-                        :disabled="agentStatus === 'submitted'"
-                        @click="revokeRemoteConsent"
-                      >
-                        Revoke consent
-                      </UButton>
                       <UButton
                         type="button"
                         size="xs"
@@ -1779,55 +1684,9 @@ onUnmounted(() => {
     </template>
   </UModal>
   <UModal
-    v-model:open="remoteConsentOpen"
-    title="Enable remote generation?"
-    description="Before this operation, review the provider and data categories that may leave this device."
-    :dismissible="false"
-    :close="false"
-    :ui="{ footer: 'justify-end' }"
-  >
-    <template #body>
-      <UAlert
-        color="warning"
-        variant="subtle"
-        title="OpenRouter (DeepSeek)"
-        description="Playback intent classification sends only your request text. Indicator-coding requests may also send current indicators.ts source and relevant local engine/TA-Lib references. Market data and backtest results are not included. Nothing is sent until you confirm."
-      />
-      <div class="consent-options">
-        <UCheckbox
-          v-model="remoteConsentAccepted"
-          label="I explicitly consent to sending this request text and, for indicator coding, indicators.ts and relevant local technical references to OpenRouter."
-          description="You can revoke this permission at any time."
-        />
-        <UCheckbox
-          v-model="rememberRemoteConsent"
-          label="Remember this consent for this local workspace and provider."
-        />
-      </div>
-    </template>
-    <template #footer>
-      <UButton
-        type="button"
-        color="neutral"
-        variant="outline"
-        @click="cancelRemoteConsent"
-      >
-        Cancel
-      </UButton>
-      <UButton
-        type="button"
-        color="primary"
-        :disabled="!remoteConsentAccepted"
-        @click="confirmRemoteConsent"
-      >
-        Allow and continue
-      </UButton>
-    </template>
-  </UModal>
-  <UModal
     v-model:open="deleteAgentDataOpen"
     title="Delete local agent data?"
-    description="This removes agent operation metadata, approvals, saved consent and the derived local knowledge index. Workspace drafts and active backtests are not changed."
+    description="This removes agent operation metadata, approvals and the derived local knowledge index. Workspace drafts and active backtests are not changed."
     :dismissible="agentStatus !== 'submitted'"
     :close="false"
     :ui="{ footer: 'justify-end' }"
@@ -2117,13 +1976,6 @@ onUnmounted(() => {
 .proposal-undo {
   padding: 8px 12px;
   border-top: 1px solid var(--color-border);
-}
-
-.consent-options {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding-top: 16px;
 }
 
 .agent-suggestions {

@@ -26,8 +26,6 @@ pub struct OperationRequest {
     pub locale: String,
     pub message: String,
     #[serde(default)]
-    pub workspace_id: Option<String>,
-    #[serde(default)]
     pub editor_snapshot: Option<EditorSnapshot>,
 }
 
@@ -253,21 +251,7 @@ async fn run_playback_intent_fallback(
         return Ok(playback_clarification(&request.locale));
     }
 
-    let workspace_id = request
-        .workspace_id
-        .as_deref()
-        .unwrap_or(&request.session_id);
     let provider_config = &config.profiles.development.openrouter;
-    let provider_scope = format!("openrouter:{}", provider_config.model);
-    store.revoke_stale_model_consents(workspace_id, &provider_scope)?;
-    if !store.authorize_remote_consent(workspace_id, &provider_scope, &["user_message"])? {
-        return Ok(WorkflowOutcome::failed(
-            "remote_consent_required",
-            localized_intent_consent_message(&request.locale),
-            false,
-        ));
-    }
-
     let api_key = match std::env::var(&provider_config.api_key_env) {
         Ok(key) if !key.trim().is_empty() => key,
         _ => return Ok(playback_clarification(&request.locale)),
@@ -314,16 +298,6 @@ fn playback_clarification(locale: &str) -> WorkflowOutcome {
     }
 }
 
-fn localized_intent_consent_message(locale: &str) -> String {
-    if locale.to_lowercase().starts_with("es") {
-        "Para interpretar este control de reproducción con el modelo, habilita el envío del texto de tu solicitud a OpenRouter. No se enviarán código, datos de mercado ni resultados."
-            .to_owned()
-    } else {
-        "To interpret this playback control with the model, enable sending your request text to OpenRouter. No code, market data, or results will be sent."
-            .to_owned()
-    }
-}
-
 async fn run_generation(
     config: &Config,
     store: &Store,
@@ -361,15 +335,6 @@ async fn run_generation(
             false,
         ));
     }
-    let workspace_id = request
-        .workspace_id
-        .as_deref()
-        .unwrap_or(&request.session_id);
-    let provider_scope = format!(
-        "openrouter:{}",
-        config.profiles.development.openrouter.model
-    );
-    store.revoke_stale_model_consents(workspace_id, &provider_scope)?;
     let Some(snapshot) = request.editor_snapshot.as_ref() else {
         return Ok(WorkflowOutcome::failed(
             "editor_snapshot_required",
@@ -435,19 +400,8 @@ async fn run_generation(
         .into_iter()
         .filter(|fragment| !contains_secret_material(fragment))
         .collect();
-    if !store.authorize_remote_consent(
-        workspace_id,
-        &provider_scope,
-        &["user_message", "source_code"],
-    )? {
-        return Ok(WorkflowOutcome::failed(
-            "remote_consent_required",
-            localized_consent_message(&request.locale, "user_message and source_code"),
-            false,
-        ));
-    }
-    // Read the credential only after the fixed development profile and explicit
-    // workspace/provider/data-category consent have been checked.
+    // Read the credential only after the fixed development profile, request,
+    // source snapshot, and secret checks have passed.
     let api_key = match std::env::var(&config.profiles.development.openrouter.api_key_env) {
         Ok(key) if !key.trim().is_empty() => key,
         _ => {
@@ -542,18 +496,6 @@ fn provider_failure(locale: &str, error: ProviderError) -> WorkflowOutcome {
     )
 }
 
-fn localized_consent_message(locale: &str, category: &str) -> String {
-    if locale.to_lowercase().starts_with("es") {
-        format!(
-            "La generación remota está deshabilitada. Antes de enviar tu mensaje, el código de indicators.ts y fragmentos de referencias técnicas locales a OpenRouter, habilita explícitamente el consentimiento para los datos «{category}» en este workspace."
-        )
-    } else {
-        format!(
-            "Remote generation is disabled. Explicitly enable OpenRouter consent for the {category} data category in this workspace before this request, indicators.ts source and relevant local technical-reference excerpts can be sent."
-        )
-    }
-}
-
 fn localize(locale: &str, english: &str) -> String {
     if locale.to_lowercase().starts_with("es") {
         match english {
@@ -610,11 +552,6 @@ pub fn validate_request(request: &OperationRequest, max_message_bytes: usize) ->
     }
     if request.message.trim().is_empty() || request.message.len() > max_message_bytes {
         anyhow::bail!("message is empty or exceeds the configured byte limit");
-    }
-    if let Some(workspace_id) = &request.workspace_id {
-        if workspace_id.len() < 2 || workspace_id.len() > 128 {
-            anyhow::bail!("workspace_id length is outside the supported range");
-        }
     }
     if let Some(snapshot) = &request.editor_snapshot {
         if snapshot.files.is_empty() || snapshot.files.len() > 2 {

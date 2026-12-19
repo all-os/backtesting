@@ -33,7 +33,6 @@ static_validation_timeout_seconds = 30
 isolated_validation_timeout_seconds = 60
 
 [privacy]
-remote_generation_consent_default = false
 log_full_prompts = false
 log_full_responses = false
 

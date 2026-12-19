@@ -2,7 +2,6 @@ use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, backup::Backup, params};
 use serde_json::Value;
 use std::{
-    collections::HashSet,
     fs::{self, OpenOptions},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -13,13 +12,14 @@ use crate::utils::unix_now;
 
 const INITIAL_MIGRATION: &str = include_str!("../migrations/0001_initial.sql");
 const STATE_MIGRATION: &str = include_str!("../migrations/0002_agent_state.sql");
+const CONSENT_REMOVAL_MIGRATION: &str =
+    include_str!("../migrations/0003_remove_remote_consents.sql");
 
 #[derive(Clone)]
 pub struct Store {
     connection: Arc<Mutex<Connection>>,
     path: Arc<PathBuf>,
     max_bytes: u64,
-    temporary_consents: Arc<Mutex<HashSet<(String, String, String)>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -77,7 +77,6 @@ impl Store {
             connection: Arc::new(Mutex::new(connection)),
             path: Arc::new(path.to_path_buf()),
             max_bytes,
-            temporary_consents: Arc::new(Mutex::new(HashSet::new())),
         };
         store.ensure_capacity(0)?;
         Ok(store)
@@ -365,140 +364,6 @@ impl Store {
         )?)
     }
 
-    pub fn set_consents(
-        &self,
-        workspace_id: &str,
-        provider_id: &str,
-        categories: &[String],
-        enabled: bool,
-        remember: bool,
-    ) -> Result<()> {
-        if remember && enabled {
-            self.ensure_capacity(2048)?;
-        }
-        {
-            let mut connection = self.lock()?;
-            let transaction = connection.transaction()?;
-            let now = unix_now();
-            transaction.execute(
-                "DELETE FROM remote_consents
-                 WHERE workspace_id=?1 AND provider_id LIKE 'openrouter:%'
-                   AND provider_id != ?2",
-                params![workspace_id, provider_id],
-            )?;
-            for category in categories {
-                if enabled && remember {
-                    transaction.execute(
-                        "INSERT INTO remote_consents(workspace_id, provider_id, category, enabled, updated_at)
-                         VALUES (?1, ?2, ?3, 1, ?4)
-                         ON CONFLICT(workspace_id, provider_id, category) DO UPDATE SET
-                           enabled=1, updated_at=excluded.updated_at",
-                        params![workspace_id, provider_id, category, now],
-                    )?;
-                } else {
-                    transaction.execute(
-                        "DELETE FROM remote_consents
-                         WHERE workspace_id=?1 AND provider_id=?2 AND category=?3",
-                        params![workspace_id, provider_id, category],
-                    )?;
-                }
-            }
-            transaction.commit()?;
-        }
-        let mut temporary = self
-            .temporary_consents
-            .lock()
-            .map_err(|_| anyhow::anyhow!("temporary consent state unavailable"))?;
-        temporary.retain(|(workspace, provider, category)| {
-            workspace != workspace_id
-                || (provider == provider_id
-                    && !categories.iter().any(|candidate| candidate == category))
-        });
-        if enabled && !remember {
-            for category in categories {
-                temporary.insert((
-                    workspace_id.to_owned(),
-                    provider_id.to_owned(),
-                    category.clone(),
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    pub fn revoke_stale_model_consents(
-        &self,
-        workspace_id: &str,
-        current_provider_scope: &str,
-    ) -> Result<()> {
-        let connection = self.lock()?;
-        connection.execute(
-            "DELETE FROM remote_consents
-             WHERE workspace_id=?1 AND provider_id LIKE 'openrouter:%'
-               AND provider_id != ?2",
-            params![workspace_id, current_provider_scope],
-        )?;
-        drop(connection);
-        let mut temporary = self
-            .temporary_consents
-            .lock()
-            .map_err(|_| anyhow::anyhow!("temporary consent state unavailable"))?;
-        temporary.retain(|(workspace, provider, _)| {
-            workspace != workspace_id || provider == current_provider_scope
-        });
-        Ok(())
-    }
-
-    pub fn authorize_remote_consent(
-        &self,
-        workspace_id: &str,
-        provider_id: &str,
-        categories: &[&str],
-    ) -> Result<bool> {
-        let persisted = {
-            let connection = self.lock()?;
-            categories
-                .iter()
-                .map(|category| {
-                    connection
-                        .query_row(
-                            "SELECT enabled FROM remote_consents
-                             WHERE workspace_id=?1 AND provider_id=?2 AND category=?3",
-                            params![workspace_id, provider_id, category],
-                            |row| row.get::<_, bool>(0),
-                        )
-                        .optional()
-                        .map(|value| value.unwrap_or(false))
-                        .map_err(anyhow::Error::from)
-                })
-                .collect::<Result<Vec<_>>>()?
-        };
-        let mut temporary = self
-            .temporary_consents
-            .lock()
-            .map_err(|_| anyhow::anyhow!("temporary consent state unavailable"))?;
-        if categories.iter().enumerate().any(|(index, category)| {
-            !persisted[index]
-                && !temporary.contains(&(
-                    workspace_id.to_owned(),
-                    provider_id.to_owned(),
-                    (*category).to_owned(),
-                ))
-        }) {
-            return Ok(false);
-        }
-        for (index, category) in categories.iter().enumerate() {
-            if !persisted[index] {
-                temporary.remove(&(
-                    workspace_id.to_owned(),
-                    provider_id.to_owned(),
-                    (*category).to_owned(),
-                ));
-            }
-        }
-        Ok(true)
-    }
-
     pub fn record_approval(
         &self,
         session_id: &str,
@@ -627,13 +492,8 @@ impl Store {
         let mut connection = self.lock()?;
         let transaction = connection.transaction()?;
         transaction.execute("DELETE FROM operations", [])?;
-        transaction.execute("DELETE FROM remote_consents", [])?;
         transaction.execute("DELETE FROM knowledge_documents", [])?;
         transaction.commit()?;
-        self.temporary_consents
-            .lock()
-            .map_err(|_| anyhow::anyhow!("temporary consent state unavailable"))?
-            .clear();
         connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
         Ok(())
     }
@@ -786,10 +646,10 @@ impl Store {
 
 fn migrate(connection: Connection, path: &Path) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version > 2 {
+    if version > 3 {
         bail!("database schema version {version} is newer than this binary; refusing downgrade");
     }
-    let backup_path = if version > 0 && version < 2 {
+    let backup_path = if version > 0 && version < 3 {
         Some(backup_path(path))
     } else {
         None
@@ -809,6 +669,10 @@ fn migrate(connection: Connection, path: &Path) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version == 1 {
         connection.execute_batch(STATE_MIGRATION)?;
+    }
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version == 2 {
+        connection.execute_batch(CONSENT_REMOVAL_MIGRATION)?;
     }
     if let Some(backup_path) = backup_path {
         drop(connection);
@@ -971,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    fn new_store_applies_both_migrations() {
+    fn new_store_applies_migrations_without_a_consent_table() {
         let temp =
             std::env::temp_dir().join(format!("agent-test-{}.sqlite3", uuid::Uuid::new_v4()));
         let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
@@ -979,15 +843,46 @@ mod tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
+        let consent_tables: usize = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='remote_consents'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(consent_tables, 0);
         drop(conn);
-        let _ = fs::remove_file(&temp);
-        let mut wal = temp.as_os_str().to_os_string();
-        wal.push("-wal");
-        let _ = fs::remove_file(PathBuf::from(wal));
-        let mut shm = temp.as_os_str().to_os_string();
-        shm.push("-shm");
-        let _ = fs::remove_file(PathBuf::from(shm));
+        drop(store);
+        remove_database_files(&temp);
+    }
+
+    #[test]
+    fn version_two_database_migrates_and_drops_the_old_consent_table() {
+        let temp =
+            std::env::temp_dir().join(format!("agent-migration-{}.sqlite3", uuid::Uuid::new_v4()));
+        let connection = Connection::open(&temp).unwrap();
+        connection.execute_batch(INITIAL_MIGRATION).unwrap();
+        connection.execute_batch(STATE_MIGRATION).unwrap();
+        drop(connection);
+
+        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
+        let connection = store.lock().unwrap();
+        let version: u32 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        let consent_tables: usize = connection
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='remote_consents'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, 3);
+        assert_eq!(consent_tables, 0);
+        drop(connection);
+        drop(store);
+        remove_database_files(&temp);
     }
 
     #[test]
@@ -1070,76 +965,6 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(operation.deadline_at >= unix_now() + 590);
-        drop(store);
-        remove_database_files(&temp);
-    }
-
-    #[test]
-    fn model_change_removes_previous_remote_consent() {
-        let temp =
-            std::env::temp_dir().join(format!("agent-consent-{}.sqlite3", uuid::Uuid::new_v4()));
-        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
-        let workspace_id = uuid::Uuid::new_v4().to_string();
-        let previous_scope = "openrouter:model-a".to_owned();
-        let categories = vec!["user_message".to_owned(), "source_code".to_owned()];
-        store
-            .set_consents(&workspace_id, &previous_scope, &categories, true, true)
-            .unwrap();
-        assert!(
-            store
-                .authorize_remote_consent(
-                    &workspace_id,
-                    &previous_scope,
-                    &["user_message", "source_code"]
-                )
-                .unwrap()
-        );
-
-        store
-            .revoke_stale_model_consents(&workspace_id, "openrouter:model-b")
-            .unwrap();
-        assert!(
-            !store
-                .authorize_remote_consent(
-                    &workspace_id,
-                    &previous_scope,
-                    &["user_message", "source_code"]
-                )
-                .unwrap()
-        );
-        drop(store);
-        remove_database_files(&temp);
-    }
-
-    #[test]
-    fn one_time_consent_is_in_memory_and_consumed_once() {
-        let temp =
-            std::env::temp_dir().join(format!("agent-once-{}.sqlite3", uuid::Uuid::new_v4()));
-        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
-        let workspace_id = uuid::Uuid::new_v4().to_string();
-        let provider_scope = "openrouter:model-once";
-        let categories = vec!["user_message".to_owned(), "source_code".to_owned()];
-        store
-            .set_consents(&workspace_id, provider_scope, &categories, true, false)
-            .unwrap();
-        assert!(
-            store
-                .authorize_remote_consent(
-                    &workspace_id,
-                    provider_scope,
-                    &["user_message", "source_code"]
-                )
-                .unwrap()
-        );
-        assert!(
-            !store
-                .authorize_remote_consent(
-                    &workspace_id,
-                    provider_scope,
-                    &["user_message", "source_code"]
-                )
-                .unwrap()
-        );
         drop(store);
         remove_database_files(&temp);
     }
