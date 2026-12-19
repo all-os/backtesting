@@ -52,6 +52,9 @@ import {
 
 type AgentMessage = AgentChatMessage;
 
+const AGENT_MESSAGE_HISTORY_STORAGE_KEY = "backtesting.agent-message-history.v1";
+const MAX_AGENT_MESSAGE_HISTORY = 50;
+
 interface PendingAgentProposal {
   operationId: string;
   proposal: AgentProposal;
@@ -168,6 +171,7 @@ const statusMessage = ref("");
 const diagnostics = ref<string[]>([]);
 const statusKind = ref<"success" | "error" | "info">("info");
 const agentInput = ref("");
+const agentMessageHistory = ref<string[]>([]);
 const agentStatus = ref<"ready" | "submitted">("submitted");
 const creatingAgentSession = ref(false);
 const agentConversationLocale = ref("en");
@@ -176,6 +180,11 @@ const agentStopRequested = ref(false);
 const pendingAgentProposal = ref<PendingAgentProposal | null>(null);
 const showProposalCode = ref(false);
 const proposalUndo = ref<AgentProposalUndo | null>(null);
+let agentMessageHistoryLoaded = false;
+let pendingAgentMessageHistory: string[] = [];
+let agentMessageHistorySaveScheduled = false;
+let agentMessageHistoryCursor: number | null = null;
+let agentMessageHistoryDraft = "";
 const proposalCode = computed(() => {
   const pending = pendingAgentProposal.value;
   const file = pending?.proposal.files.find((entry) => entry.path === "indicators.ts");
@@ -533,10 +542,139 @@ function fencedAgentCode(code: string): string {
   return `${fence}ts\n${code}\n${fence}`;
 }
 
+function scheduleAgentMessageHistorySave() {
+  if (!agentMessageHistoryLoaded || agentMessageHistorySaveScheduled) return;
+  agentMessageHistorySaveScheduled = true;
+  window.setTimeout(() => {
+    agentMessageHistorySaveScheduled = false;
+    try {
+      window.localStorage.setItem(
+        AGENT_MESSAGE_HISTORY_STORAGE_KEY,
+        JSON.stringify(agentMessageHistory.value.slice(-MAX_AGENT_MESSAGE_HISTORY)),
+      );
+    } catch {
+      // Chat history remains usable if storage is unavailable or full.
+    }
+  }, 0);
+}
+
+async function loadAgentMessageHistory() {
+  await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+
+  let storedMessages: string[] = [];
+  let storageNeedsUpdate = false;
+  try {
+    const stored = window.localStorage.getItem(AGENT_MESSAGE_HISTORY_STORAGE_KEY);
+    if (stored) {
+      const parsed: unknown = JSON.parse(stored);
+      if (Array.isArray(parsed)) {
+        const validMessages = parsed.filter(
+          (message): message is string => typeof message === "string",
+        );
+        storedMessages = validMessages.slice(-MAX_AGENT_MESSAGE_HISTORY);
+        storageNeedsUpdate = validMessages.length !== storedMessages.length;
+      }
+    }
+  } catch {
+    // Ignore unavailable or malformed local history.
+  }
+
+  const pendingMessages = pendingAgentMessageHistory;
+  const previousHistoryLength = agentMessageHistory.value.length;
+  const loadedMessages = [...storedMessages, ...pendingMessages].slice(
+    -MAX_AGENT_MESSAGE_HISTORY,
+  );
+  if (agentMessageHistoryCursor !== null) {
+    agentMessageHistoryCursor += loadedMessages.length - previousHistoryLength;
+  }
+  agentMessageHistory.value = loadedMessages;
+  pendingAgentMessageHistory = [];
+  agentMessageHistoryLoaded = true;
+  if (pendingMessages.length > 0 || storageNeedsUpdate) {
+    scheduleAgentMessageHistorySave();
+  }
+}
+
+function rememberAgentMessage(message: string) {
+  agentMessageHistory.value = [...agentMessageHistory.value, message].slice(
+    -MAX_AGENT_MESSAGE_HISTORY,
+  );
+  if (agentMessageHistoryLoaded) {
+    scheduleAgentMessageHistorySave();
+  } else {
+    pendingAgentMessageHistory.push(message);
+  }
+  agentMessageHistoryCursor = null;
+  agentMessageHistoryDraft = "";
+}
+
+function setAgentInputFromHistory(
+  message: string,
+  textarea: HTMLTextAreaElement,
+) {
+  agentInput.value = message;
+  void nextTick(() => {
+    if (document.activeElement !== textarea) return;
+    const cursor = textarea.value.length;
+    textarea.setSelectionRange(cursor, cursor);
+  });
+}
+
+function handleAgentPromptKeydown(event: KeyboardEvent) {
+  const textarea = event.target;
+  if (
+    !(textarea instanceof HTMLTextAreaElement) ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  ) {
+    return;
+  }
+
+  if (event.key === "ArrowUp") {
+    const atStart = textarea.selectionStart === 0 && textarea.selectionEnd === 0;
+    if (
+      agentMessageHistoryCursor === null &&
+      agentInput.value.length > 0 &&
+      !atStart
+    ) {
+      return;
+    }
+    if (agentMessageHistory.value.length === 0) return;
+
+    event.preventDefault();
+    if (agentMessageHistoryCursor === null) {
+      agentMessageHistoryDraft = agentInput.value;
+      agentMessageHistoryCursor = agentMessageHistory.value.length;
+    }
+    agentMessageHistoryCursor = Math.max(0, agentMessageHistoryCursor - 1);
+    const message = agentMessageHistory.value[agentMessageHistoryCursor];
+    if (message !== undefined) setAgentInputFromHistory(message, textarea);
+    return;
+  }
+
+  if (event.key !== "ArrowDown" || agentMessageHistoryCursor === null) return;
+
+  event.preventDefault();
+  const historyCursor = agentMessageHistoryCursor;
+  if (historyCursor < agentMessageHistory.value.length - 1) {
+    agentMessageHistoryCursor = historyCursor + 1;
+    const message = agentMessageHistory.value[historyCursor + 1];
+    if (message !== undefined) setAgentInputFromHistory(message, textarea);
+    return;
+  }
+
+  agentMessageHistoryCursor = null;
+  setAgentInputFromHistory(agentMessageHistoryDraft, textarea);
+  agentMessageHistoryDraft = "";
+}
+
 function sendAgentMessage() {
   const text = agentInput.value.trim();
   if (!text || agentStatus.value !== "ready" || creatingAgentSession.value) return;
 
+  rememberAgentMessage(text);
   agentInput.value = "";
   addAgentMessage("user", text);
   if (pendingAgentProposal.value) {
@@ -1288,6 +1426,7 @@ function refreshSdkTypes() {
 }
 
 onMounted(async () => {
+  void loadAgentMessageHistory();
   updatePanelWidthStyle(panelWidth.value);
   void loadCurrentAgentSession()
     .then(async (currentSession) => {
@@ -1758,6 +1897,7 @@ onUnmounted(() => {
                 :autofocus="false"
                 :maxrows="6"
                 placeholder="Pregunta sobre tu estrategia o indicadores…"
+                @keydown.capture="handleAgentPromptKeydown"
                 @submit="sendAgentMessage"
               >
                 <template #footer>
