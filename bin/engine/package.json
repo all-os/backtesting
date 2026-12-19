@@ -17,7 +17,7 @@
     "start:server": "bun dist/server.js",
     "typecheck": "bun ./node_modules/typescript/bin/tsc --noEmit",
     "test": "bun test src",
-    "repomix": "OUTPUT_PATH=\"${REPOMIX_OUTPUT:-docs/engine-repomix.md}\"; mkdir -p \"$(dirname \"$OUTPUT_PATH\")\"; repomix . --style markdown --output \"$OUTPUT_PATH\" --ignore 'workspace/**,docs/engine-repomix.md'"
+    "repomix": "OUTPUT_PATH=\"${REPOMIX_OUTPUT:-docs/engine-repomix.md}\"; mkdir -p \"$(dirname \"$OUTPUT_PATH\")\"; repomix . --style markdown --output \"$OUTPUT_PATH\" --ignore 'workspace/**,node_modules/**,dist/**,docs/engine-repomix.md'"
   },
   "keywords": [],
   "author": "",
