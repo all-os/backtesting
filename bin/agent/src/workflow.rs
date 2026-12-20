@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::{
     config::Config,
-    engine_validation,
+    engine_validation, knowledge,
     provider::{ProviderError, SourceKind},
     store::{OperationErrorRow, Store},
     subagents,
@@ -450,10 +450,18 @@ async fn run_generation(
         None
     };
     store.update_stage(operation_id, "knowledge", 25)?;
-    let fragments = store.search_knowledge(
+    let engine_revision = match knowledge::ensure_index_current(store) {
+        Ok(revision) => Some(revision),
+        Err(_) => {
+            eprintln!("local Engine knowledge refresh failed; excluding Engine source references");
+            None
+        }
+    };
+    let fragments = store.search_knowledge_at_engine_revision(
         &request.message,
         config.knowledge.max_retrieved_fragments,
         config.knowledge.max_fragment_bytes,
+        engine_revision.as_deref(),
     )?;
     let mut fragments: Vec<String> = fragments
         .into_iter()

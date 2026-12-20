@@ -959,11 +959,48 @@ impl Store {
         Ok(())
     }
 
+    pub fn indexed_engine_revision(&self) -> Result<Option<String>> {
+        let connection = self.lock()?;
+        let revision = connection
+            .query_row(
+                "SELECT CASE WHEN COUNT(DISTINCT engine_revision)=1
+                             THEN MIN(engine_revision)
+                        END
+                 FROM knowledge_documents WHERE engine_revision IS NOT NULL",
+                [],
+                |row| row.get(0),
+            )
+            .context("could not read indexed Engine source revision")?;
+        Ok(revision)
+    }
+
+    #[cfg(test)]
     pub fn search_knowledge(
         &self,
         query: &str,
         limit: usize,
         max_bytes: usize,
+    ) -> Result<Vec<String>> {
+        self.search_knowledge_filtered(query, limit, max_bytes, None, false)
+    }
+
+    pub fn search_knowledge_at_engine_revision(
+        &self,
+        query: &str,
+        limit: usize,
+        max_bytes: usize,
+        engine_revision: Option<&str>,
+    ) -> Result<Vec<String>> {
+        self.search_knowledge_filtered(query, limit, max_bytes, engine_revision, true)
+    }
+
+    fn search_knowledge_filtered(
+        &self,
+        query: &str,
+        limit: usize,
+        max_bytes: usize,
+        engine_revision: Option<&str>,
+        filter_stale_engine: bool,
     ) -> Result<Vec<String>> {
         let terms: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -976,18 +1013,35 @@ impl Store {
         }
         let expression = terms.join(" OR ");
         let connection = self.lock()?;
-        let mut statement = connection.prepare(
+        let sql = if filter_stale_engine {
+            "SELECT d.title, snippet(knowledge_fts, 1, '', '', ' … ', 24)
+             FROM knowledge_fts
+             JOIN knowledge_documents d ON d.rowid=knowledge_fts.rowid
+             WHERE knowledge_fts MATCH ?1
+               AND (d.engine_revision IS NULL
+                    OR (?3 IS NOT NULL AND d.engine_revision=?3))
+             ORDER BY CASE
+                WHEN d.canonical_path LIKE 'bin/agent/library/talib/%' THEN 0
+                ELSE 1
+             END, bm25(knowledge_fts)
+             LIMIT ?2"
+        } else {
             "SELECT d.title, snippet(knowledge_fts, 1, '', '', ' … ', 24)
              FROM knowledge_fts
              JOIN knowledge_documents d ON d.rowid=knowledge_fts.rowid
              WHERE knowledge_fts MATCH ?1
              ORDER BY CASE
-               WHEN d.canonical_path LIKE 'bin/agent/library/talib/%' THEN 0
-               ELSE 1
+                WHEN d.canonical_path LIKE 'bin/agent/library/talib/%' THEN 0
+                ELSE 1
              END, bm25(knowledge_fts)
-             LIMIT ?2",
-        )?;
-        let mut rows = statement.query(params![expression, limit as i64])?;
+             LIMIT ?2"
+        };
+        let mut statement = connection.prepare(sql)?;
+        let mut rows = if filter_stale_engine {
+            statement.query(params![expression, limit as i64, engine_revision])?
+        } else {
+            statement.query(params![expression, limit as i64])?
+        };
         let mut fragments = Vec::new();
         let mut bytes = 0usize;
         while let Some(row) = rows.next()? {
@@ -1857,6 +1911,98 @@ mod tests {
             .unwrap();
         assert_eq!(proposal_message["proposal_state"], "pending");
 
+        drop(store);
+        remove_database_files(&temp);
+    }
+
+    #[test]
+    fn knowledge_search_excludes_engine_fragments_from_other_revisions() {
+        let temp = std::env::temp_dir().join(format!(
+            "agent-knowledge-revisions-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
+        store
+            .index_knowledge(
+                "bin/engine/src/stale.ts",
+                "typescript",
+                "stale engine source",
+                "revisionmarker stalecontent",
+                Some("old-revision"),
+            )
+            .unwrap();
+        store
+            .index_knowledge(
+                "bin/engine/src/current.ts",
+                "typescript",
+                "current engine source",
+                "revisionmarker currentcontent",
+                Some("current-revision"),
+            )
+            .unwrap();
+        store
+            .index_knowledge(
+                "bin/agent/reference.md",
+                "specification",
+                "local reference",
+                "revisionmarker localcontent",
+                None,
+            )
+            .unwrap();
+
+        let current = store
+            .search_knowledge_at_engine_revision(
+                "revisionmarker",
+                10,
+                1024,
+                Some("current-revision"),
+            )
+            .unwrap();
+        let current = current.join("\n");
+        assert!(current.contains("currentcontent"));
+        assert!(current.contains("localcontent"));
+        assert!(!current.contains("stalecontent"));
+
+        let without_engine = store
+            .search_knowledge_at_engine_revision("revisionmarker", 10, 1024, None)
+            .unwrap()
+            .join("\n");
+        assert!(without_engine.contains("localcontent"));
+        assert!(!without_engine.contains("currentcontent"));
+        drop(store);
+        remove_database_files(&temp);
+    }
+
+    #[test]
+    fn indexed_engine_revision_requires_a_consistent_index() {
+        let temp = std::env::temp_dir().join(format!(
+            "agent-indexed-engine-revision-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
+        store
+            .index_knowledge(
+                "bin/engine/src/first.ts",
+                "typescript",
+                "first engine source",
+                "first source body",
+                Some("revision-one"),
+            )
+            .unwrap();
+        assert_eq!(
+            store.indexed_engine_revision().unwrap(),
+            Some("revision-one".to_owned())
+        );
+        store
+            .index_knowledge(
+                "bin/engine/src/second.ts",
+                "typescript",
+                "second engine source",
+                "second source body",
+                Some("revision-two"),
+            )
+            .unwrap();
+        assert_eq!(store.indexed_engine_revision().unwrap(), None);
         drop(store);
         remove_database_files(&temp);
     }

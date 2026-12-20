@@ -46,11 +46,16 @@ user message. Code generation and playback fallback do not send market
 data or backtest results. The UI warns that memory analysis may share bounded
 conversation excerpts; the provider is set by the agent deployment.
 The Engine architecture subagent periodically checks the hash of
-`bin/engine/docs/engine-repomix.md`. Only a new or changed file triggers analysis;
-that analysis uses bounded, read-only search and section-reading tools and sends
-selected source excerpts to the configured provider. A concise, hash-matched
-summary is cached locally and reused during indicator and strategy generation,
-without sending the full Repomix file on every request.
+`bin/engine/docs/engine-repomix.md`. It analyzes the pack only when its Engine
+source sections match the current `bin/engine/src` revision; stale packs and
+summaries are not sent to the provider or used during generation. Analysis uses
+bounded, read-only search and section-reading tools and sends selected source
+excerpts to the configured provider. A concise, hash-matched summary is cached
+locally and reused during indicator and strategy generation, without sending the
+full Repomix file on every request. Before generation, the local knowledge index
+is refreshed if the Engine source revision changed, and retrieval excludes
+Engine fragments indexed from any other revision. Regenerate the Repomix after
+editing Engine source; until it matches, generation proceeds without its summary.
 OpenRouter transport failures and non-success HTTP statuses are logged to
 stderr with only the operation category and, when available, the HTTP status;
 request and response contents are not logged.

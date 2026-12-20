@@ -5,17 +5,14 @@ use std::{
 };
 
 use crate::store::Store;
+use crate::utils::sha256_hex;
 
 const MAX_INDEXED_FILES: usize = 2048;
 const MAX_TOTAL_BYTES: usize = 64 * 1024 * 1024;
-const MAX_FILE_BYTES: u64 = 262_144;
+pub(crate) const MAX_FILE_BYTES: usize = 262_144;
 
 pub fn index_local_sources(store: &Store) -> Result<usize> {
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .unwrap_or_else(|| Path::new("."))
-        .to_path_buf();
+    let repo_root = repository_root();
     let engine_root = repo_root.join("bin/engine/src");
     let agent_root = repo_root.join("bin/agent");
     let talib_root = agent_root.join("library/talib");
@@ -39,22 +36,15 @@ pub fn index_local_sources(store: &Store) -> Result<usize> {
         (priority, path.clone())
     });
     files.dedup();
-    let mut engine_manifest = Vec::new();
-    for path in &engine_files {
-        if let Ok(body) = fs::read(path) {
-            if let Ok(relative) = path.strip_prefix(&repo_root) {
-                engine_manifest.extend_from_slice(relative.to_string_lossy().as_bytes());
-                engine_manifest.extend_from_slice(&crate::utils::sha256_hex(&body).into_bytes());
-            }
-        }
-    }
-    let engine_revision = crate::utils::sha256_hex(&engine_manifest);
+    let engine_revision = engine_revision_for_paths(&engine_files, &repo_root)?;
     let mut indexed = 0usize;
     let mut total_bytes = 0usize;
     let mut indexed_paths = Vec::new();
     for path in files.into_iter().take(MAX_INDEXED_FILES) {
         let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_FILE_BYTES => metadata,
+            Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_FILE_BYTES as u64 => {
+                metadata
+            }
             _ => continue,
         };
         let length = metadata.len() as usize;
@@ -97,6 +87,101 @@ pub fn index_local_sources(store: &Store) -> Result<usize> {
     Ok(indexed)
 }
 
+pub(crate) fn engine_source_revision() -> Result<String> {
+    let repo_root = repository_root();
+    let engine_root = repo_root.join("bin/engine/src");
+    let mut files = Vec::new();
+    collect_files(&engine_root, &mut files)?;
+    engine_revision_for_paths(&files, &repo_root)
+}
+
+pub(crate) fn ensure_index_current(store: &Store) -> Result<String> {
+    let current_revision = engine_source_revision()?;
+    if store.indexed_engine_revision()?.as_deref() == Some(&current_revision) {
+        return Ok(current_revision);
+    }
+
+    index_local_sources(store)?;
+    let indexed_revision = engine_source_revision()?;
+    if indexed_revision != current_revision
+        || store.indexed_engine_revision()?.as_deref() != Some(&indexed_revision)
+    {
+        anyhow::bail!("Engine sources changed while local knowledge was being refreshed");
+    }
+    Ok(indexed_revision)
+}
+
+pub(crate) fn engine_source_revision_from_documents<'a>(
+    documents: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> String {
+    let mut documents = documents.into_iter().collect::<Vec<_>>();
+    documents.sort_by(|left, right| left.0.cmp(right.0));
+
+    let mut manifest = Vec::new();
+    for (path, body) in documents {
+        manifest.extend_from_slice(path.as_bytes());
+        manifest.extend_from_slice(sha256_hex(canonical_source(body).as_bytes()).as_bytes());
+    }
+    sha256_hex(&manifest)
+}
+
+pub(crate) fn is_engine_source_path(path: &str) -> bool {
+    let Some(relative) = path.strip_prefix("bin/engine/src/") else {
+        return false;
+    };
+    if Path::new(relative)
+        .components()
+        .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return false;
+    }
+    matches!(
+        Path::new(relative)
+            .extension()
+            .and_then(|extension| extension.to_str()),
+        Some("ts" | "md" | "json" | "c" | "h" | "xml" | "txt" | "ac" | "in")
+    ) || matches!(
+        Path::new(relative)
+            .file_name()
+            .and_then(|name| name.to_str()),
+        Some("VERSION" | "LICENSE")
+    )
+}
+
+fn engine_revision_for_paths(paths: &[PathBuf], repo_root: &Path) -> Result<String> {
+    let mut documents = Vec::new();
+    for path in paths {
+        let Ok(body) = fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(relative) = path.strip_prefix(repo_root) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        documents.push((relative, body));
+    }
+    Ok(engine_source_revision_from_documents(
+        documents
+            .iter()
+            .map(|(path, body)| (path.as_str(), body.as_str())),
+    ))
+}
+
+fn canonical_source(body: &str) -> String {
+    body.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim_end_matches('\n')
+        .to_owned()
+}
+
+fn repository_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf()
+}
+
 fn collect_files(root: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
     if files.len() >= MAX_INDEXED_FILES || !root.exists() {
         return Ok(());
@@ -129,7 +214,7 @@ fn collect_files(root: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
         if metadata.is_dir() {
             collect_files(&path, files)?;
         } else if metadata.is_file()
-            && metadata.len() <= MAX_FILE_BYTES
+            && metadata.len() <= MAX_FILE_BYTES as u64
             && matches!(
                 path.extension().and_then(|extension| extension.to_str()),
                 Some("ts" | "md" | "json" | "c" | "h" | "xml" | "txt" | "ac" | "in")

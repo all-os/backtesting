@@ -49,6 +49,33 @@ impl PackIndex {
             .any(|section| value.contains(&section.path))
     }
 
+    pub(super) fn engine_source_revision(&self) -> Option<String> {
+        let mut documents = std::collections::BTreeMap::new();
+        for section in &self.sections {
+            let path = format!("bin/engine/{}", section.path);
+            if !crate::knowledge::is_engine_source_path(&path) {
+                continue;
+            }
+            let Some(body) = section.source_text() else {
+                return None;
+            };
+            if body.len() > crate::knowledge::MAX_FILE_BYTES {
+                continue;
+            }
+            if documents.insert(path, body).is_some() {
+                return None;
+            }
+        }
+        if documents.is_empty() {
+            return None;
+        }
+        Some(crate::knowledge::engine_source_revision_from_documents(
+            documents
+                .iter()
+                .map(|(path, body)| (path.as_str(), body.as_str())),
+        ))
+    }
+
     pub(super) fn is_valid_read_call(&self, arguments: &str) -> bool {
         let Ok(args) = parse_arguments::<ReadSectionArgs>(arguments) else {
             return false;
@@ -190,6 +217,33 @@ impl PackIndex {
     }
 }
 
+impl Section {
+    fn source_text(&self) -> Option<String> {
+        let fence_length = self
+            .lines
+            .first()
+            .map(|line| {
+                line.trim_start()
+                    .chars()
+                    .take_while(|character| *character == '`')
+                    .count()
+            })
+            .unwrap_or_default();
+        if fence_length >= 3 {
+            let closing_fence = "`".repeat(fence_length);
+            if !self
+                .lines
+                .last()
+                .is_some_and(|line| line.trim() == closing_fence)
+            {
+                return None;
+            }
+            return Some(self.lines[1..self.lines.len() - 1].join("\n"));
+        }
+        Some(self.lines.join("\n"))
+    }
+}
+
 fn parse_arguments<T: for<'de> Deserialize<'de>>(arguments: &str) -> Result<T, String> {
     serde_json::from_str(arguments).map_err(|_| "Invalid JSON tool arguments.".to_owned())
 }
@@ -304,6 +358,32 @@ export interface Strategy {}
             1024,
         );
         assert!(section.contains("export interface Strategy"));
+    }
+
+    #[test]
+    fn engine_source_revision_uses_packed_source_contents() {
+        let pack = r#"
+## File: src/strategy/strategy.ts
+````typescript
+export interface Strategy {}
+````
+## File: src/indicators/catalog.ts
+````typescript
+export function createIndicators() {}
+````
+"#;
+        let index = PackIndex::parse(pack);
+        let expected = crate::knowledge::engine_source_revision_from_documents([
+            (
+                "bin/engine/src/strategy/strategy.ts",
+                "export interface Strategy {}\n",
+            ),
+            (
+                "bin/engine/src/indicators/catalog.ts",
+                "export function createIndicators() {}\n",
+            ),
+        ]);
+        assert_eq!(index.engine_source_revision(), Some(expected));
     }
 
     #[test]

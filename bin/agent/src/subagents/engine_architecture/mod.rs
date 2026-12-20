@@ -17,6 +17,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::{
     config::Config,
+    knowledge,
     store::Store,
     utils::{contains_secret_material, log_openrouter_failure, sha256_hex},
 };
@@ -59,6 +60,7 @@ pub(crate) fn spawn(config: Arc<Config>, store: Store) {
         let mut retry_delay = Duration::from_secs(60);
         let mut retry_after = Instant::now();
         let mut warned_missing_key = false;
+        let mut warned_out_of_sync = false;
 
         loop {
             interval.tick().await;
@@ -70,11 +72,23 @@ pub(crate) fn spawn(config: Arc<Config>, store: Store) {
                 Ok(AnalysisStatus::Unchanged | AnalysisStatus::SourceMissing) => {
                     retry_delay = Duration::from_secs(60);
                     warned_missing_key = false;
+                    warned_out_of_sync = false;
+                }
+                Ok(AnalysisStatus::SourceOutOfSync) => {
+                    if !warned_out_of_sync {
+                        eprintln!(
+                            "Engine architecture subagent is waiting for engine-repomix.md to match the current Engine sources"
+                        );
+                        warned_out_of_sync = true;
+                    }
+                    retry_delay = Duration::from_secs(60);
+                    warned_missing_key = false;
                 }
                 Ok(AnalysisStatus::Analyzed) => {
                     eprintln!("Engine architecture subagent refreshed its cached summary");
                     retry_delay = Duration::from_secs(60);
                     warned_missing_key = false;
+                    warned_out_of_sync = false;
                 }
                 Ok(AnalysisStatus::MissingProviderKey) => {
                     if !warned_missing_key {
@@ -103,6 +117,7 @@ enum AnalysisStatus {
     Analyzed,
     Unchanged,
     SourceMissing,
+    SourceOutOfSync,
     MissingProviderKey,
 }
 
@@ -110,6 +125,17 @@ async fn analyze_if_changed(config: &Config, store: &Store) -> Result<AnalysisSt
     let Some(snapshot) = stable_source_snapshot().await? else {
         return Ok(AnalysisStatus::SourceMissing);
     };
+    let index = tools::PackIndex::parse(&snapshot.text);
+    if index.is_empty() {
+        bail!("Engine architecture source contains no Repomix file sections");
+    }
+    let Some(packed_engine_revision) = index.engine_source_revision() else {
+        return Ok(AnalysisStatus::SourceOutOfSync);
+    };
+    if knowledge::engine_source_revision()? != packed_engine_revision {
+        return Ok(AnalysisStatus::SourceOutOfSync);
+    }
+
     let saved_hash = store
         .engine_architecture_summary()?
         .map(|(saved_hash, _)| saved_hash);
@@ -126,16 +152,14 @@ async fn analyze_if_changed(config: &Config, store: &Store) -> Result<AnalysisSt
         bail!("Engine architecture source contains likely secret material");
     }
 
-    let index = tools::PackIndex::parse(&snapshot.text);
-    if index.is_empty() {
-        bail!("Engine architecture source contains no Repomix file sections");
-    }
     let summary = analyze_snapshot(config, openrouter, &api_key, &snapshot, &index).await?;
 
     let Some(current_snapshot) = stable_source_snapshot().await? else {
         return Ok(AnalysisStatus::SourceMissing);
     };
-    if current_snapshot.sha256 != snapshot.sha256 {
+    if current_snapshot.sha256 != snapshot.sha256
+        || knowledge::engine_source_revision()? != packed_engine_revision
+    {
         bail!("Engine architecture source changed while it was being analyzed");
     }
     store.save_engine_architecture_summary(&snapshot.sha256, &summary)?;
@@ -157,6 +181,11 @@ pub(crate) fn current_summary(store: &Store) -> Result<Option<(String, String)>>
         return Ok(None);
     };
     if saved_hash != snapshot.sha256 {
+        return Ok(None);
+    }
+    let index = tools::PackIndex::parse(&snapshot.text);
+    let current_engine_revision = knowledge::engine_source_revision()?;
+    if index.engine_source_revision().as_deref() != Some(current_engine_revision.as_str()) {
         return Ok(None);
     }
     Ok(Some((saved_hash, summary)))
