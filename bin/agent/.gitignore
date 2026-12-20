@@ -1,0 +1,4 @@
+talib
+.venv/
+.secret
+/data

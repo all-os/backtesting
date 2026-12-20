@@ -9,6 +9,7 @@ pub mod prev;
 pub mod replay;
 pub mod runner;
 pub mod status;
+pub mod undo;
 pub mod updates;
 
 use serde::Deserialize;

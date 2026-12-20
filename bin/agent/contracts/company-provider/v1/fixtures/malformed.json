@@ -1,0 +1,14 @@
+{
+  "contract_version": "unexpected-version",
+  "request_id": "not-a-uuid",
+  "provider_id": "company-api-mock",
+  "model_id": "company-api-mock/fixtures-v1",
+  "status": "success",
+  "mock": true,
+  "fixture_id": "valid-indicator-proposal",
+  "output": {
+    "kind": "proposal",
+    "message": "SIMULATED INVALID FIXTURE",
+    "proposal": {}
+  }
+}

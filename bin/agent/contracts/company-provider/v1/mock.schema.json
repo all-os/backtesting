@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://backtesting.local/schemas/company-provider-mock-v1.json",
+  "title": "Company API provider mock contract",
+  "description": "Internal, local-only contract for testing the future company-provider adapter.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/response"
+    }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "request_id",
+        "locale",
+        "response_schema_id",
+        "prompt",
+        "context"
+      ],
+      "properties": {
+        "contract_version": {
+          "const": "company-provider.v1"
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "locale": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64
+        },
+        "response_schema_id": {
+          "enum": [
+            "indicator-proposal.v1",
+            "strategy-edit.v1",
+            "assistant-message.v1"
+          ]
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "files": {
+              "type": "array",
+              "maxItems": 2,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "sha256",
+                  "content"
+                ],
+                "properties": {
+                  "path": {
+                    "enum": [
+                      "indicators.ts",
+                      "strategy.ts"
+                    ]
+                  },
+                  "sha256": {
+                    "$ref": "#/$defs/sha256"
+                  },
+                  "content": {
+                    "type": "string",
+                    "maxLength": 262144
+                  }
+                }
+              }
+            },
+            "knowledge_fragments": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+                "type": "string",
+                "maxLength": 8192
+              }
+            }
+          }
+        }
+      }
+    },
+    "response": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/success"
+        },
+        {
+          "$ref": "#/$defs/failure"
+        }
+      ]
+    },
+    "success": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "request_id",
+        "provider_id",
+        "model_id",
+        "status",
+        "mock",
+        "fixture_id",
+        "output"
+      ],
+      "properties": {
+        "contract_version": {
+          "const": "company-provider.v1"
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "provider_id": {
+          "const": "company-api-mock"
+        },
+        "model_id": {
+          "const": "company-api-mock/fixtures-v1"
+        },
+        "status": {
+          "const": "success"
+        },
+        "mock": {
+          "const": true
+        },
+        "fixture_id": {
+          "enum": [
+            "valid-indicator-proposal",
+            "valid-strategy-edit",
+            "assistant-message"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "required": [
+            "kind",
+            "message"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "proposal",
+                "message"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "proposal": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract_version",
+        "request_id",
+        "provider_id",
+        "model_id",
+        "status",
+        "mock",
+        "error"
+      ],
+      "properties": {
+        "contract_version": {
+          "const": "company-provider.v1"
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "provider_id": {
+          "const": "company-api-mock"
+        },
+        "model_id": {
+          "const": "company-api-mock/fixtures-v1"
+        },
+        "status": {
+          "const": "error"
+        },
+        "mock": {
+          "const": true
+        },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "message",
+            "retryable"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "mock_transient",
+                "mock_permanent"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 4096
+            },
+            "retryable": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    }
+  }
+}

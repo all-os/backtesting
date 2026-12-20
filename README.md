@@ -28,7 +28,7 @@ Si Master no puede validar un resultado del engine tras cinco entregas, registra
 
 ## Snapshots y recuperación
 
-Los snapshots guardados por Master contienen el estado recuperable de `Aggregator`, `Indicator` y `Executor`. El engine conserva una instancia de cada clase y usa `applyOldState()` para restaurarlas. `prev()` carga el snapshot del índice objetivo; al volver a un índice ya visitado también puede restaurarlo directamente.
+Los snapshots guardados por Master contienen el estado recuperable de `Aggregator`, `Indicator`, `Strategy` y `Executor`. El engine conserva una instancia de cada clase y usa `applyOldState()` para restaurarlas. `prev()` carga el snapshot del índice objetivo; al confirmarse el retroceso, Master elimina atómicamente los resultados derivados y snapshots posteriores al cursor. Si se avanza de nuevo, se recalculan desde ese estado y se reemplazan por índice, sin conservar fills futuros ni duplicarlos.
 
 Al iniciar, el engine consulta `GET /master/engine-state`. Si Master conserva un cursor previo a esta versión y aún no hay snapshot, genera una operación de replay; el engine lee las velas en páginas desde `GET /master/candles` y publica el estado reconstruido.
 
@@ -60,7 +60,7 @@ Las series viven en `engine/src/indicators/series`. Cada archivo mantiene junto 
 
 La UI consulta el estado de Master y carga las velas en páginas. Se suscribe a `/master/ws` para recibir actualizaciones confirmadas en tiempo real; la creación y navegación siguen siendo peticiones HTTP. Si no hay un backtest activo, muestra una pantalla de preparación para elegir un símbolo y configurar la reproducción antes de confirmar «Iniciar backtest». Por defecto selecciona el dataset `BTCUSDT` de `1m` y empieza mostrando solo OHLC. Cada gráfico tiene un selector de indicadores; elegir una EMA la añade a `indicators.ts`, la aplica automáticamente y recalcula hasta la vela actual para conservar la posición y mostrarla en el chart. Al volver, restaura automáticamente el backtest que conserve Master.
 
-Los indicadores personalizados pueden declarar metadatos visuales serializables (`kind: "line" | "step" | "dots`, color, grosor, capa y color de etiqueta). Engine expone ese manifiesto por revisión; la UI aplica estilos a los valores persistidos sin ejecutar código de renderizado del usuario.
+Los indicadores personalizados pueden declarar metadatos visuales serializables: `line`, `step`, `dots`, `bars` o `area`, además de color, grosor, capa y color de etiqueta. Las barras admiten `baseValue` y `negativeColor`; las áreas se rellenan hasta `baseValue` o entre series del mismo timeframe y panel mediante `fillBetween`, con `fillOpacity` configurable. Engine expone ese manifiesto por revisión; la UI aplica estilos a los valores persistidos sin ejecutar código de renderizado del usuario.
 
 ## Editor de código del usuario
 
@@ -69,22 +69,37 @@ El usuario solo ve la UI. Monaco edita dos módulos permitidos, guardados como b
 - `indicators.ts`: exporta `createIndicators(): BacktestIndicatorCalculator[]`.
 - `strategy.ts`: exporta `createStrategy(): BacktestStrategy`.
 
-El borrador inicial de `indicators.ts` no declara indicadores. El archivo de
-estrategia conserva el ejemplo EMA Cross 55/200 con stop-loss del 1%, que solo
-puede producir señales si se configura la estrategia y sus indicadores
-correspondientes.
+El borrador inicial de `indicators.ts` no declara indicadores. El preset
+Example usa RSI 14 en 30m, toma de ganancias del 1%, stop-loss long del 1% y
+pyramiding de hasta cuatro entradas; puede adaptarse para enviar órdenes short.
 
-El contrato TypeScript completo se incluye como tipos globales en Monaco y se valida en el servidor antes de aplicar. Cada indicador declara un único timeframe configurado (`timeframe: "2m"`); varios indicadores pueden pertenecer al mismo timeframe. Una sola estrategia consume las actualizaciones de todos los timeframes. Los módulos deben ser autocontenidos; no se aceptan imports ni re-exports. Las EMA integradas permanecen en el catálogo, pero están desactivadas por defecto: una ejecución nueva muestra solo OHLC. La revisión activa solo ejecuta los indicadores que declara el usuario; su estrategia reemplaza la estrategia integrada. Los estados de indicadores y estrategia deben poder serializarse como JSON para permitir snapshots/restauración.
+El contrato TypeScript completo se incluye como tipos globales en Monaco y se valida en el servidor antes de aplicar. Cada indicador declara un único timeframe configurado (`timeframe: "2m"`); varios indicadores pueden pertenecer al mismo timeframe. Una sola estrategia consume las actualizaciones de todos los timeframes y recibe contexto de cartera, vela y fills previos. Las órdenes nuevas indican dirección (`positionSide`) y acción (`action`); se conserva compatibilidad con el formato long-only anterior. Los cortos reservan colateral y pueden liquidarse al incumplir el margen de mantenimiento. Los módulos deben ser autocontenidos; no se aceptan imports ni re-exports. Las EMA integradas permanecen en el catálogo, pero están desactivadas por defecto: una ejecución nueva muestra solo OHLC. La revisión activa solo ejecuta los indicadores que declara el usuario; su estrategia reemplaza la estrategia integrada. Los estados de indicadores y estrategia deben poder serializarse como JSON para permitir snapshots/restauración.
 
 El flujo es **Guardar → Validar → Aplicar y reiniciar**. Aplicar calcula un SHA-256 del código, guarda una revisión inmutable en `BACKTEST_WORKSPACE_DIR/revisions/<hash>` y activa un nuevo `backtest_id` desde el principio del mismo dataset. El hash viaja en el evento y el snapshot del engine. Los resultados de indicadores y señales se guardan por backtest para que la UI los consulte y dibuje sin ejecutar código del usuario en el navegador.
+
+Al pedir a `/agent` un indicador, el agente valida cada candidato contra el
+Engine antes de mostrarlo. Si falla, usa los diagnósticos para corregirlo y
+reintenta dentro del tiempo límite de la operación. La validación no guarda ni
+activa el código. Antes de Apply, el chat calcula la propuesta en el sandbox
+aislado del Engine usando las mismas velas por timeframe que alimentan los
+charts; muestra solo los timeframes afectados y sus últimos datos con
+`open-charts`. El preview no guarda ni activa el código. Al aprobar con Apply,
+la UI guarda la revisión y la activa; Undo reactiva en Master la revisión
+anterior y restaura el borrador del editor cuando no hubo cambios posteriores.
 
 El Engine sirve la API del editor en el puerto `WORKSPACE_PORT` (por defecto `3101`):
 
 - `GET /workspace/files`
 - `PUT /workspace/files/indicators` y `PUT /workspace/files/strategy`
-- `POST /workspace/validate`
+- `POST /workspace/validate` (acepta opcionalmente `indicators` para validar un candidato sin guardarlo)
+- `POST /workspace/preview` (calcula indicadores candidatos con las velas del UI, sin guardar ni activar)
 - `POST /workspace/apply`
 - `GET /workspace/revisions/<revision_id>/visuals`: manifiesto de estilos visuales declarativos de la revisión activa.
+
+Master expone `POST /master/undo` para reactivar una revisión anterior. La
+petición incluye el backtest y la revisión activos esperados, la revisión
+destino y una clave de idempotencia; Master rechaza el undo si el estado activo
+cambió.
 
 En desarrollo, Vite proxya `/workspace/*` a `WORKSPACE_URL` (por defecto `http://127.0.0.1:3101`). En producción, el proxy del mismo origen de la UI debe enviar `/workspace/*` al Engine y **no exponer directamente el puerto de control**. Cada sandbox debe tener su propio `BACKTEST_WORKSPACE_DIR` persistente; no se debe compartirlo entre usuarios. El Engine y Master también deben pertenecer al mismo sandbox/tenant.
 

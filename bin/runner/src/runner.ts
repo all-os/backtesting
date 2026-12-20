@@ -17,6 +17,7 @@ const RUNNER_HEARTBEAT_INTERVAL_MS = 15_000;
 const DATASET_PAGE_SIZE = 32_768;
 export const RUNNER_PROCESSING_BATCH_SIZE = 5_000;
 const MAX_CHUNK_INDICATOR_VALUES = RUNNER_PROCESSING_BATCH_SIZE * 24;
+const MAX_CHUNK_INDICATOR_MARKERS = MAX_CHUNK_INDICATOR_VALUES * 16;
 const MAX_CHUNK_STRATEGY_SIGNALS = RUNNER_PROCESSING_BATCH_SIZE * 4;
 const MAX_CHUNK_EXECUTION_INTENTS = RUNNER_PROCESSING_BATCH_SIZE * 5;
 
@@ -134,6 +135,7 @@ async function processJob(job: FinishJob): Promise<void> {
             through_index: last.index,
             engine_state: result.engine_state,
             indicator_values: result.indicatorValues,
+            indicator_markers: result.indicatorMarkers,
             strategy_signals: result.strategySignals,
             execution_intents: result.executionIntents,
           },
@@ -205,7 +207,10 @@ export function nextRunnerBatchSize(
   batchSize: number,
   result: Pick<
     OnEventResult,
-    "indicatorValues" | "strategySignals" | "executionIntents"
+    | "indicatorValues"
+    | "indicatorMarkers"
+    | "strategySignals"
+    | "executionIntents"
   >,
 ): number {
   if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
@@ -213,6 +218,7 @@ export function nextRunnerBatchSize(
   }
   const fitsMasterLimits =
     result.indicatorValues.length <= MAX_CHUNK_INDICATOR_VALUES &&
+    result.indicatorMarkers.length <= MAX_CHUNK_INDICATOR_MARKERS &&
     result.strategySignals.length <= MAX_CHUNK_STRATEGY_SIGNALS &&
     result.executionIntents.length <= MAX_CHUNK_EXECUTION_INTENTS;
   if (fitsMasterLimits) return batchSize;

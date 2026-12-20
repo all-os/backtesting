@@ -35,11 +35,11 @@ async fn handle_websocket(mut socket: WebSocket, state: Arc<AppState>) {
         tokio::select! {
             update = updates.recv() => {
                 match update {
-                    Ok(update) if update.sequence > last_sequence => {
+                    Ok(update) if update.sequence() > last_sequence => {
                         if send_update(&mut socket, &update).await.is_err() {
                             break;
                         }
-                        last_sequence = update.sequence;
+                        last_sequence = update.sequence();
                     }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(_)) => {

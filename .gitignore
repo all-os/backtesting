@@ -1,4 +1,6 @@
 bin/backtest/dataset/__pycache__
+bin/agent/memory/data/*.sqlite3*
+bin/agent/memory/data/*.db*
 *.parquet
 *.csv
 *.zip

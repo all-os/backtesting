@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import {
+  type ComponentPublicInstance,
   computed,
   nextTick,
   onBeforeUnmount,
   onMounted,
   ref,
+  shallowRef,
   watch,
 } from "vue";
 import {
@@ -12,6 +14,7 @@ import {
   type AnyChartSeries,
   type AnySeriesDefinition,
   type ChartEngine,
+  type ChartMarker,
   type MainPane,
   type PriceTag,
   type SeriesDefinition,
@@ -22,8 +25,19 @@ import {
 } from "@backtest-chart";
 import type { IndicatorVisual } from "@open-charts/visual";
 import type { AggregatedOhlcvBar } from "@/services/aggregateOhlcv";
-import type { IndicatorValuePoint } from "@/services/master";
+import { isMainChartPane } from "@/utils/chartPane";
+import type {
+  ExecutionIntent,
+  IndicatorMarker,
+  IndicatorValuePoint,
+  StrategySignal,
+} from "@/services/master";
+import type { WorkspaceIndicatorPreview } from "@/services/workspace";
 import { useBacktestStore } from "@/stores/backtest";
+import {
+  COLOR_THEME,
+  OPEN_CHARTS_COLORS,
+} from "../../../shared/theme/colors";
 
 interface IndicatorPoint {
   time: number;
@@ -40,28 +54,81 @@ interface IndicatorTooltip {
   color: string;
 }
 
-const COLORS = [
-  "#00FFFF",
-  "#1E90FF",
-  "#FFD700",
-  "#FF00FF",
-  "#00BFFF",
-  "#3CB371",
-  "#ADFF2F",
-  "#F08080",
-];
-const MAX_RETAINED_CHART_BARS = 2_000;
+interface IndicatorPane {
+  id: string;
+  label: string;
+}
+
+const COLORS = COLOR_THEME.indicatorSeries;
+const MAX_RETAINED_CHART_BARS = 1_000;
 const MAX_SERIES_UPDATES_PER_FRAME = 5_000;
 
 const chartEl = ref<HTMLElement | null>(null);
-const chart = ref<ChartEngine | null>(null);
+const chart = shallowRef<ChartEngine | null>(null);
 const chartEnabled = ref(true);
 const store = useBacktestStore();
+const props = defineProps<{
+  timeframe: string;
+  followLatest?: boolean;
+  removeDisabled?: boolean;
+  previewMode?: boolean;
+  previewCursor?: number;
+  indicatorPreview?: WorkspaceIndicatorPreview | null;
+  previewChartBars?: Record<string, AggregatedOhlcvBar[]>;
+}>();
+const emit = defineEmits<{
+  indicators: [];
+  remove: [timeframe: string];
+  reorder: [direction: -1 | 1];
+}>();
+function handleDragHandleKeydown(event: KeyboardEvent): void {
+  const direction =
+    event.key === "ArrowUp" || event.key === "ArrowLeft"
+      ? -1
+      : event.key === "ArrowDown" || event.key === "ArrowRight"
+        ? 1
+        : null;
+  if (direction === null) return;
+  event.preventDefault();
+  emit("reorder", direction);
+}
+
+const indicatorPanes = computed<IndicatorPane[]>(() => {
+  const panes = new Map<string, IndicatorPane>();
+  const visuals = props.previewMode
+    ? (props.indicatorPreview?.indicators ?? []).flatMap((entry) =>
+        entry.visual === undefined
+          ? []
+          : [{ timeframe: entry.timeframe, visual: entry.visual }],
+      )
+    : store.indicatorVisuals;
+  for (const entry of visuals) {
+    const paneId = entry.visual.paneId;
+    if (
+      entry.timeframe !== props.timeframe ||
+      paneId === undefined ||
+      isMainChartPane(paneId) ||
+      panes.has(paneId)
+    ) {
+      continue;
+    }
+    panes.set(paneId, {
+      id: paneId,
+      label: paneId.replace(/[-_]+/g, " ").toUpperCase(),
+    });
+  }
+  return [...panes.values()];
+});
 const registeredSeries = new Map<string, AnyChartSeries>();
+const seriesPaneByKey = new Map<string, string>();
+const seriesVisualByKey = new Map<string, IndicatorVisual | undefined>();
 const indicatorValuesBySeries = new Map<
   string,
   Map<number, number | null>
 >();
+const indicatorPaneHosts = new Map<string, HTMLElement>();
+const indicatorPaneCharts = new Map<string, ChartEngine>();
+const chartUnsubscribers = new Map<ChartEngine, () => void>();
 const timeByCompletedIndex = new Map<number, number>();
 let windowBars: OhlcvBar[] = [];
 let lastRenderedCursor = Number.NEGATIVE_INFINITY;
@@ -71,19 +138,342 @@ let indicatorBarSource: AggregatedOhlcvBar[] | null = null;
 let indexedIndicatorBarCount = 0;
 let indexedIndicatorPoints: readonly IndicatorValuePoint[] = [];
 let indexedIndicatorPointCount = 0;
-let chartResizeObserver: ResizeObserver | null = null;
 let chartUpdateFrame: number | null = null;
-const props = defineProps<{
-  timeframe: string;
-  followLatest?: boolean;
-  removeDisabled?: boolean;
-}>();
-const emit = defineEmits<{
-  remove: [timeframe: string];
-}>();
-const chartTitle = computed(
-  () => `OHLC · ${props.timeframe}`,
+let synchronizingCharts = false;
+const chartTitle = computed(() => props.timeframe.toLowerCase());
+const chartBars = computed(() =>
+  props.previewMode ? (props.previewChartBars ?? {}) : store.chartBars,
 );
+const chartCursor = computed(() =>
+  props.previewMode && props.previewCursor !== undefined
+    ? props.previewCursor
+    : store.cursor,
+);
+const chartMarkers = computed<ChartMarker[]>(() => {
+  const source = chartBars.value[props.timeframe] ?? [];
+  const visibleSourceCount = upperBoundCompletedAtIndex(source, chartCursor.value);
+  const firstVisibleSourceIndex = Math.max(
+    0,
+    visibleSourceCount - MAX_RETAINED_CHART_BARS,
+  );
+  const firstRelevantEventIndex =
+    firstVisibleSourceIndex === 0
+      ? 0
+      : source[firstVisibleSourceIndex - 1]!.completedAtIndex + 1;
+  const markers: ChartMarker[] = [];
+
+  if (props.previewMode) {
+    for (const marker of props.indicatorPreview?.markers ?? []) {
+      if (
+        marker.timeframe !== props.timeframe ||
+        marker.completedAtIndex > chartCursor.value
+      ) {
+        continue;
+      }
+      const bar = chartBarForEventIndex(
+        source,
+        visibleSourceCount,
+        marker.completedAtIndex,
+      );
+      if (!bar) continue;
+      markers.push({
+        ...marker,
+        time: bar.time,
+        group: `indicator:${marker.name}`,
+      });
+    }
+    return markers;
+  }
+
+  for (
+    let index = lowerBoundSignalIndex(
+      store.strategySignals,
+      firstRelevantEventIndex,
+    );
+    index < store.strategySignals.length;
+    index++
+  ) {
+    const signal = store.strategySignals[index]!;
+    if (signal.completedAtIndex > chartCursor.value) break;
+    const bar = chartBarForEventIndex(
+      source,
+      visibleSourceCount,
+      signal.completedAtIndex,
+    );
+    if (!bar) continue;
+    const isBuy = signal.action === "buy";
+    markers.push({
+      id: `signal:${signal.id}`,
+      time: bar.time,
+      position: isBuy ? "belowBar" : "aboveBar",
+      shape: "circle",
+      variant: "outline",
+      color: isBuy ? COLOR_THEME.ui.up : COLOR_THEME.ui.down,
+      group: "signal",
+    });
+  }
+
+  for (
+    let index = lowerBoundIndicatorMarkerIndex(
+      store.indicatorMarkers,
+      firstRelevantEventIndex,
+    );
+    index < store.indicatorMarkers.length;
+    index++
+  ) {
+    const marker = store.indicatorMarkers[index]!;
+    if (marker.completedAtIndex > chartCursor.value) break;
+    if (marker.timeframe !== props.timeframe) continue;
+    const bar = chartBarForEventIndex(
+      source,
+      visibleSourceCount,
+      marker.completedAtIndex,
+    );
+    if (!bar) continue;
+    markers.push({
+      ...marker,
+      time: bar.time,
+      group: `indicator:${marker.name}`,
+    });
+  }
+
+  for (
+    let index = lowerBoundExecutionIndex(
+      store.executionIntents,
+      firstRelevantEventIndex,
+    );
+    index < store.executionIntents.length;
+    index++
+  ) {
+    const intent = store.executionIntents[index]!;
+    const fill = intent.payload;
+    if (fill.index > chartCursor.value) break;
+    const bar = chartBarForEventIndex(source, visibleSourceCount, fill.index);
+    if (!bar) continue;
+    const isBuy = fill.action === "buy";
+    markers.push({
+      id: `fill:${intent.eventId}`,
+      time: bar.time,
+      position: "atPrice",
+      price: fill.price,
+      shape: isBuy ? "arrowUp" : "arrowDown",
+      color: fill.signalId.startsWith("stop-loss:")
+        ? COLOR_THEME.ui.slow
+        : isBuy
+          ? COLOR_THEME.ui.up
+          : COLOR_THEME.ui.down,
+      label: fill.signalId.startsWith("stop-loss:") ? "SL" : isBuy ? "B" : "S",
+      group: "fill",
+    });
+  }
+
+  return markers;
+});
+
+function lowerBoundSignalIndex(
+  signals: readonly StrategySignal[],
+  eventIndex: number,
+): number {
+  let low = 0;
+  let high = signals.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (signals[middle]!.completedAtIndex < eventIndex) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function lowerBoundExecutionIndex(
+  intents: readonly ExecutionIntent[],
+  eventIndex: number,
+): number {
+  let low = 0;
+  let high = intents.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (intents[middle]!.payload.index < eventIndex) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function lowerBoundIndicatorMarkerIndex(
+  markers: readonly IndicatorMarker[],
+  eventIndex: number,
+): number {
+  let low = 0;
+  let high = markers.length;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (markers[middle]!.completedAtIndex < eventIndex) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+function chartBarForEventIndex(
+  bars: readonly AggregatedOhlcvBar[],
+  visibleCount: number,
+  eventIndex: number,
+): AggregatedOhlcvBar["bar"] | null {
+  let low = 0;
+  let high = visibleCount;
+  while (low < high) {
+    const middle = low + Math.floor((high - low) / 2);
+    if (bars[middle]!.completedAtIndex < eventIndex) low = middle + 1;
+    else high = middle;
+  }
+  return low < visibleCount ? bars[low]!.bar : null;
+}
+
+function chartsInGroup(): ChartEngine[] {
+  const instances: ChartEngine[] = [];
+  if (chart.value) instances.push(chart.value);
+  for (const instance of indicatorPaneCharts.values()) {
+    instances.push(instance);
+  }
+  return instances;
+}
+
+function connectChart(instance: ChartEngine): void {
+  const unsubscribe = instance.subscribe((event) => {
+    if (synchronizingCharts) return;
+    if (event.type !== "time:viewport" && event.type !== "time:crosshair") {
+      return;
+    }
+
+    synchronizingCharts = true;
+    try {
+      for (const peer of chartsInGroup()) {
+        if (peer === instance) continue;
+        if (event.type === "time:viewport") {
+          if (
+            peer.viewStart === event.viewport.viewStart &&
+            peer.viewEnd === event.viewport.viewEnd &&
+            peer.barWidth === event.viewport.barWidth
+          ) {
+            continue;
+          }
+          peer.timeScale.setViewport(event.viewport);
+        } else {
+          peer.timeScale.setCrosshairIndex(event.index);
+        }
+      }
+    } finally {
+      synchronizingCharts = false;
+    }
+  });
+  chartUnsubscribers.set(instance, unsubscribe);
+}
+
+function syncViewportFromMain(): void {
+  const source = chart.value;
+  if (!source) return;
+  const viewport = {
+    viewStart: source.viewStart,
+    viewEnd: source.viewEnd,
+    barWidth: source.barWidth,
+  };
+  const wasSynchronizing = synchronizingCharts;
+  synchronizingCharts = true;
+  try {
+    for (const peer of chartsInGroup()) {
+      if (
+        peer !== source &&
+        (peer.viewStart !== viewport.viewStart ||
+          peer.viewEnd !== viewport.viewEnd ||
+          peer.barWidth !== viewport.barWidth)
+      ) {
+        peer.timeScale.setViewport(viewport);
+      }
+    }
+  } finally {
+    synchronizingCharts = wasSynchronizing;
+  }
+}
+
+function withChartSynchronizationPaused<T>(operation: () => T): T {
+  const wasSynchronizing = synchronizingCharts;
+  synchronizingCharts = true;
+  try {
+    const result = operation();
+    for (const instance of chartsInGroup()) {
+      instance.api.assertSeriesTimeAlignment();
+    }
+    return result;
+  } finally {
+    synchronizingCharts = wasSynchronizing;
+    if (!wasSynchronizing) syncViewportFromMain();
+  }
+}
+
+function applyChartOptions(instance: ChartEngine, title: string): void {
+  const { fontFamily, fontSize } = getComputedStyle(instance.rootEl);
+
+  instance.api.applyOptions({
+    legend: title,
+    showLegend: false,
+    watermark: title,
+    showWatermark: title.length > 0,
+    watermarkAlwaysVisible: false,
+    barWidth: 8,
+    colors: OPEN_CHARTS_COLORS,
+    fontFamily,
+    fontSizeLarge: fontSize,
+    fontSizeNormal: fontSize,
+    fontSizeSmall: fontSize,
+  });
+}
+
+function createIndicatorPaneChart(pane: IndicatorPane): void {
+  const host = indicatorPaneHosts.get(pane.id);
+  if (!host || indicatorPaneCharts.has(pane.id)) return;
+
+  const instance = createChart(host);
+  applyChartOptions(instance, "");
+  if (!chartEnabled.value) instance.core.pauseLoop();
+  indicatorPaneCharts.set(pane.id, instance);
+  connectChart(instance);
+}
+
+function disposeIndicatorPaneChart(paneId: string): void {
+  const instance = indicatorPaneCharts.get(paneId);
+  if (!instance) return;
+
+  for (const peer of chartsInGroup()) {
+    if (peer !== instance) peer.timeScale.setCrosshairIndex(null);
+  }
+  chartUnsubscribers.get(instance)?.();
+  chartUnsubscribers.delete(instance);
+  for (const [key, seriesPaneId] of seriesPaneByKey) {
+    if (seriesPaneId === paneId) registeredSeries.delete(key);
+  }
+  instance.api.destroy();
+  indicatorPaneCharts.delete(paneId);
+}
+
+function syncIndicatorPaneCharts(): void {
+  const desired = new Set(indicatorPanes.value.map(({ id }) => id));
+  for (const paneId of indicatorPaneCharts.keys()) {
+    if (!desired.has(paneId)) disposeIndicatorPaneChart(paneId);
+  }
+  for (const pane of indicatorPanes.value) createIndicatorPaneChart(pane);
+
+  if (chart.value) syncIndicatorSeries();
+}
+
+function setIndicatorPaneHost(
+  paneId: string,
+  element: Element | ComponentPublicInstance | null,
+): void {
+  if (element instanceof HTMLElement) {
+    indicatorPaneHosts.set(paneId, element);
+    if (chart.value) syncIndicatorPaneCharts();
+  } else {
+    indicatorPaneHosts.delete(paneId);
+  }
+}
 
 function scheduleChartDataUpdate(): void {
   if (!chart.value || !chartEnabled.value || chartUpdateFrame !== null) return;
@@ -95,8 +485,8 @@ function scheduleChartDataUpdate(): void {
 
 function flushChartDataUpdate(): void {
   if (!chart.value || !chartEnabled.value) return;
-  const source = store.chartBars[props.timeframe] ?? [];
-  const cursor = store.cursor;
+  const source = chartBars.value[props.timeframe] ?? [];
+  const cursor = chartCursor.value;
   const sourceWasExtended =
     chartDataSource !== null &&
     source !== chartDataSource &&
@@ -114,9 +504,11 @@ function flushChartDataUpdate(): void {
         nextSourceIndex,
       )
       .map(({ bar }) => bar);
-    for (const series of registeredSeries.values()) {
-      series.setData(windowBars);
-    }
+    withChartSynchronizationPaused(() => {
+      for (const series of registeredSeries.values()) {
+        series.setData(windowBars);
+      }
+    });
   } else {
     const targetSourceIndex = upperBoundCompletedAtIndex(source, cursor);
     const maxBarsPerFrame = Math.max(
@@ -138,12 +530,14 @@ function flushChartDataUpdate(): void {
       windowBars = [...windowBars, ...additions].slice(
         -MAX_RETAINED_CHART_BARS,
       );
-      for (const series of registeredSeries.values()) {
-        series.appendMany(additions, {
-          maxDataPoints: MAX_RETAINED_CHART_BARS,
-          followLatest: props.followLatest,
-        });
-      }
+      withChartSynchronizationPaused(() => {
+        for (const series of registeredSeries.values()) {
+          series.appendMany(additions, {
+            maxDataPoints: MAX_RETAINED_CHART_BARS,
+            followLatest: props.followLatest,
+          });
+        }
+      });
     }
     if (nextSourceIndex < targetSourceIndex) scheduleChartDataUpdate();
   }
@@ -178,8 +572,8 @@ function isAppendOnlyExtension(
   );
 }
 
-function refreshIndicatorValues(): readonly IndicatorValuePoint[] {
-  const source = store.chartBars[props.timeframe] ?? [];
+function refreshIndicatorValues(): void {
+  const source = chartBars.value[props.timeframe] ?? [];
   const barsChanged = indicatorBarSource !== source;
   let barsWereReset = false;
   if (barsChanged) {
@@ -200,7 +594,9 @@ function refreshIndicatorValues(): readonly IndicatorValuePoint[] {
     indicatorBarSource = source;
   }
 
-  const points = store.indicatorPoints;
+  const points = props.previewMode
+    ? (props.indicatorPreview?.points ?? [])
+    : store.indicatorPoints;
   const canAppend =
     !barsWereReset &&
     points === indexedIndicatorPoints &&
@@ -227,36 +623,98 @@ function refreshIndicatorValues(): readonly IndicatorValuePoint[] {
 
   indexedIndicatorPoints = points;
   indexedIndicatorPointCount = points.length;
-  return firstNewPoint === 0 ? points : points.slice(firstNewPoint);
 }
 
-function addIndicatorSeries(points: readonly IndicatorValuePoint[]): void {
-  const instance = chart.value;
-  if (!instance) return;
-  const descriptors = new Map<string, { name: string; timeframe: string }>();
-  for (const point of points) {
-    if (point.timeframe !== props.timeframe) continue;
-    const key = seriesKey(point.name, point.timeframe);
-    descriptors.set(key, { name: point.name, timeframe: point.timeframe });
+function indicatorDescriptorsForTimeframe(): Map<
+  string,
+  { name: string; timeframe: string; visual: IndicatorVisual | undefined }
+> {
+  const descriptors = new Map<
+    string,
+    { name: string; timeframe: string; visual: IndicatorVisual | undefined }
+  >();
+  // Source of truth is visuals config (small) rather than the full point history.
+  const visuals = props.previewMode
+    ? (props.indicatorPreview?.indicators ?? []).flatMap((entry) =>
+        entry.visual === undefined
+          ? []
+          : [{ ...entry, visual: entry.visual }],
+      )
+    : store.indicatorVisuals;
+  for (const entry of visuals) {
+    if (entry.timeframe !== props.timeframe) continue;
+    descriptors.set(seriesKey(entry.name, entry.timeframe), {
+      name: entry.name,
+      timeframe: entry.timeframe,
+      visual: entry.visual,
+    });
+  }
+  // Fallback for points that have no visual config yet.
+  const pointKeys = props.previewMode
+    ? (props.indicatorPreview?.points ?? []).map(
+        (point) => `${point.name}\0${point.timeframe}`,
+      )
+    : store.indicatorPointKeys;
+  for (const key of pointKeys) {
+    const separator = key.indexOf("\0");
+    if (separator < 0) continue;
+    const name = key.slice(0, separator);
+    const timeframe = key.slice(separator + 1);
+    if (timeframe !== props.timeframe) continue;
+    const seriesId = seriesKey(name, timeframe);
+    if (descriptors.has(seriesId)) continue;
+    descriptors.set(seriesId, { name, timeframe, visual: undefined });
+  }
+  return descriptors;
+}
+
+function syncIndicatorSeries(): void {
+  if (!chart.value) return;
+  const descriptors = indicatorDescriptorsForTimeframe();
+
+  for (const [key, previousPaneId] of [...seriesPaneByKey]) {
+    const descriptor = descriptors.get(key);
+    const nextPaneId = descriptor?.visual?.paneId ?? "price";
+    const paneChanged = descriptor !== undefined && previousPaneId !== nextPaneId;
+    const visualChanged =
+      descriptor !== undefined &&
+      (!seriesVisualByKey.has(key) ||
+        seriesVisualByKey.get(key) !== descriptor.visual);
+    if (descriptor && !paneChanged && !visualChanged) continue;
+
+    registeredSeries.get(key)?.destroy();
+    registeredSeries.delete(key);
+    seriesPaneByKey.delete(key);
+    seriesVisualByKey.delete(key);
+    if (!descriptor) indicatorValuesBySeries.delete(key);
   }
 
   for (const [key, descriptor] of descriptors) {
-    if (registeredSeries.has(key)) continue;
-    const visual = store.indicatorVisuals.find(
-      (entry) =>
-        entry.name === descriptor.name &&
-        entry.timeframe === descriptor.timeframe,
-    )?.visual;
-    const definition = createIndicatorSeries(
-      descriptor.name,
-      descriptor.timeframe,
-      visual,
-      getIndicatorValues(descriptor.name, descriptor.timeframe),
-    );
-    const series = instance.api.addSeries(definition);
-    registeredSeries.set(key, series);
-    series.setData(windowBars);
+    seriesPaneByKey.set(key, descriptor.visual?.paneId ?? "price");
+    seriesVisualByKey.set(key, descriptor.visual);
   }
+
+  withChartSynchronizationPaused(() => {
+    for (const [key, descriptor] of descriptors) {
+      if (registeredSeries.has(key)) continue;
+      const paneId = descriptor.visual?.paneId ?? "price";
+      const targetChart =
+        isMainChartPane(paneId)
+          ? chart.value
+          : indicatorPaneCharts.get(paneId);
+      if (!targetChart) continue;
+      const definition = createIndicatorSeries(
+        descriptor.name,
+        descriptor.timeframe,
+        descriptor.visual,
+        getIndicatorValues(descriptor.name, descriptor.timeframe),
+        (name) => getIndicatorValues(name, descriptor.timeframe),
+      );
+      const series = targetChart.api.addSeries(definition);
+      registeredSeries.set(key, series);
+      series.setData(windowBars);
+    }
+  });
 }
 
 function getIndicatorValues(
@@ -281,14 +739,6 @@ function seriesKey(name: string, timeframe: string): string {
   return `user-${encode(name)}-${encode(timeframe)}`;
 }
 
-function themeColor(token: string, fallback: string): string {
-  return (
-    getComputedStyle(document.documentElement)
-      .getPropertyValue(`--color-${token}`)
-      .trim() || fallback
-  );
-}
-
 function colorFor(value: string): string {
   let hash = 0;
   for (const char of value) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
@@ -300,6 +750,9 @@ function createIndicatorSeries(
   timeframe: string,
   visual: IndicatorVisual | undefined,
   valueByTime: ReadonlyMap<number, number | null>,
+  getValuesByName: (
+    name: string,
+  ) => ReadonlyMap<number, number | null>,
 ): AnySeriesDefinition {
   const color = visual?.color ?? colorFor(name);
   const kind = visual?.kind ?? "line";
@@ -355,6 +808,116 @@ function createIndicatorSeries(
       ctx.lineWidth = params.lineWidth;
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
+      const baseValue = visual?.baseValue ?? 0;
+
+      if (kind === "bars") {
+        const width = Math.max(1, engine.barWidth * 0.8);
+        const baselineY = engine.utils.yOf(baseValue, pane, priceMin, priceMax);
+        for (let index = start; index < end; index++) {
+          const point = values[index];
+          if (!point || point.value === null || !Number.isFinite(point.value)) {
+            continue;
+          }
+          const x = engine.utils.xOf(index);
+          const y = engine.utils.yOf(point.value, pane, priceMin, priceMax);
+          ctx.fillStyle =
+            point.value < baseValue
+              ? (visual?.negativeColor ?? color)
+              : color;
+          ctx.fillRect(
+            x - width / 2,
+            Math.min(y, baselineY),
+            width,
+            Math.max(1, Math.abs(baselineY - y)),
+          );
+        }
+        ctx.restore();
+        return;
+      }
+
+      if (kind === "area") {
+        const referenceValues = visual?.fillBetween
+          ? getValuesByName(visual.fillBetween)
+          : null;
+        const fillOpacity = visual?.fillOpacity ?? 0.2;
+        const baselineY = engine.utils.yOf(baseValue, pane, priceMin, priceMax);
+        const segment: Array<{
+          x: number;
+          y: number;
+          referenceY: number | null;
+        }> = [];
+        const drawSegment = () => {
+          if (segment.length === 0) return;
+          const first = segment[0]!;
+          const last = segment[segment.length - 1]!;
+
+          ctx.beginPath();
+          ctx.moveTo(first.x, first.y);
+          for (let index = 1; index < segment.length; index++) {
+            const point = segment[index]!;
+            ctx.lineTo(point.x, point.y);
+          }
+          if (referenceValues) {
+            for (let index = segment.length - 1; index >= 0; index--) {
+              const point = segment[index]!;
+              ctx.lineTo(point.x, point.referenceY!);
+            }
+          } else {
+            ctx.lineTo(last.x, baselineY);
+            ctx.lineTo(first.x, baselineY);
+          }
+          ctx.closePath();
+          ctx.globalAlpha = fillOpacity;
+          ctx.fillStyle = color;
+          ctx.fill();
+
+          // Keep the indicator boundary crisp without outlining the filled
+          // baseline/reference edge.
+          ctx.globalAlpha = 1;
+          ctx.beginPath();
+          ctx.moveTo(first.x, first.y);
+          for (let index = 1; index < segment.length; index++) {
+            const point = segment[index]!;
+            ctx.lineTo(point.x, point.y);
+          }
+          ctx.stroke();
+          segment.length = 0;
+        };
+
+        for (let index = start; index < end; index++) {
+          const point = values[index];
+          const referenceValue = referenceValues?.get(point?.time ?? -1);
+          if (
+            !point ||
+            point.value === null ||
+            !Number.isFinite(point.value) ||
+            (referenceValues !== null &&
+              (referenceValue === null ||
+                referenceValue === undefined ||
+                !Number.isFinite(referenceValue)))
+          ) {
+            drawSegment();
+            continue;
+          }
+          segment.push({
+            x: engine.utils.xOf(index),
+            y: engine.utils.yOf(point.value, pane, priceMin, priceMax),
+            referenceY:
+              referenceValues === null
+                ? null
+                : engine.utils.yOf(
+                    referenceValue!,
+                    pane,
+                    priceMin,
+                    priceMax,
+                  ),
+          });
+        }
+        drawSegment();
+        ctx.restore();
+        return;
+      }
+
       ctx.beginPath();
       let started = false;
       let previousY = 0;
@@ -418,15 +981,22 @@ function createIndicatorSeries(
     ) {
       let lo = Infinity;
       let hi = -Infinity;
-      const from = Math.max(0, start);
-      const to = Math.min(values.length, end);
+      const from = Math.max(0, Math.min(start, values.length));
+      const to = Math.max(from, Math.min(end, values.length));
       for (let index = from; index < to; index++) {
         const value = values[index]?.value;
-        if (value === null || value === undefined) continue;
+        if (typeof value !== "number" || !Number.isFinite(value)) continue;
         lo = Math.min(lo, value);
         hi = Math.max(hi, value);
       }
-      if (lo === Infinity) return { lo: 0, hi: 1 };
+      if (lo === Infinity) return null;
+      if (
+        kind === "bars" ||
+        (kind === "area" && visual?.fillBetween === undefined)
+      ) {
+        lo = Math.min(lo, visual?.baseValue ?? 0);
+        hi = Math.max(hi, visual?.baseValue ?? 0);
+      }
       return { lo, hi };
     },
     legend(_data, values, index): readonly IndicatorTooltip[] {
@@ -441,46 +1011,7 @@ function createIndicatorSeries(
 onMounted(() => {
   if (!chartEl.value) return;
   const instance = createChart(chartEl.value);
-  const colors = {
-    background: themeColor("surface", "#0e101a"),
-    floating: themeColor("floating", "rgb(24 27 39 / 0.92)"),
-    border: themeColor("border", "rgb(255 255 255 / 0.09)"),
-    text: themeColor("text", "#f4f6fc"),
-    muted: themeColor("muted", "#9fa4b3"),
-    fast: themeColor("fast", "#3987e5"),
-    slow: themeColor("slow", "#c98500"),
-    up: themeColor("up", "#26a69a"),
-    down: themeColor("down", "#ef5350"),
-  };
-  instance.api.applyOptions({
-    legend: chartTitle.value,
-    barWidth: 8,
-    colors: {
-      bg: colors.background,
-      bg2: colors.background,
-      bg3: colors.floating,
-      grid: colors.border,
-      gridAlt: colors.border,
-      text: colors.text,
-      textDim: colors.muted,
-      bull: colors.up,
-      bear: colors.down,
-      bullDim: `color-mix(in srgb, ${colors.up} 15%, transparent)`,
-      bearDim: `color-mix(in srgb, ${colors.down} 15%, transparent)`,
-      line: colors.fast,
-      area1: `color-mix(in srgb, ${colors.fast} 28%, transparent)`,
-      area2: "transparent",
-      ma: colors.slow,
-      bb: colors.fast,
-      bbFill: `color-mix(in srgb, ${colors.fast} 5%, transparent)`,
-      cross: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
-      crossPt: colors.fast,
-      vol: `color-mix(in srgb, ${colors.muted} 25%, transparent)`,
-      volBull: `color-mix(in srgb, ${colors.up} 30%, transparent)`,
-      volBear: `color-mix(in srgb, ${colors.down} 30%, transparent)`,
-      accent: colors.fast,
-    },
-  });
+  applyChartOptions(instance, chartTitle.value);
   const ohlc = createChartSeries().find(({ id }) =>
     id.startsWith("ohlc-"),
   )?.definition;
@@ -488,12 +1019,12 @@ onMounted(() => {
     const definition = {
       ...ohlc,
       id: `ohlc-${props.timeframe}`,
-      label: `OHLC · ${props.timeframe}`,
-      priceTagColor: colors.fast,
+      label: "OHLC",
+      priceTagColor: COLOR_THEME.ui.fast,
       params: {
         ...((ohlc.params ?? {}) as Record<string, unknown>),
-        bullColor: colors.up,
-        bearColor: colors.down,
+        bullColor: COLOR_THEME.ui.up,
+        bearColor: COLOR_THEME.ui.down,
       },
     } as AnySeriesDefinition;
     registeredSeries.set(
@@ -502,25 +1033,65 @@ onMounted(() => {
     );
   }
   chart.value = instance;
-  addIndicatorSeries(refreshIndicatorValues());
+  connectChart(instance);
+  instance.api.setMarkers(chartMarkers.value);
+  syncIndicatorPaneCharts();
+  refreshIndicatorValues();
   scheduleChartDataUpdate();
-  chartResizeObserver = new ResizeObserver(() => {
-    if (chart.value === instance) instance.core.resize();
-  });
-  chartResizeObserver.observe(chartEl.value);
 });
 
 watch(
-  [() => store.chartBars, () => store.indicatorPointsVersion],
+  indicatorPanes,
+  () => {
+    void nextTick(() => syncIndicatorPaneCharts());
+  },
+  { flush: "post" },
+);
+
+watch(
+  [() => chartBars.value, () => store.indicatorPointsVersion],
   () => {
     if (!chartEnabled.value) return;
-    addIndicatorSeries(refreshIndicatorValues());
+    // Incremental hot path: no full scan of indicator history.
+    refreshIndicatorValues();
     scheduleChartDataUpdate();
   },
 );
 
 watch(
-  () => store.cursor,
+  () => store.indicatorVisuals,
+  () => {
+    if (!chartEnabled.value) return;
+    // Structure/config changed: (re)sync series, then refresh values.
+    syncIndicatorPaneCharts();
+    refreshIndicatorValues();
+    scheduleChartDataUpdate();
+  },
+);
+
+watch(
+  () => store.indicatorPointKeys,
+  () => {
+    if (!chartEnabled.value) return;
+    // New indicator key appeared: sync series without scanning point history.
+    syncIndicatorSeries();
+  },
+);
+
+watch(
+  [() => props.previewMode, () => props.indicatorPreview],
+  () => {
+    if (!chartEnabled.value) return;
+    syncIndicatorPaneCharts();
+    refreshIndicatorValues();
+    scheduleChartDataUpdate();
+    chart.value?.api.setMarkers(chartMarkers.value);
+  },
+  { flush: "post" },
+);
+
+watch(
+  () => chartCursor.value,
   () => {
     if (!chartEnabled.value) return;
     scheduleChartDataUpdate();
@@ -528,45 +1099,62 @@ watch(
 );
 
 watch(chartEnabled, (enabled) => {
-  const instance = chart.value;
-  if (!instance) return;
+  const instances = chartsInGroup();
+  if (instances.length === 0) return;
   if (!enabled) {
     if (chartUpdateFrame !== null) {
       window.cancelAnimationFrame(chartUpdateFrame);
       chartUpdateFrame = null;
     }
-    instance.core.pauseLoop();
+    for (const instance of instances) instance.core.pauseLoop();
     return;
   }
 
   void nextTick(() => {
-    if (chart.value !== instance || !chartEnabled.value) return;
-    addIndicatorSeries(refreshIndicatorValues());
+    if (!chartEnabled.value) return;
+    syncIndicatorPaneCharts();
+    refreshIndicatorValues();
     scheduleChartDataUpdate();
-    instance.core.resize();
-    instance.core.startLoop();
+    for (const instance of chartsInGroup()) {
+      instance.core.resize();
+      instance.core.startLoop();
+    }
   });
 });
 
 watch(
-  [() => store.cursor, () => chartTitle.value],
+  [() => chartCursor.value, () => chartTitle.value],
   () => {
     chart.value?.api.applyOptions({
       legend: chartTitle.value,
+      watermark: chartTitle.value,
+      showWatermark: chartTitle.value.length > 0,
     });
   },
 );
 
+watch(
+  chartMarkers,
+  (markers) => {
+    chart.value?.api.setMarkers(markers);
+  },
+  { flush: "post" },
+);
+
 onBeforeUnmount(() => {
-  chartResizeObserver?.disconnect();
-  chartResizeObserver = null;
   if (chartUpdateFrame !== null) {
     window.cancelAnimationFrame(chartUpdateFrame);
     chartUpdateFrame = null;
   }
-  chart.value?.api.destroy();
+  for (const unsubscribe of chartUnsubscribers.values()) unsubscribe();
+  chartUnsubscribers.clear();
+  for (const instance of chartsInGroup()) instance.api.destroy();
+  indicatorPaneCharts.clear();
+  indicatorPaneHosts.clear();
   chart.value = null;
   registeredSeries.clear();
+  seriesPaneByKey.clear();
+  seriesVisualByKey.clear();
   indicatorValuesBySeries.clear();
   timeByCompletedIndex.clear();
   indexedIndicatorPoints = [];
@@ -583,6 +1171,7 @@ onBeforeUnmount(() => {
 <template>
   <UCard
     class="timeframe-chart-card"
+    :class="{ 'timeframe-chart-card--preview': previewMode }"
     variant="subtle"
     :ui="{
       root: 'h-full min-h-[220px] overflow-hidden',
@@ -592,50 +1181,145 @@ onBeforeUnmount(() => {
   >
     <template #header>
       <div class="chart-heading">
-        <strong>{{ store.symbol ?? "Backtest" }}</strong>
-        <UBadge color="neutral" variant="soft" size="xs">
+        <UBadge
+          color="primary"
+          variant="subtle"
+          size="xs"
+          class="font-semibold"
+        >
           {{ timeframe }}
         </UBadge>
-        <USwitch
-          v-model="chartEnabled"
-          size="xs"
-          color="neutral"
-          :aria-label="`Render ${timeframe} chart`"
-          class="chart-visibility-switch"
-        />
-        <UButton
-          type="button"
-          size="xs"
-          color="neutral"
-          variant="ghost"
-          icon="i-lucide-x"
-          square
-          :disabled="removeDisabled"
-          :aria-label="`Remove ${timeframe} timeframe`"
-          :title="`Remove ${timeframe} timeframe`"
-          class="chart-remove-button"
-          @click="emit('remove', timeframe)"
-        />
+        <template v-if="previewMode">
+          <UBadge color="warning" variant="subtle" size="xs">
+            Preview
+          </UBadge>
+        </template>
+        <template v-else>
+          <UButton
+            type="button"
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-grip-vertical"
+            square
+            class="chart-grid-drag-handle"
+            :aria-label="`Drag or use arrow keys to reorder ${timeframe} chart`"
+            aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
+            :title="`Drag to reorder ${timeframe} chart`"
+            @keydown="handleDragHandleKeydown"
+          />
+          <USeparator
+            orientation="vertical"
+            decorative
+            class="h-4"
+          />
+          <UButton
+            type="button"
+            size="xs"
+            color="primary"
+            variant="ghost"
+            class="rounded-sm font-normal"
+            @click="emit('indicators')"
+          >
+            Indicators
+          </UButton>
+          <USwitch
+            v-model="chartEnabled"
+            size="xs"
+            color="neutral"
+            :aria-label="`Render ${timeframe} chart`"
+            class="chart-visibility-switch"
+          />
+          <UButton
+            type="button"
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            icon="i-lucide-x"
+            square
+            :disabled="removeDisabled"
+            :aria-label="`Remove ${timeframe} timeframe`"
+            :title="`Remove ${timeframe} timeframe`"
+            class="chart-remove-button"
+            @click="emit('remove', timeframe)"
+          />
+        </template>
       </div>
     </template>
-    <div
-      ref="chartEl"
-      v-show="chartEnabled"
-      class="backtest-chart"
-    ></div>
+    <div v-show="chartEnabled" class="chart-pane-stack">
+      <div
+        ref="chartEl"
+        class="backtest-chart backtest-chart-main"
+        :class="{
+          'backtest-chart--time-axis-visible': indicatorPanes.length === 0,
+          'backtest-chart--scrollbar-visible': indicatorPanes.length === 0,
+        }"
+      ></div>
+      <section
+        v-for="(pane, index) in indicatorPanes"
+        :key="pane.id"
+        class="indicator-pane"
+        :aria-label="`${pane.label} indicator pane`"
+      >
+        <div
+          :ref="(element) => setIndicatorPaneHost(pane.id, element)"
+          class="backtest-chart indicator-pane-chart"
+          :class="{
+            'backtest-chart--time-axis-visible':
+              index === indicatorPanes.length - 1,
+            'backtest-chart--scrollbar-visible':
+              index === indicatorPanes.length - 1,
+          }"
+        ></div>
+      </section>
+    </div>
   </UCard>
 </template>
 
 <style scoped>
+.chart-pane-stack {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.backtest-chart-main {
+  flex: 1 0 220px;
+  min-height: 180px;
+}
+
+.timeframe-chart-card--preview .backtest-chart-main {
+  flex: 1 0 320px;
+  min-height: 280px;
+}
+
+.indicator-pane {
+  display: flex;
+  flex: 0 0 180px;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 108px;
+  border-top: 1px solid var(--theme-chart-pane-border);
+}
+
+.indicator-pane-chart {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 .timeframe-chart-card {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 220px;
   overflow: hidden;
-  border: 1px solid rgb(255 255 255 / 0.12);
+  border: 1px solid var(--theme-border-strong);
   border-radius: 12px;
-  box-shadow: 0 40px 120px -50px rgb(0 0 0 / 0.9);
+  box-shadow: 0 40px 120px -50px var(--theme-shadow);
 }
 
 :deep([data-slot="header"]) {
@@ -670,7 +1354,17 @@ onBeforeUnmount(() => {
   width: 100%;
   gap: 8px;
   color: var(--color-text);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
+}
+
+.chart-grid-drag-handle {
+  flex: 0 0 auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.chart-grid-drag-handle:active {
+  cursor: grabbing;
 }
 
 .chart-visibility-switch {
@@ -682,7 +1376,4 @@ onBeforeUnmount(() => {
   flex: 0 0 auto;
 }
 
-.chart-heading span {
-  color: var(--color-muted);
-}
 </style>

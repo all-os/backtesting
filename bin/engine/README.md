@@ -12,7 +12,7 @@ El motor no mantiene persistencia local. Master es la fuente de verdad y guarda 
 
 Los mensajes y resultados son idempotentes por `event_id`; `op_seq` permite comprobar que la respuesta corresponde a la transición pendiente. Si el engine se reinicia antes de publicar, JetStream vuelve a entregar el evento. Si se reinicia después, Master conserva el resultado o el evento de salida para completar la operación.
 
-Cada evento `advance` contiene hasta 1000 velas fuente contiguas (el tamaño predeterminado en Master es 1000). El engine procesa indicadores, estrategia y ejecución por cada vela en orden; el snapshot resultante queda en el índice final del batch.
+Cada evento `advance` contiene hasta 1000 velas fuente contiguas (el tamaño predeterminado en Master es 1000). El engine procesa indicadores, eventos automáticos de cuenta y órdenes pendientes antes de evaluar la estrategia en cada vela; el snapshot resultante queda en el índice final del batch.
 
 ## Estado y retrocesos
 
@@ -32,13 +32,38 @@ Las EMA integradas permanecen en el catálogo y están desactivadas por defecto.
 
 ## Ejecución
 
-`Executor` simula posiciones long-only con capital inicial de 10 000: compra con todo el efectivo disponible al cierre de la vela que produce la señal `buy` y cierra la posición al cierre de la vela de una señal `sell`. Ignora compras si ya hay una posición abierta y ventas si está flat; no abre cortos ni modela comisiones o slippage. El saldo, la posición abierta y el PnL realizado se incluyen en el snapshot del executor. Cada fill se publica en `execution_intents`.
+`Executor` administra una `Portfolio` con capital inicial de 10 000. No permite mantener una posición long y otra short simultáneamente. Las órdenes nuevas especifican `positionSide` (`long` o `short`), `action` (`open`, `add`, `reduce` o `close`) y `type` (`market`, `limit` o `stop`). El par anterior `side`/`effect` sigue aceptado como formato long-only para revisiones guardadas; las antiguas señales sin `kind: "order"` no se aceptan.
+
+Las órdenes market se ejecutan al cierre de la vela actual; limit y stop se activan desde la vela siguiente. Las salidas son reduce-only y las reducciones parciales cierran tramos FIFO; las salidas pendientes se descartan al quedar flat. Las órdenes que coinciden en una vela se procesan por índice de creación e ID. Los stop-loss por tramo y las liquidaciones de margen se procesan antes de órdenes pendientes y de la estrategia.
+
+Los cortos reciben el precio de venta en efectivo, pero ese efectivo y el margen inicial quedan restringidos como colateral. El patrimonio marca las posiciones long y short al precio actual. Si cae por debajo del margen de mantenimiento, el Executor liquida los cortos al máximo intravela (o al precio de apertura si el déficit ya existe al abrir). No se modelan comisiones, slippage ni costes de préstamo.
+
+`Strategy.update(values, context)` recibe el contexto de la vela, el símbolo, una copia de solo lectura del resumen de cartera y los fills recientes procesados antes de esa evaluación. El segundo argumento es opcional para mantener compatibilidad con estrategias que solo reciben indicadores.
+
+El pyramiding se configura desde `createStrategy()`:
+
+```ts
+execution: {
+  pyramiding: {
+    enabled: true,
+    maxEntries: 4,
+    entryCashFraction: 0.25,
+    entryNotionalFraction: 0.25,
+  },
+  margin: {
+    initialMarginFraction: 0.5,
+    maintenanceMarginFraction: 0.25,
+  },
+}
+```
+
+Está desactivado por defecto. `entryCashFraction` asigna una fracción del capital inicial a cada entrada long y se limita al efectivo disponible. `entryNotionalFraction` define el nocional de cada entrada short como fracción del capital inicial. El margen inicial por defecto es 50% y el de mantenimiento 25%; el segundo debe ser menor que el primero. `maxEntries` cuenta tramos abiertos y órdenes de entrada pendientes por dirección. Portfolio guarda lotes, colateral, saldo y PnL dentro del snapshot del executor; los snapshots v1 y v2 se migran al formato actual al restaurarse. Cada fill incluye dirección, acción, efectivo disponible, colateral, equity y PnL en `execution_intents`.
 
 ## Estructura
 
 - `src/consumer/`: conexión JetStream, ACKs y reintentos.
 - `src/aggregator/`: OHLCV y snapshots del agregador.
-- `src/indicators/`, `src/strategy/` y `src/executor/`: indicadores, señales por estrategia y ejecución.
+- `src/indicators/`, `src/strategy/`, `src/portfolio/` y `src/executor/`: indicadores, contratos de estrategia, contabilidad de cartera y ejecución.
 - `src/events/`: validación de los eventos publicados por Master.
 - `src/state/`: formato versionado de `engine_state`.
 - `src/pipeline/on-event.ts`: coordina agregador, indicadores, estrategia y executor.
@@ -57,15 +82,67 @@ El Engine no usa SQLite ni Redis: solo mantiene estado en memoria; los reinicios
 
 La API del workspace guarda borradores fuera de `src/`, valida los módulos de indicadores y estrategia, y persiste la configuración del agregador. Código y timeframes forman parte de la revisión SHA-256 inmutable. El consumer carga tanto la revisión como sus timeframes al procesar el evento de reset; los cambios nunca modifican módulos del engine en ejecución ni los archivos de la UI. Mantén el puerto `WORKSPACE_PORT` accesible solo desde el proxy privado del sandbox.
 
+## Worker de validación aislado
+
+`Dockerfile.user-code-validator` construye la imagen de ejecución. El Engine se
+comunica por un socket Unix con `sandbox-launcher.ts`, que debe correr como
+proceso privilegiado del host (fuera de Engine y del contenedor gVisor). El
+launcher ejecuta la imagen fija con Docker; en modo preview acepta únicamente un
+directorio temporal bajo `validation/`, además del hash efímero. **No montes
+`/var/run/docker.sock` dentro del Engine.**
+
+```sh
+# Desde la raíz del repositorio. Usa SUDO_USER como usuario de Engine;
+# ENGINE_USER se puede definir explícitamente para systemd.
+sudo -E env \
+  ENGINE_USER=backtest \
+  BACKTEST_WORKSPACE_DIR="/ruta/persistente/al/workspace" \
+  NATS_URL="nats://127.0.0.1:4222" \
+  MASTER_URL="http://127.0.0.1:3000" \
+  bin/engine/run-engine.sh
+```
+
+`run-engine.sh` construye la imagen si falta o si cambian las fuentes que
+contiene, inicia el launcher y ejecuta Engine como usuario no root. Requiere
+root, Docker con el runtime `runsc`
+configurado y Bun instalado para el usuario de Engine. Master y NATS deben
+estar activos por separado. El launcher acepta una ejecución a la vez; cada
+ejecución usa red deshabilitada, filesystem raíz de solo lectura, sin
+capabilities y límites de memoria, CPU, procesos y tiempo. La validación monta
+las revisiones en solo lectura. El preview monta solo su workspace temporal,
+también en solo lectura.
+
+El worker devuelve una línea marcada con
+`@@BACKTEST_VALIDATOR_RESULT@@`; el código del usuario puede emitir otros logs.
+El control de acceso depende de los permisos y el grupo del socket Unix:
+concédelo solo al proceso Engine. El UID/GID del worker debe poder leer los
+archivos de revisión.
+
+Los logs de stdout/stderr del worker se reenvían con el prefijo
+`[validator <revision> stdout|stderr]`. Se ven en la terminal de
+`run-engine.sh` o, si se ejecuta con systemd, en `journalctl -u <unidad> -f`.
+El contenedor usa `--rm`, así que no quedan disponibles mediante `docker logs`
+después de terminar.
+
+La validación de Apply y el preview del chat ejecutan el código en este
+contenedor aislado. El preview recibe las velas OHLCV por timeframe que ya usa
+el layout de charts, reproduce los indicadores hasta el cursor actual y devuelve
+solo los últimos puntos y marcadores para dibujarlos con `open-charts`; no guarda
+ni activa la propuesta. El procesamiento interactivo y los runners todavía
+cargan módulos dentro de sus propios procesos; falta migrar esas rutas antes de
+considerar aislada toda la ejecución del backtest.
+
 ## Desarrollo y ejecución
 
-Desde `bin/backtest/engine`:
+Desde `bin/engine`, con Master y NATS ya iniciados:
 
 ```sh
 bun install --frozen-lockfile
-bun run dev
+sudo -E ./run-engine.sh
 ```
 
+El script combinado inicia tanto el launcher aislado como Engine; al cerrarse,
+detiene ambos procesos.
 `bun run start` ejecuta directamente `src/index.ts`; no requiere compilar antes.
 Para verificar cambios, usa `bun run typecheck` y `bun run test`. Las pruebas
 se limitan a `src/` para no ejecutar artefactos antiguos que pudieran quedar en

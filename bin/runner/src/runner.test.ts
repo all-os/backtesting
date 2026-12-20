@@ -7,7 +7,11 @@ import type { Candle } from "../../engine/src/aggregator/candle-aggregator.js";
 import { Executor } from "../../engine/src/executor/executor.js";
 import { Indicators } from "../../engine/src/indicators/indicators.js";
 import { createOnEventHandler } from "../../engine/src/pipeline/on-event.js";
-import type { EngineState } from "../../engine/src/state/engine-state.js";
+import {
+  ENGINE_SEMANTICS_VERSION,
+  ENGINE_STATE_SCHEMA_VERSION,
+  type EngineState,
+} from "../../engine/src/state/engine-state.js";
 import type { UserRuntime } from "../../engine/src/workspace/runtime.js";
 import { makeAdvanceEvent, nextRunnerBatchSize } from "./runner.js";
 
@@ -17,7 +21,8 @@ test("Runner advance events preserve ordered indexes and active backtest identit
     candle: candle(index),
   }));
   const engineState = {
-    schema_version: 1,
+    schema_version: ENGINE_STATE_SCHEMA_VERSION,
+    engine_semantics_version: ENGINE_SEMANTICS_VERSION,
     backtest_id: "backtest-1",
     revision_id: "builtin",
     cursor_index: 3,
@@ -57,11 +62,16 @@ test("Runner advance events preserve ordered indexes and active backtest identit
 test("Runner halves chunks until outputs fit Master limits", () => {
   const outputs = (counts: {
     indicators?: number;
+    indicatorMarkers?: number;
     signals?: number;
     executions?: number;
   }) => ({
     indicatorValues: Array.from(
       { length: counts.indicators ?? 0 },
+      () => ({} as never),
+    ),
+    indicatorMarkers: Array.from(
+      { length: counts.indicatorMarkers ?? 0 },
       () => ({} as never),
     ),
     strategySignals: Array.from(
@@ -78,6 +88,9 @@ test("Runner halves chunks until outputs fit Master limits", () => {
   assert.equal(nextRunnerBatchSize(5_000, outputs({ indicators: 120_001 })), 2_500);
   assert.equal(nextRunnerBatchSize(5_000, outputs({ executions: 25_001 })), 2_500);
   assert.equal(nextRunnerBatchSize(2_500, outputs({ signals: 10_000 })), 2_500);
+  const markerOverflow = outputs({});
+  markerOverflow.indicatorMarkers.length = 5_000 * 24 * 16 + 1;
+  assert.equal(nextRunnerBatchSize(5_000, markerOverflow), 2_500);
   assert.throws(
     () => nextRunnerBatchSize(1, outputs({ signals: 20_001 })),
     /single candle exceeds Master Runner output limits/,
@@ -118,13 +131,15 @@ test("Runner recalculates a user-defined indicator through the previous cursor",
   const indicatorState = new Indicators(runtime.indicators).getOldState();
   const backtestId = "backtest-custom-indicator";
   const baseState: EngineState = {
-    schema_version: 1,
+    schema_version: ENGINE_STATE_SCHEMA_VERSION,
+    engine_semantics_version: ENGINE_SEMANTICS_VERSION,
     backtest_id: backtestId,
     revision_id: revisionId,
     cursor_index: null,
     dataset_sha256: "dataset-hash",
     config_hash: createHash("sha256")
       .update(JSON.stringify(aggregatorState.timeframes))
+      .update(`engine-semantics-v${ENGINE_SEMANTICS_VERSION}\0`)
       .update(revisionId)
       .digest("hex"),
     aggregator: aggregatorState,

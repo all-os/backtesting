@@ -73,13 +73,13 @@ declare module "open-charts" {
       data: readonly TData[],
       values: readonly TValue[],
     ): readonly PriceTag[];
-    valueRange(
+    valueRange?(
       data: readonly TData[],
       values: readonly TValue[],
       start: number,
       end: number,
       params: TParams,
-    ): { lo: number; hi: number };
+    ): { lo: number; hi: number } | null;
     legend(
       data: readonly TData[],
       values: readonly TValue[],

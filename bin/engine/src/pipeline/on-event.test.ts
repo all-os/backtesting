@@ -8,7 +8,12 @@ import type { CursorEvent } from "../events/cursor-event.js";
 import { Executor } from "../executor/executor.js";
 import { Indicators, type IndicatorUpdater } from "../indicators/indicators.js";
 import type { OhlcvBar } from "../indicators/series/types.js";
-import { parseEngineState, type EngineState } from "../state/engine-state.js";
+import {
+  ENGINE_SEMANTICS_VERSION,
+  ENGINE_STATE_SCHEMA_VERSION,
+  parseEngineState,
+  type EngineState,
+} from "../state/engine-state.js";
 import type { UserRuntime } from "../workspace/runtime.js";
 import { createOnEventHandler } from "./on-event.js";
 
@@ -18,13 +23,15 @@ const datasetHash = "dataset-hash";
 function initialState(revisionId = "builtin"): EngineState {
   const aggregator = new Aggregator().getOldState();
   return {
-    schema_version: 1,
+    schema_version: ENGINE_STATE_SCHEMA_VERSION,
+    engine_semantics_version: ENGINE_SEMANTICS_VERSION,
     backtest_id: backtestId,
     revision_id: revisionId,
     cursor_index: null,
     dataset_sha256: datasetHash,
     config_hash: createHash("sha256")
       .update(JSON.stringify(aggregator.timeframes))
+      .update(`engine-semantics-v${ENGINE_SEMANTICS_VERSION}\0`)
       .update(revisionId === "builtin" ? "" : revisionId)
       .digest("hex"),
     aggregator,
@@ -70,6 +77,11 @@ test("preserves reusable processor instances and produces a recoverable engine_s
   const handler = createOnEventHandler();
   const first = await handler(nextEvent());
 
+  assert.equal(first.engine_state.schema_version, ENGINE_STATE_SCHEMA_VERSION);
+  assert.equal(
+    first.engine_state.engine_semantics_version,
+    ENGINE_SEMANTICS_VERSION,
+  );
   assert.equal(first.engine_state.cursor_index, 0);
   assert.equal(first.engine_state.backtest_id, backtestId);
   assert.equal(first.engine_state.aggregator.lastIndex, 0);
@@ -105,6 +117,65 @@ test("preserves reusable processor instances and produces a recoverable engine_s
   assert.deepEqual(restored.completedBars, []);
 });
 
+test("rejects snapshots from an older engine implementation", () => {
+  const legacyState: EngineState = {
+    ...initialState(),
+    schema_version: 1,
+    engine_semantics_version: undefined,
+  };
+
+  assert.throws(
+    () => createOnEventHandler().applyOldState(legacyState),
+    /Unsupported engine state version/,
+  );
+});
+
+test("indicator markers are emitted with stable indicator and candle identity", async () => {
+  const handler = createOnEventHandler({
+    revisionId: "a".repeat(64),
+    indicators: [
+      {
+        name: "entry-marker",
+        timeframe: "1m",
+        update: (bar) => ({
+          value: bar.close,
+          state: null,
+          markers: [
+            {
+              position: "atPrice",
+              price: bar.close,
+              shape: "arrowUp",
+              color: "#089981",
+              label: "Entry",
+            },
+          ],
+        }),
+      },
+    ],
+    indicatorVisuals: [],
+    strategy: {
+      update: () => [],
+      applyOldState: () => {},
+      getOldState: () => null,
+    },
+  });
+  const result = await handler(nextEvent(initialState("a".repeat(64))));
+
+  assert.deepEqual(result.indicatorMarkers, [
+    {
+      id: "indicator:entry-marker:1m:0:0",
+      name: "entry-marker",
+      timeframe: "1m",
+      completedAtIndex: 0,
+      position: "atPrice",
+      shape: "arrowUp",
+      color: "#089981",
+      price: 101,
+      label: "Entry",
+    },
+  ]);
+});
+
 test("processes every candle in an advance batch in order", async () => {
   const strategyIndexes: number[] = [];
   const handler = createOnEventHandler({
@@ -129,9 +200,12 @@ test("processes every candle in an advance batch in order", async () => {
         strategyIndexes.push(indicator.completedAtIndex);
         return [
           {
+            kind: "order",
             id: `batch:${indicator.completedAtIndex}`,
             strategy: "batch",
-            action: "buy",
+            side: "buy",
+            effect: "open",
+            type: "market",
             timeframe: indicator.timeframe,
             completedAtIndex: indicator.completedAtIndex,
             fastValue: indicator.value,
@@ -213,9 +287,12 @@ test("processing a dataset in consecutive Runner batches matches one complete ba
           strategyUpdates++;
           return [
             {
+              kind: "order",
               id: `runner:${value.completedAtIndex}`,
               strategy: "runner-test",
-              action: strategyUpdates % 2 === 1 ? "buy" : "sell",
+              side: strategyUpdates % 2 === 1 ? "buy" : "sell",
+              effect: strategyUpdates % 2 === 1 ? "open" : "close",
+              type: "market",
               timeframe: value.timeframe,
               completedAtIndex: value.completedAtIndex,
               fastValue: value.value,
@@ -332,9 +409,12 @@ test("runs a user revision through indicators, strategy and snapshots", async ()
         if (custom?.value == null) return [];
         return [
           {
+            kind: "order",
             id: `custom:${custom.completedAtIndex}`,
             strategy: "custom",
-            action: "buy",
+            side: "buy",
+            effect: "open",
+            type: "market",
             timeframe: custom.timeframe,
             completedAtIndex: custom.completedAtIndex,
             fastValue: custom.value,
@@ -362,8 +442,323 @@ test("runs a user revision through indicators, strategy and snapshots", async ()
   assert.equal(result.executionIntents[0]?.payload.action, "buy");
   assert.equal(result.executionIntents[0]?.payload.price, 101);
   assert.equal(result.executionIntents[0]?.payload.equity, 10_000);
-  assert.equal(result.engine_state.executor.cash, 0);
+  assert.equal(result.engine_state.executor.portfolio.cash, 0);
   assert.equal(result.engine_state.strategy, null);
+});
+
+test("runs explicit strategy orders with the configured cash-only pyramiding policy", async () => {
+  const revisionId = "c".repeat(64);
+  const handler = createOnEventHandler({
+    revisionId,
+    indicators: [],
+    indicatorVisuals: [],
+    strategy: {
+      execution: {
+        pyramiding: {
+          enabled: true,
+          maxEntries: 3,
+          entryCashFraction: 0.25,
+        },
+      },
+      update: () => [
+        {
+          kind: "order",
+          id: "first-entry",
+          strategy: "order-test",
+          side: "buy",
+          effect: "open",
+          type: "market",
+          timeframe: "1m",
+          completedAtIndex: 0,
+        },
+      ],
+      applyOldState() {},
+      getOldState: () => null,
+    },
+  });
+
+  const result = await handler(nextEvent(initialState(revisionId)));
+
+  assert.equal(result.strategySignals.length, 1);
+  assert.equal(result.strategySignals[0]?.action, "buy");
+  assert.equal(result.executionIntents.length, 1);
+  assert.ok(
+    Math.abs((result.executionIntents[0]?.payload.quantity ?? 0) - 2500 / 101) <
+      1e-10,
+  );
+  assert.equal(result.executionIntents[0]?.payload.cash, 7_500);
+  assert.equal(result.engine_state.executor.portfolio.longLots.length, 1);
+  assert.equal(result.engine_state.executor.pendingOrders.length, 0);
+});
+
+test("provides post-fill portfolio and recent execution context to Strategy", async () => {
+  const revisionId = "d".repeat(64);
+  const seen: Array<{
+    index: number;
+    quantity: number;
+    fills: number;
+    fillSide?: string;
+  }> = [];
+  const handler = createOnEventHandler({
+    revisionId,
+    indicators: [],
+    indicatorVisuals: [],
+    strategy: {
+      update(_values, context) {
+        seen.push({
+          index: context!.index,
+          quantity: context!.portfolio.long.quantity,
+          fills: context!.fills.length,
+          fillSide: context!.fills[0]?.positionSide,
+        });
+        if (context!.index !== 0) return [];
+        return [
+          {
+            kind: "order",
+            id: "context-limit",
+            strategy: "context-test",
+            positionSide: "long",
+            action: "open",
+            type: "limit",
+            timeframe: "1m",
+            completedAtIndex: 0,
+            price: 99,
+          },
+        ];
+      },
+      applyOldState() {},
+      getOldState: () => null,
+    },
+  });
+  const firstCandle = {
+    timestamp: 0,
+    open: 100,
+    high: 102,
+    low: 100,
+    close: 101,
+    volume: 10,
+  };
+  const secondCandle = {
+    timestamp: 60_000,
+    open: 100,
+    high: 102,
+    low: 98,
+    close: 100,
+    volume: 10,
+  };
+  const event: CursorEvent = {
+    ...nextEvent(initialState(revisionId)),
+    event_id: "context-event",
+    candles: [
+      { index: 0, candle: firstCandle },
+      { index: 1, candle: secondCandle },
+    ],
+    state: {
+      ...nextEvent(initialState(revisionId)).state,
+      index: 1,
+      size: 2,
+      can_prev: true,
+      can_next: false,
+      candle: secondCandle,
+    },
+  };
+
+  const result = await handler(event);
+
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen[0], {
+    index: 0,
+    quantity: 0,
+    fills: 0,
+    fillSide: undefined,
+  });
+  assert.equal(seen[1]?.index, 1);
+  assert.ok(Math.abs((seen[1]?.quantity ?? 0) - 10_000 / 99) < 1e-10);
+  assert.equal(seen[1]?.fills, 1);
+  assert.equal(seen[1]?.fillSide, "long");
+  assert.equal(result.executionIntents.length, 1);
+  assert.equal(result.executionIntents[0]?.payload.index, 1);
+  assert.equal(result.executionIntents[0]?.payload.positionSide, "long");
+});
+
+test("rejects legacy buy/sell signals returned by a previously compiled strategy", async () => {
+  const handler = createOnEventHandler({
+    revisionId: "builtin",
+    indicators: [],
+    indicatorVisuals: [],
+    strategy: {
+      update: () =>
+        [
+          {
+            id: "legacy-buy",
+            strategy: "legacy",
+            action: "buy",
+            timeframe: "1m",
+            completedAtIndex: 0,
+            fastValue: 1,
+            slowValue: 0,
+          },
+        ] as unknown as ReturnType<UserRuntime["strategy"]["update"]>,
+      applyOldState() {},
+      getOldState: () => null,
+    },
+  });
+
+  await assert.rejects(
+    handler(nextEvent(initialState())),
+    /must return only StrategyOrderIntent values/,
+  );
+});
+
+test("restores pending entries and replays tranche fills deterministically after rewind", async () => {
+  const revisionId = "7".repeat(64);
+  const handler = createOnEventHandler({
+    revisionId,
+    indicators: [
+      {
+        name: "rewind-close",
+        timeframe: "1m",
+        update: (bar) => ({ value: bar.close, state: null }),
+      },
+    ],
+    indicatorVisuals: [],
+    executionConfig: {
+      pyramiding: {
+        enabled: true,
+        maxEntries: 3,
+        entryCashFraction: 0.25,
+      },
+      margin: {
+        initialMarginFraction: 0.5,
+        maintenanceMarginFraction: 0.25,
+      },
+    },
+    strategy: {
+      update(values) {
+        const index = values.find(
+          ({ name }) => name === "rewind-close",
+        )?.completedAtIndex;
+        if (index === undefined) return [];
+        if (index === 0) {
+          return [
+            {
+              kind: "order",
+              id: "opening-limit",
+              strategy: "rewind-test",
+              side: "buy",
+              effect: "open",
+              type: "limit",
+              timeframe: "1m",
+              completedAtIndex: index,
+              price: 99,
+            },
+          ];
+        }
+        if (index === 1) {
+          return [
+            {
+              kind: "order",
+              id: "market-add",
+              strategy: "rewind-test",
+              side: "buy",
+              effect: "add",
+              type: "market",
+              timeframe: "1m",
+              completedAtIndex: index,
+            },
+            {
+              kind: "order",
+              id: "pending-add",
+              strategy: "rewind-test",
+              side: "buy",
+              effect: "add",
+              type: "limit",
+              timeframe: "1m",
+              completedAtIndex: index,
+              price: 97,
+            },
+          ];
+        }
+        return [];
+      },
+      applyOldState() {},
+      getOldState: () => null,
+    },
+  });
+  const candles = [
+    {
+      timestamp: 0,
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100,
+      volume: 1,
+    },
+    {
+      timestamp: 60_000,
+      open: 100,
+      high: 101,
+      low: 98,
+      close: 100,
+      volume: 1,
+    },
+    {
+      timestamp: 120_000,
+      open: 98,
+      high: 100,
+      low: 96,
+      close: 98,
+      volume: 1,
+    },
+  ] as const;
+  const base = initialState(revisionId);
+  const makeEvent = (
+    engineState: EngineState,
+    index: number,
+    eventId: string,
+  ): CursorEvent => {
+    const event = nextEvent(engineState);
+    const candle = candles[index]!;
+    event.event_id = eventId;
+    event.candles = [{ index, candle }];
+    event.base_engine_state = engineState;
+    event.state.revision_id = revisionId;
+    event.state.size = candles.length;
+    event.state.index = index;
+    event.state.candle = candle;
+    event.state.can_prev = index > 0;
+    event.state.can_next = index < candles.length - 1;
+    return event;
+  };
+
+  const first = await handler.processSequentially(makeEvent(base, 0, "bar-0"));
+  const second = await handler.processSequentially(
+    makeEvent(first.engine_state, 1, "bar-1"),
+  );
+  assert.equal(second.engine_state.executor.portfolio.longLots.length, 2);
+  assert.equal(second.engine_state.executor.pendingOrders.length, 1);
+  assert.equal(second.executionIntents.length, 2);
+
+  const thirdEvent = makeEvent(second.engine_state, 2, "bar-2-original");
+  const original = await handler.processSequentially(thirdEvent);
+  assert.equal(original.executionIntents.length, 1);
+  assert.equal(original.engine_state.executor.portfolio.longLots.length, 3);
+  assert.equal(original.engine_state.executor.pendingOrders.length, 0);
+
+  handler.rewindSequential(second.engine_state);
+  const replayed = await handler.processSequentially(
+    makeEvent(second.engine_state, 2, "bar-2-replayed"),
+  );
+
+  assert.deepEqual(replayed.engine_state, original.engine_state);
+  assert.deepEqual(
+    replayed.executionIntents.map(({ payload }) => payload),
+    original.executionIntents.map(({ payload }) => payload),
+  );
+  assert.notEqual(
+    replayed.executionIntents[0]?.eventId,
+    original.executionIntents[0]?.eventId,
+  );
 });
 
 test("keeps all strategy signals for Runner adaptive chunking", async () => {
@@ -375,9 +770,12 @@ test("keeps all strategy signals for Runner adaptive chunking", async () => {
     strategy: {
       update() {
         return Array.from({ length: 5 }, (_, index) => ({
+          kind: "order" as const,
           id: `too-many:${index}`,
           strategy: "too-many-signals",
-          action: "buy" as const,
+          side: "buy" as const,
+          effect: "open" as const,
+          type: "market" as const,
           timeframe: "1m",
           completedAtIndex: 0,
           fastValue: 1,
@@ -405,9 +803,12 @@ test("rewinds sequential processors to retry a smaller Runner chunk", async () =
         update() {
           updates++;
           return Array.from({ length: 5 }, (_, signalIndex) => ({
+            kind: "order" as const,
             id: `retry:${updates}:${signalIndex}`,
             strategy: "retry",
-            action: "buy" as const,
+            side: "buy" as const,
+            effect: "open" as const,
+            type: "market" as const,
             timeframe: "1m",
             completedAtIndex: updates - 1,
             fastValue: 1,
@@ -485,6 +886,7 @@ test("one strategy consumes indicator updates from multiple timeframes", async (
     aggregator,
     config_hash: createHash("sha256")
       .update(JSON.stringify(aggregator.timeframes))
+      .update(`engine-semantics-v${ENGINE_SEMANTICS_VERSION}\0`)
       .update(revisionId)
       .digest("hex"),
   };
@@ -546,6 +948,129 @@ test("one strategy consumes indicator updates from multiple timeframes", async (
     ["source-close:1m"],
     ["source-close:1m", "two-minute-close:2m"],
   ]);
+});
+
+test("restoring a cursor snapshot makes the next advance deterministic", async () => {
+  const revisionId = "6".repeat(64);
+  const makeHandler = () => {
+    let strategyUpdates = 0;
+    return createOnEventHandler({
+      revisionId,
+      indicators: [
+        {
+          name: "restore-close",
+          timeframe: "1m",
+          update: (bar) => ({ value: bar.close, state: null }),
+        },
+      ],
+      indicatorVisuals: [],
+      strategy: {
+        update(values) {
+          strategyUpdates++;
+          const index = values.find(
+            ({ name }) => name === "restore-close",
+          )?.completedAtIndex;
+          if (index !== 0) return [];
+          return [
+            {
+              kind: "order",
+              id: "restored-pending-entry",
+              strategy: "restore-test",
+              side: "buy",
+              effect: "open",
+              type: "limit",
+              timeframe: "1m",
+              completedAtIndex: index,
+              price: 99,
+            },
+          ];
+        },
+        applyOldState(state) {
+          strategyUpdates =
+            typeof state === "object" &&
+            state !== null &&
+            "updates" in state &&
+            Number.isSafeInteger((state as { updates: unknown }).updates)
+              ? ((state as { updates: number }).updates ?? 0)
+              : 0;
+        },
+        getOldState: () => ({ updates: strategyUpdates }),
+      },
+    });
+  };
+  const candles = [
+    {
+      timestamp: 0,
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100,
+      volume: 1,
+    },
+    {
+      timestamp: 60_000,
+      open: 100,
+      high: 101,
+      low: 98,
+      close: 100,
+      volume: 1,
+    },
+  ] as const;
+  const eventFor = (
+    state: EngineState,
+    index: number,
+    eventId: string,
+    opSeq: number,
+    operation: CursorEvent["operation"] = "advance",
+  ): CursorEvent => {
+    const candle = candles[index]!;
+    const event = nextEvent(state);
+    event.event_id = eventId;
+    event.op_seq = opSeq;
+    event.operation = operation;
+    event.base_engine_state = state;
+    event.candles = operation === "advance" ? [{ index, candle }] : [];
+    event.state = {
+      ...event.state,
+      revision_id: revisionId,
+      index,
+      size: candles.length,
+      candle,
+      can_prev: index > 0,
+      can_next: index < candles.length - 1,
+    };
+    return event;
+  };
+
+  const handler = makeHandler();
+  const first = await handler(
+    eventFor(initialState(revisionId), 0, "advance-0", 1),
+  );
+  assert.equal(first.engine_state.executor.pendingOrders.length, 1);
+
+  const original = await handler(
+    eventFor(first.engine_state, 1, "advance-1-original", 2),
+  );
+  assert.equal(original.executionIntents.length, 1);
+
+  const restored = await handler(
+    eventFor(first.engine_state, 0, "restore-0", 3, "restore"),
+  );
+  assert.deepEqual(restored.engine_state, first.engine_state);
+  assert.deepEqual(restored.executionIntents, []);
+
+  const replayed = await handler(
+    eventFor(restored.engine_state, 1, "advance-1-replayed", 4),
+  );
+  assert.deepEqual(replayed.engine_state, original.engine_state);
+  assert.deepEqual(replayed.completedBars, original.completedBars);
+  assert.deepEqual(replayed.indicatorValues, original.indicatorValues);
+  assert.deepEqual(replayed.indicatorMarkers, original.indicatorMarkers);
+  assert.deepEqual(replayed.strategySignals, original.strategySignals);
+  assert.deepEqual(
+    replayed.executionIntents.map(({ payload }) => payload),
+    original.executionIntents.map(({ payload }) => payload),
+  );
 });
 
 test("restores component state through applyOldState", () => {

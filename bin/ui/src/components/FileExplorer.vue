@@ -144,7 +144,7 @@ watch(
   align-items: center;
   gap: 7px;
   color: var(--color-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-small);
 }
 
 .explorer-location :deep(svg) {
@@ -174,5 +174,10 @@ watch(
 
 .tree {
   width: 100%;
+}
+
+.tree :deep([data-slot="link"]) {
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 </style>

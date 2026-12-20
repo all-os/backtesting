@@ -9,6 +9,8 @@
   ],
   "exclude": ["src/**/__tests__/*"],
   "compilerOptions": {
+    "resolveJsonModule": true,
+
     // Extra safety for array and object lookups, but may have false positives.
     "noUncheckedIndexedAccess": true,
 
@@ -22,6 +24,7 @@
       "@backtest-chart": ["../engine/src/indicators/catalog.ts"],
       "@aggregator/*": ["../engine/src/aggregator/*"],
       "@open-charts/visual": ["../open-charts/visual/index.d.ts"],
+      "open-charts/style.css": ["../open-charts/styles/chart.css"],
       "open-charts": ["../open-charts/src/index.ts"]
     },
 

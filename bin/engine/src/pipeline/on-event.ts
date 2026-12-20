@@ -6,13 +6,29 @@ import {
   type CompletedBar,
 } from "../aggregator/candle-aggregator.js";
 import type { CursorEvent } from "../events/cursor-event.js";
-import { Executor, type ExecutionIntent } from "../executor/executor.js";
+import {
+  createStrategyContext,
+  Executor,
+  normalizeStrategyOrderIntent,
+  type ExecutionIntent,
+} from "../executor/executor.js";
 import {
   Indicators,
   type IndicatorValue,
 } from "../indicators/indicators.js";
-import type { StrategySignal } from "../strategy/strategy.js";
-import { parseEngineState, type EngineState } from "../state/engine-state.js";
+import type { IndicatorMarker } from "../indicators/series/types.js";
+import type {
+  StrategyContext,
+  StrategyOrderIntent,
+  StrategySignalRecord,
+} from "../strategy/strategy.js";
+import {
+  assertCurrentEngineSemantics,
+  ENGINE_SEMANTICS_VERSION,
+  ENGINE_STATE_SCHEMA_VERSION,
+  parseEngineState,
+  type EngineState,
+} from "../state/engine-state.js";
 import { toOhlcvBar } from "../utils/to-ohlcv-bar.js";
 import type { UserRuntime } from "../workspace/runtime.js";
 
@@ -20,7 +36,8 @@ export interface OnEventResult {
   engine_state: EngineState;
   completedBars: CompletedBar[];
   indicatorValues: IndicatorValue[];
-  strategySignals: StrategySignal[];
+  indicatorMarkers: IndicatorMarker[];
+  strategySignals: StrategySignalRecord[];
   executionIntents: ExecutionIntent[];
 }
 
@@ -40,14 +57,21 @@ interface Processors {
 }
 
 interface StrategyProcessor {
-  update(values: readonly IndicatorValue[]): StrategySignal[];
+  update(
+    values: readonly IndicatorValue[],
+    context: StrategyContext,
+  ): unknown;
   applyOldState(state: unknown): void;
   getOldState(): unknown;
 }
 
 type ProcessorResult = Pick<
   OnEventResult,
-  "completedBars" | "indicatorValues" | "strategySignals" | "executionIntents"
+  | "completedBars"
+  | "indicatorValues"
+  | "indicatorMarkers"
+  | "strategySignals"
+  | "executionIntents"
 >;
 
 /**
@@ -56,13 +80,16 @@ type ProcessorResult = Pick<
  * applyOldState after a restart or before each operation.
  */
 export function createOnEventHandler(userRuntime: UserRuntime | null = null): OnEventHandler {
-  // Processor order is intentional: aggregation -> indicators -> strategy -> execution.
+  // Processor order is intentional: aggregation -> indicators -> account events
+  // -> strategy -> new orders.
   const aggregator = new Aggregator(
     userRuntime?.aggregatorTimeframes?.map((minutes) => minutes * 60_000),
   );
   const indicators = new Indicators(userRuntime?.indicators ?? []);
   const strategy = userRuntime?.strategy ?? createEmptyStrategy();
-  const executor = new Executor();
+  const executor = new Executor(
+    userRuntime?.executionConfig ?? userRuntime?.strategy.execution,
+  );
   const processors = { aggregator, indicators, strategy, executor };
   let sequentialEngineState: EngineState | null = null;
 
@@ -76,9 +103,11 @@ export function createOnEventHandler(userRuntime: UserRuntime | null = null): On
     }
 
     const oldState = parseEngineState(state);
+    assertCurrentEngineSemantics(oldState);
     aggregator.applyOldState(oldState.aggregator);
     const activeConfigHash = createHash("sha256")
       .update(JSON.stringify(aggregator.getOldState().timeframes))
+      .update(`engine-semantics-v${ENGINE_SEMANTICS_VERSION}\0`)
       .update(userRuntime?.revisionId === "builtin" ? "" : userRuntime?.revisionId ?? "")
       .digest("hex");
     if (oldState.config_hash !== activeConfigHash) {
@@ -185,6 +214,7 @@ function emptyResult(): ProcessorResult {
   return {
     completedBars: [],
     indicatorValues: [],
+    indicatorMarkers: [],
     strategySignals: [],
     executionIntents: [],
   };
@@ -210,25 +240,49 @@ async function processAdvance(
   }
 
   const indicatorValues: IndicatorValue[] = [];
-  const strategySignals: StrategySignal[] = [];
+  const indicatorMarkers: IndicatorMarker[] = [];
+  const strategySignals: StrategySignalRecord[] = [];
   const executionIntents: ExecutionIntent[] = [];
   for (const [offset, { index, candle }] of event.candles.entries()) {
-    const currentValues = processors.indicators.updateSourceBar(
+    const currentUpdates = processors.indicators.updateSourceBarWithMarkers(
       toOhlcvBar(candle),
       index,
     );
+    const currentValues = currentUpdates.values;
+    indicatorMarkers.push(...currentUpdates.markers);
     for (const bar of completedBarsByIndex.get(index) ?? []) {
-      currentValues.push(...processors.indicators.update([bar]));
+      const updates = processors.indicators.updateWithMarkers([bar]);
+      currentValues.push(...updates.values);
+      indicatorMarkers.push(...updates.markers);
     }
     indicatorValues.push(...currentValues);
-    const currentSignals = updateStrategy(processors.strategy, currentValues);
-    strategySignals.push(...currentSignals);
+    const beforeStrategy = processors.executor.processBeforeStrategyAtIndex(
+      event,
+      index,
+      candle,
+    );
+    executionIntents.push(...beforeStrategy.fills);
+    const symbol = event.state.symbol;
+    if (symbol === null) throw new Error("Advance event has no active symbol");
+    const context = createStrategyContext(
+      index,
+      symbol,
+      candle,
+      processors.executor.portfolioSnapshot(candle.close),
+      beforeStrategy.updates,
+    );
+    const currentOutputs = updateStrategy(
+      processors.strategy,
+      currentValues,
+      context,
+    );
+    strategySignals.push(...currentOutputs.map(toStrategySignal));
     executionIntents.push(
-      ...processors.executor.updateAtIndex(
+      ...processors.executor.executeAtIndex(
         event,
         index,
         candle,
-        currentSignals,
+        currentOutputs,
       ),
     );
     if ((offset + 1) % 128 === 0) await yieldToEventLoop();
@@ -237,6 +291,7 @@ async function processAdvance(
   return {
     completedBars,
     indicatorValues,
+    indicatorMarkers,
     strategySignals,
     executionIntents,
   };
@@ -261,12 +316,40 @@ function restoreAdvanceBase(
 function updateStrategy(
   strategy: StrategyProcessor,
   values: readonly IndicatorValue[],
-): StrategySignal[] {
-  const signals = strategy.update(values);
-  if (!Array.isArray(signals)) {
+  context: StrategyContext,
+): StrategyOrderIntent[] {
+  const outputs = strategy.update(values, context);
+  if (!Array.isArray(outputs)) {
     throw new Error("User strategy update() must return an array");
   }
-  return signals;
+  if (
+    outputs.some(
+      (output) => !isRecord(output) || output.kind !== "order",
+    )
+  ) {
+    throw new Error(
+      "User strategy update() must return only StrategyOrderIntent values",
+    );
+  }
+  return outputs as StrategyOrderIntent[];
+}
+
+function toStrategySignal(output: StrategyOrderIntent): StrategySignalRecord {
+  const normalized = normalizeStrategyOrderIntent(output);
+  return {
+    id: `order:${output.completedAtIndex}:${output.id}`,
+    strategy: output.strategy,
+    action: normalized.side,
+    positionSide: normalized.positionSide,
+    effect: normalized.effect,
+    timeframe: output.timeframe,
+    completedAtIndex: output.completedAtIndex,
+    fastValue: output.fastValue ?? 0,
+    slowValue: output.slowValue ?? 0,
+    ...(output.stopLossPercent === undefined
+      ? {}
+      : { stopLossPercent: output.stopLossPercent }),
+  };
 }
 
 async function replayThroughCursor(
@@ -302,6 +385,7 @@ async function replayThroughCursor(
   return {
     completedBars: [],
     indicatorValues: [],
+    indicatorMarkers: [],
     strategySignals: [],
     executionIntents: [],
   };
@@ -328,20 +412,36 @@ async function processReplayPage(
   }
 
   for (const [offset, { index, candle }] of candles.entries()) {
-    const indicatorValues = processors.indicators.updateSourceBar(
+    const sourceUpdates = processors.indicators.updateSourceBarWithMarkers(
       toOhlcvBar(candle),
       index,
     );
+    const indicatorValues = sourceUpdates.values;
     for (const bar of barsByIndex.get(index) ?? []) {
-      indicatorValues.push(...processors.indicators.update([bar]));
+      indicatorValues.push(
+        ...processors.indicators.updateWithMarkers([bar]).values,
+      );
     }
-    const strategySignals = updateStrategy(processors.strategy, indicatorValues);
-    processors.executor.updateAtIndex(
+    const beforeStrategy = processors.executor.processBeforeStrategyAtIndex(
       event,
       index,
       candle,
-      strategySignals,
     );
+    const symbol = event.state.symbol;
+    if (symbol === null) throw new Error("Replay event has no active symbol");
+    const context = createStrategyContext(
+      index,
+      symbol,
+      candle,
+      processors.executor.portfolioSnapshot(candle.close),
+      beforeStrategy.updates,
+    );
+    const strategyOutputs = updateStrategy(
+      processors.strategy,
+      indicatorValues,
+      context,
+    );
+    processors.executor.executeAtIndex(event, index, candle, strategyOutputs);
     if ((offset + 1) % 128 === 0) await yieldToEventLoop();
   }
 }
@@ -393,6 +493,7 @@ function makeEngineState(
   const aggregatorState = processors.aggregator.getOldState();
   const configHash = createHash("sha256")
     .update(JSON.stringify(aggregatorState.timeframes))
+    .update(`engine-semantics-v${ENGINE_SEMANTICS_VERSION}\0`)
     .update(
       event.state.revision_id === undefined || event.state.revision_id === "builtin"
         ? ""
@@ -400,7 +501,8 @@ function makeEngineState(
     )
     .digest("hex");
   return {
-    schema_version: 1,
+    schema_version: ENGINE_STATE_SCHEMA_VERSION,
+    engine_semantics_version: ENGINE_SEMANTICS_VERSION,
     backtest_id: event.state.backtest_id,
     revision_id: event.state.revision_id ?? "builtin",
     cursor_index: event.state.index,

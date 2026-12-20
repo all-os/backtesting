@@ -1,0 +1,1339 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Backtesting Agent UI Protocol",
+    "version": "1.0.0",
+    "description": "Local, authenticated JSON protocol between the backtesting UI and agent."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:3200",
+      "description": "Local agent listener; the UI proxy must use the configured port."
+    }
+  ],
+  "security": [
+    {
+      "sessionBearer": []
+    }
+  ],
+  "paths": {
+    "/agent/v1/sessions": {
+      "post": {
+        "operationId": "createSession",
+        "summary": "Create a persistent chat session",
+        "description": "Creates and activates a new session, closing the previous active session. The agent stores the transcript as it processes chat operations. This protocol does not expose a way to list or recover closed sessions; the UI recovers only its current session. Only the latest 100 sessions are retained.",
+        "responses": {
+          "201": {
+            "description": "Session created and activated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCreated"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/agent/v1/sessions/current": {
+      "get": {
+        "operationId": "getCurrentSession",
+        "summary": "Read the current session transcript",
+        "description": "Returns only the active session and its transcript. Closed sessions cannot be listed or recovered.",
+        "responses": {
+          "200": {
+            "description": "Current session, or an empty result if none exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CurrentSession"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/agent/v1/operations": {
+      "post": {
+        "operationId": "createOperation",
+        "summary": "Start an agent operation",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Operation accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationAccepted"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/Busy"
+          }
+        }
+      }
+    },
+    "/agent/v1/operations/{operation_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/OperationId"
+        }
+      ],
+      "get": {
+        "operationId": "getOperation",
+        "summary": "Read operation status and result",
+        "responses": {
+          "200": {
+            "description": "Current operation state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/agent/v1/operations/{operation_id}/cancel": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/OperationId"
+        }
+      ],
+      "post": {
+        "operationId": "cancelOperation",
+        "summary": "Cancel an operation",
+        "responses": {
+          "200": {
+            "description": "Operation cancelled or already terminal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperationStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/agent/v1/operations/{operation_id}/approval": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/OperationId"
+        }
+      ],
+      "post": {
+        "operationId": "submitApproval",
+        "summary": "Record an explicit decision for an exact proposal/action",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Decision recorded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          }
+        }
+      }
+    },
+    "/agent/v1/memories": {
+      "get": {
+        "operationId": "listMemories",
+        "summary": "List global saved memories",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": false,
+            "deprecated": true,
+            "description": "Accepted for compatibility and ignored; memories are global.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved memories.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createMemory",
+        "summary": "Save a user-confirmed memory",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryWriteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Memory saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          }
+        }
+      }
+    },
+    "/agent/v1/memories/{memory_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/MemoryId"
+        }
+      ],
+      "put": {
+        "operationId": "updateMemory",
+        "summary": "Update a saved memory",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryWriteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Memory updated.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteMemory",
+        "summary": "Delete a global saved memory",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": false,
+            "deprecated": true,
+            "description": "Accepted for compatibility and ignored; memories are global.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Memory deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteDataResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/agent/v1/data": {
+      "delete": {
+        "operationId": "deleteLocalAgentData",
+        "summary": "Delete local operation metadata, approvals and derived knowledge",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteDataRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Local agent data was deleted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteDataResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sessionBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "ephemeral session token"
+      }
+    },
+    "parameters": {
+      "OperationId": {
+        "name": "operation_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "MemoryId": {
+        "name": "memory_id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "Invalid JSON, protocol version, or field.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "Missing or invalid session token.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "Operation is not visible to this session.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "Duplicate, stale, expired, or incompatible operation state.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "TooLarge": {
+        "description": "Request exceeds configured byte limit.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "Busy": {
+        "description": "Agent operation queue is full.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "OperationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "session_id",
+          "request_id",
+          "locale",
+          "message"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Idempotency key scoped to session_id."
+          },
+          "locale": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 64
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384
+          },
+          "editor_snapshot": {
+            "$ref": "#/components/schemas/EditorSnapshot"
+          },
+          "revision_candidate": {
+            "type": "string",
+            "maxLength": 262144,
+            "description": "Optional source of the previous unapproved proposal, supplied only when the user requests a revision. It is context only and is never applied directly."
+          }
+        }
+      },
+      "EditorSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Include the file being edited. Strategy requests may also include indicators.ts as read-only context; only the selected source receives a proposal.",
+        "required": [
+          "workspace_revision",
+          "files"
+        ],
+        "properties": {
+          "workspace_revision": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": {
+              "$ref": "#/components/schemas/EditorFile"
+            }
+          }
+        }
+      },
+      "EditorFile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "content",
+          "sha256",
+          "monaco_version",
+          "dirty"
+        ],
+        "properties": {
+          "path": {
+            "enum": [
+              "indicators.ts",
+              "strategy.ts"
+            ]
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 262144
+          },
+          "sha256": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "monaco_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "dirty": {
+            "type": "boolean"
+          }
+        }
+      },
+      "OperationAccepted": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "operation_id",
+          "status"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "operation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "const": "queued"
+          }
+        }
+      },
+      "SessionCreated": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "session_id"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "CurrentSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "session_id",
+          "messages"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "session_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentChatMessage"
+            }
+          }
+        }
+      },
+      "AgentChatMessage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "role",
+          "text"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "OperationStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "operation_id",
+          "status",
+          "stage",
+          "progress",
+          "deadline"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "operation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "awaiting_user",
+              "completed",
+              "failed",
+              "cancelled",
+              "expired"
+            ]
+          },
+          "stage": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "progress": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "deadline": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "result": {
+            "$ref": "#/components/schemas/OperationResult"
+          },
+          "error": {
+            "$ref": "#/components/schemas/OperationError"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "awaiting_user",
+                    "completed"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "result"
+              ],
+              "not": {
+                "required": [
+                  "error"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "failed",
+                    "cancelled",
+                    "expired"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "required": [
+                "error"
+              ],
+              "not": {
+                "required": [
+                  "result"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "queued",
+                    "running"
+                  ]
+                }
+              },
+              "required": [
+                "status"
+              ]
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "result"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "error"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "OperationResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "message"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "message",
+              "proposal",
+              "playback"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 16384
+          },
+          "proposal": {
+            "$ref": "#/components/schemas/Proposal"
+          },
+          "playback": {
+            "$ref": "#/components/schemas/PlaybackResult"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "proposal"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "required": [
+                "proposal"
+              ],
+              "not": {
+                "required": [
+                  "playback"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "message"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "proposal"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "playback"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "playback"
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "required": [
+                "playback"
+              ],
+              "not": {
+                "required": [
+                  "proposal"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "PlaybackResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "action",
+          "success"
+        ],
+        "properties": {
+          "action": {
+            "enum": [
+              "prev",
+              "next",
+              "play",
+              "pause",
+              "speed",
+              "batch"
+            ]
+          },
+          "success": {
+            "type": "boolean"
+          },
+          "speed": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "batch_size": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        }
+      },
+      "Proposal": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "proposal_id",
+          "proposal_sha256",
+          "base_revision",
+          "summary",
+          "diff",
+          "files"
+        ],
+        "properties": {
+          "proposal_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "proposal_sha256": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "base_revision": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "diff": {
+            "type": "string",
+            "maxLength": 262144
+          },
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/ProposedFile"
+            }
+          }
+        }
+      },
+      "ProposedFile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "base_sha256",
+          "monaco_version",
+          "edits"
+        ],
+        "properties": {
+          "path": {
+            "enum": [
+              "indicators.ts",
+              "strategy.ts"
+            ]
+          },
+          "base_sha256": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "monaco_version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "edits": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/TextEdit"
+            }
+          }
+        }
+      },
+      "TextEdit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "range",
+          "expected_text",
+          "replacement_text"
+        ],
+        "properties": {
+          "range": {
+            "$ref": "#/components/schemas/MonacoRange"
+          },
+          "expected_text": {
+            "type": "string",
+            "maxLength": 262144
+          },
+          "replacement_text": {
+            "type": "string",
+            "maxLength": 262144
+          }
+        }
+      },
+      "MonacoRange": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "startLineNumber",
+          "startColumn",
+          "endLineNumber",
+          "endColumn"
+        ],
+        "properties": {
+          "startLineNumber": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "startColumn": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "endLineNumber": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "endColumn": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "description": "One-based line and UTF-16 column coordinates; end is exclusive."
+      },
+      "ApprovalRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "decision",
+          "action",
+          "proposal_id",
+          "proposal_sha256",
+          "base_revision"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "decision": {
+            "enum": [
+              "approve",
+              "reject"
+            ]
+          },
+          "action": {
+            "enum": [
+              "editor.apply",
+              "backtest.activate"
+            ]
+          },
+          "proposal_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "proposal_sha256": {
+            "$ref": "#/components/schemas/Sha256"
+          },
+          "base_revision": {
+            "$ref": "#/components/schemas/Sha256"
+          }
+        }
+      },
+      "ApprovalResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "operation_id",
+          "decision",
+          "approval_status"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "operation_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "decision": {
+            "enum": [
+              "approve",
+              "reject"
+            ]
+          },
+          "approval_status": {
+            "enum": [
+              "recorded",
+              "rejected"
+            ]
+          }
+        }
+      },
+      "DeleteDataRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "session_id"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "DeleteDataResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "deleted"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "deleted": {
+            "const": true
+          }
+        }
+      },
+      "MemoryWriteRequest": {
+        "type": "object",
+        "description": "Global memory managed by the dedicated memory subagent. Relevant memories may be included in remote indicator-generation prompts, and enabled session analysis may send bounded current or persisted transcript excerpts to the configured provider; do not save or discuss sensitive content.",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "title",
+          "content"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "session_id": {
+            "type": "string",
+            "format": "uuid",
+            "deprecated": true,
+            "description": "Accepted for compatibility and ignored; memories are global."
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "UTF-8 byte limit enforced by the agent: 256 bytes."
+          },
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "UTF-8 byte limit enforced by the agent: 4096 bytes."
+          }
+        }
+      },
+      "MemoryRecord": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "title",
+          "content",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "integer"
+          }
+        }
+      },
+      "MemoryResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "memory"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "memory": {
+            "$ref": "#/components/schemas/MemoryRecord"
+          }
+        }
+      },
+      "MemoryListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "memories"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "memories": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/MemoryRecord"
+            }
+          }
+        }
+      },
+      "OperationError": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "message",
+          "retryable"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "retryable": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "error"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": "1"
+          },
+          "error": {
+            "$ref": "#/components/schemas/OperationError"
+          }
+        }
+      },
+      "Sha256": {
+        "type": "string",
+        "pattern": "^[a-f0-9]{64}$"
+      }
+    }
+  }
+}

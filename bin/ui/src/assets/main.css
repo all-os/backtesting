@@ -1,19 +1,20 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
+@import "./typography.css";
 
 @theme {
-  --color-background: #07080e;
-  --color-background-glow: rgb(82 106 174 / 0.24);
-  --color-surface: #0e101a;
-  --color-featured-surface: #151722;
-  --color-floating: rgb(24 27 39 / 0.92);
-  --color-border: rgb(255 255 255 / 0.09);
-  --color-text: #f4f6fc;
-  --color-muted: #9fa4b3;
-  --color-fast: #3987e5;
-  --color-slow: #c98500;
-  --color-up: #26a69a;
-  --color-down: #ef5350;
+  --color-background: var(--theme-background);
+  --color-background-glow: var(--theme-background-glow);
+  --color-surface: var(--theme-surface);
+  --color-featured-surface: var(--theme-featured-surface);
+  --color-floating: var(--theme-floating);
+  --color-border: var(--theme-border);
+  --color-text: var(--theme-text);
+  --color-muted: var(--theme-muted);
+  --color-fast: var(--theme-fast);
+  --color-slow: var(--theme-slow);
+  --color-up: var(--theme-up);
+  --color-down: var(--theme-down);
 }
 
 :root {
@@ -45,6 +46,8 @@ body {
   background: var(--color-background);
   color: var(--color-text);
   font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -65,8 +68,8 @@ button[data-slot="base"].bg-inverted,
 a[data-slot="base"].bg-primary,
 a[data-slot="base"].bg-inverted {
   box-shadow:
-    0 0 22px rgb(255 255 255 / 0.38),
-    0 0 70px rgb(255 255 255 / 0.2);
+    0 0 22px var(--theme-button-glow),
+    0 0 70px var(--theme-button-glow-wide);
 }
 
 button[data-slot="base"].bg-primary:not(:disabled):hover,
@@ -74,26 +77,26 @@ button[data-slot="base"].bg-inverted:not(:disabled):hover,
 a[data-slot="base"].bg-primary:hover,
 a[data-slot="base"].bg-inverted:hover {
   box-shadow:
-    0 0 30px rgb(255 255 255 / 0.55),
-    0 0 90px rgb(255 255 255 / 0.3);
+    0 0 30px var(--theme-button-glow-hover),
+    0 0 90px var(--theme-button-glow-hover-wide);
 }
 
 button[data-slot="base"].bg-default,
 a[data-slot="base"].bg-default {
-  background-color: rgb(255 255 255 / 0.07);
+  background-color: var(--theme-button-glass);
   backdrop-filter: blur(16px);
   box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 0.2),
-    inset 0 0 18px rgb(255 255 255 / 0.08);
+    inset 0 0 0 1px var(--theme-button-glass-border),
+    inset 0 0 18px var(--theme-button-glass-inset);
 }
 
 button[data-slot="base"].bg-default:not(:disabled):hover,
 a[data-slot="base"].bg-default:hover {
-  background-color: rgb(255 255 255 / 0.12);
+  background-color: var(--theme-button-glass-hover);
   box-shadow:
-    inset 0 0 0 1px rgb(255 255 255 / 0.35),
-    inset 0 0 22px rgb(255 255 255 / 0.16),
-    0 0 30px rgb(255 255 255 / 0.14);
+    inset 0 0 0 1px var(--theme-button-glass-border-hover),
+    inset 0 0 22px var(--theme-button-glass-inset-hover),
+    0 0 30px var(--theme-button-glass-glow-hover);
 }
 
 button[data-slot="base"]:focus-visible,

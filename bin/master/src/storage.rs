@@ -6,6 +6,28 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+const TRUNCATE_INDEXED_RECORDS_LUA: &str = r#"
+local upper_bound = '(' .. ARGV[1]
+local members = redis.call('ZRANGEBYSCORE', KEYS[1], upper_bound, '+inf')
+for _, member in ipairs(members) do
+  redis.call('HDEL', KEYS[2], member)
+end
+redis.call('ZREMRANGEBYSCORE', KEYS[1], upper_bound, '+inf')
+return #members
+"#;
+
+const TRUNCATE_SNAPSHOTS_LUA: &str = r#"
+local upper_bound = tonumber(ARGV[1])
+local removed = 0
+for _, field in ipairs(redis.call('HKEYS', KEYS[1])) do
+  local index = tonumber(field)
+  if index and index > upper_bound then
+    removed = removed + redis.call('HDEL', KEYS[1], field)
+  end
+end
+return removed
+"#;
+
 #[derive(Clone, Debug)]
 pub struct AppStateRecord {
     pub status: String,
@@ -67,6 +89,15 @@ pub struct IndicatorRecord {
     pub timeframe: String,
     pub value: Option<f64>,
     pub completed_at_index: usize,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct IndicatorMarkerRecord {
+    pub id: String,
+    pub name: String,
+    pub timeframe: String,
+    pub completed_at_index: usize,
+    pub payload: Value,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -340,6 +371,39 @@ impl RedisStore {
         Ok(())
     }
 
+    /// Removes cursor-derived records and snapshots beyond the active cursor.
+    /// The caller includes this in the same Redis transaction as the cursor
+    /// state update so readers never observe a partially rewound timeline.
+    pub fn queue_truncate_backtest_after(
+        &self,
+        pipe: &mut Pipeline,
+        backtest_id: Uuid,
+        through_index: Option<usize>,
+    ) -> Result<()> {
+        let upper_bound = through_index.map(i64::try_from).transpose()?.unwrap_or(-1);
+        for collection in [
+            "indicator_values",
+            "indicator_markers",
+            "strategy_signals",
+            "execution_intents",
+        ] {
+            pipe.cmd("EVAL")
+                .arg(TRUNCATE_INDEXED_RECORDS_LUA)
+                .arg(2)
+                .arg(self.key(&format!("{collection}:{backtest_id}")))
+                .arg(self.key(&format!("{collection}:data:{backtest_id}")))
+                .arg(upper_bound)
+                .ignore();
+        }
+        pipe.cmd("EVAL")
+            .arg(TRUNCATE_SNAPSHOTS_LUA)
+            .arg(1)
+            .arg(self.key(&format!("engine_snapshots:{backtest_id}")))
+            .arg(upper_bound)
+            .ignore();
+        Ok(())
+    }
+
     pub fn processed_event(&mut self, event_id: Uuid) -> Result<bool> {
         self.connection
             .hexists(self.key("processed_engine_events"), event_id.to_string())
@@ -443,6 +507,69 @@ impl RedisStore {
         pipe.cmd("HSET")
             .arg(data_key)
             .arg(member)
+            .arg(serde_json::to_string(record)?)
+            .ignore();
+        Ok(())
+    }
+
+    pub fn indicator_markers(
+        &mut self,
+        backtest_id: Uuid,
+        from: usize,
+        to: usize,
+    ) -> Result<Vec<Value>> {
+        let index_key = self.key(&format!("indicator_markers:{backtest_id}"));
+        let ids: Vec<String> = self.connection.zrangebyscore(
+            &index_key,
+            i64::try_from(from)?,
+            format!("({}", i64::try_from(to)?),
+        )?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let data_key = self.key(&format!("indicator_markers:data:{backtest_id}"));
+        let mut pipe = redis::pipe();
+        for id in &ids {
+            pipe.cmd("HGET").arg(&data_key).arg(id);
+        }
+        let serialized: Vec<Option<String>> = pipe.query(&mut self.connection)?;
+        let mut records = serialized
+            .into_iter()
+            .map(|value| {
+                serde_json::from_str::<IndicatorMarkerRecord>(
+                    value
+                        .as_deref()
+                        .context("indicator marker index points to a missing Redis value")?,
+                )
+                .context("invalid indicator marker record in Redis")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        records.sort_by(|left, right| {
+            left.completed_at_index
+                .cmp(&right.completed_at_index)
+                .then_with(|| left.timeframe.cmp(&right.timeframe))
+                .then_with(|| left.name.cmp(&right.name))
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(records.into_iter().map(|record| record.payload).collect())
+    }
+
+    pub fn queue_indicator_marker(
+        &self,
+        pipe: &mut Pipeline,
+        backtest_id: Uuid,
+        record: &IndicatorMarkerRecord,
+    ) -> Result<()> {
+        let index_key = self.key(&format!("indicator_markers:{backtest_id}"));
+        let data_key = self.key(&format!("indicator_markers:data:{backtest_id}"));
+        pipe.cmd("ZADD")
+            .arg(index_key)
+            .arg(i64::try_from(record.completed_at_index)?)
+            .arg(&record.id)
+            .ignore();
+        pipe.cmd("HSET")
+            .arg(data_key)
+            .arg(&record.id)
             .arg(serde_json::to_string(record)?)
             .ignore();
         Ok(())

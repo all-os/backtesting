@@ -3,7 +3,10 @@ import type { ExecutorState } from "../executor/executor.js";
 import type { IndicatorState } from "../indicators/indicators.js";
 
 export interface EngineState {
-  schema_version: 1;
+  /** Current snapshots use schema 2; schema 1 is parsed only to fail safely. */
+  schema_version: 1 | 2;
+  /** Bump when calculation semantics change, even if the snapshot shape does not. */
+  engine_semantics_version?: number;
   backtest_id: string | null;
   /** Immutable custom-code revision used to produce this state. */
   revision_id?: string;
@@ -17,6 +20,10 @@ export interface EngineState {
   strategy?: unknown;
 }
 
+export const ENGINE_STATE_SCHEMA_VERSION = 2;
+// Keep in sync with ENGINE_SEMANTICS_VERSION in bin/master/src/state.rs.
+export const ENGINE_SEMANTICS_VERSION = 1;
+
 export interface MasterRecoveryState {
   engine_state: EngineState | null;
   pending_event_id: string | null;
@@ -25,8 +32,18 @@ export interface MasterRecoveryState {
 const MASTER_RECOVERY_TIMEOUT_MS = 30_000;
 
 export function parseEngineState(value: unknown): EngineState {
-  if (!isRecord(value) || value.schema_version !== 1) {
+  if (
+    !isRecord(value) ||
+    (value.schema_version !== 1 && value.schema_version !== ENGINE_STATE_SCHEMA_VERSION)
+  ) {
     throw new Error("Unsupported or invalid engine_state");
+  }
+  if (
+    value.engine_semantics_version !== undefined &&
+    (!Number.isSafeInteger(value.engine_semantics_version) ||
+      (value.engine_semantics_version as number) < 1)
+  ) {
+    throw new Error("Engine state has an invalid engine_semantics_version");
   }
   if (
     (value.backtest_id !== null && typeof value.backtest_id !== "string") ||
@@ -53,6 +70,23 @@ export function parseEngineState(value: unknown): EngineState {
   }
 
   return value as unknown as EngineState;
+}
+
+export function assertCurrentEngineSemantics(state: EngineState): void {
+  if (
+    state.schema_version !== ENGINE_STATE_SCHEMA_VERSION ||
+    state.engine_semantics_version !== ENGINE_SEMANTICS_VERSION
+  ) {
+    const storedVersion =
+      state.engine_semantics_version === undefined
+        ? "missing"
+        : String(state.engine_semantics_version);
+    throw new Error(
+      `Unsupported engine state version (schema=${state.schema_version}, ` +
+        `semantics=${storedVersion}); current is ` +
+        `(schema=${ENGINE_STATE_SCHEMA_VERSION}, semantics=${ENGINE_SEMANTICS_VERSION})`,
+    );
+  }
 }
 
 export async function fetchMasterRecoveryState(): Promise<MasterRecoveryState> {

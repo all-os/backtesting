@@ -8,6 +8,10 @@ import {
   type IndicatorVisualEntry,
 } from "@open-charts/visual";
 import { parseTimeframes } from "../aggregator/candle-aggregator.js";
+import {
+  normalizeExecutorConfig,
+  type NormalizedExecutorConfig,
+} from "../executor/executor.js";
 import { DEFAULT_CHART_TIMEFRAME } from "../indicators/catalog.js";
 import type { OhlcvIndicatorCalculator } from "../indicators/series/types.js";
 import type { UserStrategy } from "./contracts.js";
@@ -18,6 +22,7 @@ export interface UserRuntime {
   indicatorVisuals: IndicatorVisualEntry[];
   strategy: UserStrategy;
   aggregatorTimeframes?: number[];
+  executionConfig?: NormalizedExecutorConfig;
 }
 
 const WORKSPACE_DIR =
@@ -66,6 +71,9 @@ export async function loadUserRuntimeAt(
 
   const rawIndicators = indicatorsModule.createIndicators();
   const strategy = strategyModule.createStrategy();
+  const executionConfig = isRecord(strategy)
+    ? normalizeExecutorConfig(strategy.execution)
+    : normalizeExecutorConfig();
   const aggregatorTimeframes = await readAggregatorTimeframes(revisionDirectory);
   const defaultAggregatorTimeframes =
     aggregatorTimeframes ??
@@ -97,6 +105,7 @@ export async function loadUserRuntimeAt(
       visual === undefined ? [] : [{ name, timeframe, visual }],
     ),
     strategy: strategy as UserStrategy,
+    executionConfig,
     ...(aggregatorTimeframes === undefined ? {} : { aggregatorTimeframes }),
   };
 }
@@ -107,7 +116,7 @@ export function hashUserSources(
   aggregatorTimeframes: readonly number[] = [5, 15, 60],
 ): string {
   return createHash("sha256")
-    .update("backtest-user-code-v3\0")
+    .update("backtest-user-code-v4\0")
     .update(indicatorsSource)
     .update("\0")
     .update(strategySource)
@@ -196,6 +205,35 @@ function validateIndicators(
     }
     names.add(key);
   }
+
+  for (const calculator of value) {
+    const fillBetween = calculator.visual?.fillBetween;
+    if (fillBetween === undefined) continue;
+    if (fillBetween === calculator.name) {
+      throw new Error(
+        `Indicator '${calculator.name}' cannot fill an area against itself`,
+      );
+    }
+    const timeframe = calculator.timeframe ?? legacyTimeframe;
+    const reference = value.find(
+      (candidate) =>
+        candidate.name === fillBetween &&
+        (candidate.timeframe ?? legacyTimeframe) === timeframe,
+    );
+    if (reference === undefined) {
+      throw new Error(
+        `Indicator '${calculator.name}' fills against unknown indicator '${fillBetween}' for timeframe '${timeframe}'`,
+      );
+    }
+    if (
+      (reference.visual?.paneId ?? "price") !==
+      (calculator.visual?.paneId ?? "price")
+    ) {
+      throw new Error(
+        `Indicator '${calculator.name}' and fill reference '${fillBetween}' must use the same pane`,
+      );
+    }
+  }
 }
 
 interface IndicatorCandidate {
@@ -230,7 +268,47 @@ function validateStrategy(value: unknown): asserts value is UserStrategy {
     );
   }
   value.applyOldState(null);
-  const signals = value.update([]);
+  const signals = value.update([], {
+    index: 0,
+    symbol: "TEST",
+    candle: {
+      time: 0,
+      open: 100,
+      high: 101,
+      low: 99,
+      close: 100,
+      volume: 1,
+    },
+    portfolio: {
+      initialCash: 10_000,
+      cash: 10_000,
+      availableCash: 10_000,
+      reservedCollateral: 0,
+      equity: 10_000,
+      realizedPnl: 0,
+      unrealizedPnl: 0,
+      grossExposure: 0,
+      netExposure: 0,
+      closedTrades: 0,
+      long: {
+        quantity: 0,
+        averageEntryPrice: null,
+        lotCount: 0,
+        notional: 0,
+        unrealizedPnl: 0,
+        stopLossPrices: [],
+      },
+      short: {
+        quantity: 0,
+        averageEntryPrice: null,
+        lotCount: 0,
+        notional: 0,
+        unrealizedPnl: 0,
+        stopLossPrices: [],
+      },
+    },
+    fills: [],
+  });
   if (!Array.isArray(signals)) {
     throw new Error("User strategy update() must return an array");
   }
@@ -259,8 +337,57 @@ function smokeTestIndicators(
         `User indicator '${indicator.name}' returned an invalid value`,
       );
     }
+    if (
+      result.markers !== undefined &&
+      (!Array.isArray(result.markers) ||
+        result.markers.length > 16 ||
+        result.markers.some((marker) => !isValidIndicatorMarker(marker)))
+    ) {
+      throw new Error(
+        `User indicator '${indicator.name}' returned invalid markers`,
+      );
+    }
     jsonRoundTrip(result.state, `User indicator '${indicator.name}' state`);
   }
+}
+
+function isValidIndicatorMarker(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  const validPosition =
+    value.position === "aboveBar" ||
+    value.position === "belowBar" ||
+    value.position === "atPrice";
+  const validShape =
+    value.shape === "arrowUp" ||
+    value.shape === "arrowDown" ||
+    value.shape === "circle" ||
+    value.shape === "diamond";
+  const validVariant =
+    value.variant === undefined ||
+    value.variant === "filled" ||
+    value.variant === "outline";
+  const validPrice =
+    value.price === undefined ||
+    (typeof value.price === "number" && Number.isFinite(value.price));
+  const validOffset =
+    value.offset === undefined ||
+    (typeof value.offset === "number" &&
+      Number.isFinite(value.offset) &&
+      Math.abs(value.offset) <= 1_000);
+  return (
+    validPosition &&
+    validShape &&
+    typeof value.color === "string" &&
+    value.color.trim().length > 0 &&
+    value.color.length <= 128 &&
+    (value.label === undefined ||
+      (typeof value.label === "string" && value.label.length <= 128)) &&
+    validVariant &&
+    validPrice &&
+    validOffset &&
+    (value.position !== "atPrice" ||
+      (typeof value.price === "number" && Number.isFinite(value.price)))
+  );
 }
 
 function jsonRoundTrip(value: unknown, label: string): unknown {

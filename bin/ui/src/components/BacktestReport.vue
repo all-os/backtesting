@@ -15,6 +15,7 @@ interface ConfirmedBacktestReport {
 
 interface TradeRow {
   id: string;
+  positionSide: "long" | "short";
   entryTimestamp: number;
   entryIndex: number;
   entryPrice: number;
@@ -42,33 +43,80 @@ const currentPrice = computed(
   () => props.report.status.candle?.close ?? null,
 );
 const executor = computed(() => props.report.engineState.executor);
+const portfolio = computed(() => executor.value.portfolio);
+const availableCash = computed(
+  () => portfolio.value.cash - portfolio.value.reservedCollateral,
+);
+const positions = computed(() =>
+  (["long", "short"] as const)
+    .map((side) => {
+      const lots =
+        side === "long" ? portfolio.value.longLots : portfolio.value.shortLots;
+      const quantity = lots.reduce((total, lot) => total + lot.quantity, 0);
+      if (quantity <= 0) return null;
+      return {
+        side,
+        quantity,
+        entryPrice:
+          lots.reduce((total, lot) => total + lot.quantity * lot.entryPrice, 0) /
+          quantity,
+        lotCount: lots.length,
+        stopLossPrices: [
+          ...new Set(
+            lots
+              .map((lot) => lot.stopLossPrice)
+              .filter((price): price is number => price !== null),
+          ),
+        ].sort((left, right) => left - right),
+      };
+    })
+    .filter((position) => position !== null),
+);
 const equity = computed(() => {
-  const position = executor.value.position;
+  if (currentPrice.value === null) return portfolio.value.cash;
+  const longQuantity = portfolio.value.longLots.reduce(
+    (total, lot) => total + lot.quantity,
+    0,
+  );
+  const shortQuantity = portfolio.value.shortLots.reduce(
+    (total, lot) => total + lot.quantity,
+    0,
+  );
   return (
-    executor.value.cash +
-    (position && currentPrice.value !== null
-      ? position.quantity * currentPrice.value
-      : 0)
+    portfolio.value.cash +
+    longQuantity * currentPrice.value -
+    shortQuantity * currentPrice.value
   );
 });
-const totalPnl = computed(() => equity.value - executor.value.initialCash);
+const totalPnl = computed(() => equity.value - portfolio.value.initialCash);
 const unrealizedPnl = computed(() => {
-  const position = executor.value.position;
-  if (!position || currentPrice.value === null) return 0;
-  return (currentPrice.value - position.entryPrice) * position.quantity;
+  if (currentPrice.value === null) return 0;
+  return (
+    portfolio.value.longLots.reduce(
+      (total, lot) =>
+        total + (currentPrice.value! - lot.entryPrice) * lot.quantity,
+      0,
+    ) +
+    portfolio.value.shortLots.reduce(
+      (total, lot) =>
+        total + (lot.entryPrice - currentPrice.value!) * lot.quantity,
+      0,
+    )
+  );
 });
 
 const trades = computed<TradeRow[]>(() => {
-  let openTrade: TradeRow | null = null;
+  const openTrades: TradeRow[] = [];
   const completed: TradeRow[] = [];
   const orderedIntents = props.report.executionIntents;
 
   for (const intent of orderedIntents) {
     const fill = intent.payload;
-    if (fill.action === "buy") {
-      if (openTrade !== null) continue;
-      openTrade = {
+    const positionSide = fill.positionSide;
+    if (fill.effect === "open" || fill.effect === "add") {
+      openTrades.push({
         id: intent.eventId,
+        positionSide,
         entryTimestamp: fill.timestamp,
         entryIndex: fill.index,
         entryPrice: fill.price,
@@ -79,33 +127,51 @@ const trades = computed<TradeRow[]>(() => {
         pnl: null,
         pnlPercent: null,
         open: true,
-      };
+      });
       continue;
     }
 
-    if (openTrade === null) continue;
-    const pnl = fill.tradePnl ?? (fill.price - openTrade.entryPrice) * openTrade.quantity;
-    const pnlPercent =
-      openTrade.entryPrice * openTrade.quantity === 0
-        ? null
-        : (pnl / (openTrade.entryPrice * openTrade.quantity)) * 100;
-    completed.push({
-      ...openTrade,
-      exitTimestamp: fill.timestamp,
-      exitIndex: fill.index,
-      exitPrice: fill.price,
-      pnl,
-      pnlPercent,
-      open: false,
-    });
-    openTrade = null;
+    let remaining = fill.quantity;
+    let closedIndex = 0;
+    while (remaining > 1e-10) {
+      const openTradeIndex = openTrades.findIndex(
+        (trade) => trade.positionSide === positionSide,
+      );
+      if (openTradeIndex < 0) break;
+      const openTrade = openTrades[openTradeIndex]!;
+      const closedQuantity = Math.min(remaining, openTrade.quantity);
+      const pnl =
+        (positionSide === "long"
+          ? fill.price - openTrade.entryPrice
+          : openTrade.entryPrice - fill.price) * closedQuantity;
+      completed.push({
+        ...openTrade,
+        id: `${intent.eventId}:${closedIndex}`,
+        quantity: closedQuantity,
+        exitTimestamp: fill.timestamp,
+        exitIndex: fill.index,
+        exitPrice: fill.price,
+        pnl,
+        pnlPercent:
+          openTrade.entryPrice * closedQuantity === 0
+            ? null
+            : (pnl / (openTrade.entryPrice * closedQuantity)) * 100,
+        open: false,
+      });
+      openTrade.quantity -= closedQuantity;
+      remaining -= closedQuantity;
+      closedIndex += 1;
+      if (openTrade.quantity <= 1e-10) openTrades.splice(openTradeIndex, 1);
+    }
   }
 
-  if (openTrade !== null) {
+  for (const openTrade of openTrades) {
     const pnl =
       currentPrice.value === null
         ? null
-        : (currentPrice.value - openTrade.entryPrice) * openTrade.quantity;
+        : (openTrade.positionSide === "long"
+            ? currentPrice.value - openTrade.entryPrice
+            : openTrade.entryPrice - currentPrice.value) * openTrade.quantity;
     completed.push({
       ...openTrade,
       pnl,
@@ -128,6 +194,11 @@ const winRate = computed(() => {
 });
 
 const columns: TableColumn<TradeRow>[] = [
+  {
+    accessorKey: "positionSide",
+    header: "Position",
+    cell: ({ row }) => row.original.positionSide === "long" ? "Long" : "Short",
+  },
   {
     accessorKey: "entryTimestamp",
     header: "Entry",
@@ -225,6 +296,14 @@ function formatDate(timestamp: number): string {
         <strong>{{ formatNumber(equity) }} USDT</strong>
       </UCard>
       <UCard variant="subtle">
+        <p>Available cash</p>
+        <strong>{{ formatNumber(availableCash) }} USDT</strong>
+      </UCard>
+      <UCard variant="subtle">
+        <p>Reserved collateral</p>
+        <strong>{{ formatNumber(portfolio.reservedCollateral) }} USDT</strong>
+      </UCard>
+      <UCard variant="subtle">
         <p>P&L total</p>
         <strong
           :class="totalPnl >= 0 ? 'report-positive' : 'report-negative'"
@@ -236,16 +315,16 @@ function formatDate(timestamp: number): string {
         <p>P&L realizado</p>
         <strong
           :class="
-            executor.realizedPnl >= 0 ? 'report-positive' : 'report-negative'
+            portfolio.realizedPnl >= 0 ? 'report-positive' : 'report-negative'
           "
         >
-          {{ executor.realizedPnl >= 0 ? "+" : ""
-          }}{{ formatNumber(executor.realizedPnl) }} USDT
+          {{ portfolio.realizedPnl >= 0 ? "+" : ""
+          }}{{ formatNumber(portfolio.realizedPnl) }} USDT
         </strong>
       </UCard>
       <UCard variant="subtle">
         <p>Closed trades</p>
-        <strong>{{ executor.closedTrades.toLocaleString("en-US") }}</strong>
+        <strong>{{ portfolio.closedTrades.toLocaleString("en-US") }}</strong>
       </UCard>
       <UCard variant="subtle">
         <p>Tasa de acierto</p>
@@ -264,14 +343,23 @@ function formatDate(timestamp: number): string {
       </UCard>
     </div>
 
-    <div v-if="executor.position" class="report-position">
+    <div
+      v-for="position in positions"
+      :key="position.side"
+      class="report-position"
+    >
       <span>
-        Open position · {{ quantityFormatter.format(executor.position.quantity) }}
+        Open {{ position.side }} ·
+        {{ quantityFormatter.format(position.quantity) }}
         {{ report.status.symbol }}
       </span>
-      <span>Entry: {{ formatNumber(executor.position.entryPrice) }} USDT</span>
-      <span v-if="executor.position.stopLossPrice !== null">
-        Stop-loss: {{ formatNumber(executor.position.stopLossPrice) }} USDT
+      <span>
+        {{ position.lotCount }} {{ position.lotCount === 1 ? "entry" : "entries" }}
+        · Avg. entry: {{ formatNumber(position.entryPrice) }} USDT
+      </span>
+      <span v-if="position.stopLossPrices.length > 0">
+        Stop-loss:
+        {{ position.stopLossPrices.map(formatNumber).join(" · ") }} USDT
       </span>
       <span v-if="currentPrice !== null">
         Confirmed price: {{ formatNumber(currentPrice) }} USDT
@@ -294,7 +382,8 @@ function formatDate(timestamp: number): string {
 
     <p class="report-disclaimer">
       Report calculated from fills confirmed by Master. The current simulator
-      does not include fees or slippage.
+      uses collateralized shorts and maintenance-margin liquidation, but does
+      not include fees, slippage or borrow costs.
     </p>
   </div>
 </template>
@@ -313,7 +402,7 @@ function formatDate(timestamp: number): string {
   justify-content: space-between;
   gap: 0.75rem;
   color: var(--color-muted);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 
 .report-context {
@@ -329,11 +418,12 @@ function formatDate(timestamp: number): string {
 .report-metrics p {
   margin: 0 0 0.45rem;
   color: var(--color-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-small);
 }
 
 .report-metrics strong {
-  font-size: 1rem;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
   font-variant-numeric: tabular-nums;
 }
 
@@ -365,13 +455,21 @@ function formatDate(timestamp: number): string {
 .report-section-heading h3 {
   margin: 0;
   color: var(--color-text);
-  font-size: 0.9rem;
-  font-weight: 600;
+  font-size: var(--text-title);
+  font-weight: var(--text-title--font-weight);
+  letter-spacing: var(--text-title--letter-spacing);
+  line-height: var(--text-title--line-height);
 }
 
 .report-disclaimer {
   margin: 0;
   color: var(--color-muted);
-  font-size: 0.7rem;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
+}
+
+.report-trades :deep(table) {
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 </style>

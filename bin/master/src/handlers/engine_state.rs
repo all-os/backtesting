@@ -85,6 +85,34 @@ pub async fn indicator_values(
 }
 
 #[derive(serde::Deserialize)]
+pub struct IndicatorMarkersQuery {
+    backtest_id: Uuid,
+    #[serde(default)]
+    from: usize,
+    #[serde(default = "default_limit")]
+    limit: usize,
+}
+
+pub async fn indicator_markers(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<IndicatorMarkersQuery>,
+) -> impl IntoResponse {
+    match state
+        .indicator_markers_page(query.backtest_id, query.from, query.limit)
+        .await
+    {
+        Ok(markers) => (StatusCode::OK, Json(markers)).into_response(),
+        Err(error) => (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse {
+                error: error.to_string(),
+            }),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(serde::Deserialize)]
 pub struct StrategySignalsQuery {
     backtest_id: Uuid,
     #[serde(default)]

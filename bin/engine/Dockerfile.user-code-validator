@@ -1,0 +1,19 @@
+FROM oven/bun:1.3.14
+
+WORKDIR /app
+
+COPY bin/engine/package.json bin/engine/bun.lock ./bin/engine/
+COPY bin/open-charts/visual ./bin/open-charts/visual
+
+WORKDIR /app/bin/engine
+RUN bun install --frozen-lockfile
+
+COPY bin/engine/src ./src
+
+ARG USER_CODE_VALIDATOR_SOURCE_HASH=unknown
+LABEL org.backtest.validator.source-sha256=$USER_CODE_VALIDATOR_SOURCE_HASH
+
+ENV BACKTEST_WORKSPACE_DIR=/workspace
+ENV HOME=/tmp
+
+CMD ["bun", "src/workspace/validator-worker.ts"]

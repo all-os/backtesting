@@ -1,0 +1,173 @@
+<script setup lang="ts">
+import { computed, ref } from "vue";
+import AgentProposalPreview from "@/components/AgentProposalPreview.vue";
+import type { AgentProposal } from "@/services/agent";
+
+const props = defineProps<{
+  proposal: AgentProposal;
+  targetFile: "indicators" | "strategy";
+  source: string;
+  pending?: boolean;
+  cancelDisabled?: boolean;
+  applyDisabled?: boolean;
+  undoAvailable?: boolean;
+  redoAvailable?: boolean;
+  undoLoading?: boolean;
+  redoLoading?: boolean;
+  undoDisabled?: boolean;
+  redoDisabled?: boolean;
+}>();
+
+const previewAvailable = ref(false);
+const canReview = computed(
+  () =>
+    Boolean(props.source) &&
+    (props.targetFile === "strategy" || previewAvailable.value),
+);
+
+const emit = defineEmits<{
+  "view-in-code": [];
+  "cancel-proposal": [];
+  "apply-proposal": [];
+  "undo-proposal": [];
+  "redo-proposal": [];
+}>();
+</script>
+
+<template>
+  <div class="agent-proposal-message">
+    <div class="proposal-message-heading">
+      <div class="proposal-message-copy">
+        <p class="proposal-message-title">
+          {{ targetFile === "strategy" ? "Propuesta de estrategia" : "Propuesta de indicadores" }}
+        </p>
+        <p class="proposal-message-summary">{{ proposal.summary }}</p>
+      </div>
+    </div>
+    <AgentProposalPreview
+      v-if="targetFile === 'indicators'"
+      :source="source"
+      :expected-revision="proposal.base_revision"
+      @availability-change="previewAvailable = $event"
+    />
+    <UAlert
+      v-else
+      color="info"
+      variant="subtle"
+      icon="i-lucide-shield-check"
+      title="Comprobación estática completada"
+      description="La estrategia pasó la validación TypeScript del Engine. La comprobación de comportamiento requiere ejecutar un backtest después de aplicarla."
+    />
+    <div class="proposal-message-actions">
+      <UButton
+        type="button"
+        size="xs"
+        color="neutral"
+        variant="outline"
+        icon="i-lucide-code-xml"
+        :disabled="!source"
+        @click="emit('view-in-code')"
+      >
+        Code
+      </UButton>
+      <div v-if="pending" class="proposal-decision-actions">
+        <UButton
+          type="button"
+          size="xs"
+          color="neutral"
+          variant="ghost"
+          :disabled="cancelDisabled || !canReview"
+          @click="emit('cancel-proposal')"
+        >
+          Cancel
+        </UButton>
+        <UButton
+          type="button"
+          size="xs"
+          color="primary"
+          :disabled="applyDisabled || !canReview"
+          @click="emit('apply-proposal')"
+        >
+          Apply
+        </UButton>
+      </div>
+      <UButton
+        v-else-if="undoAvailable"
+        type="button"
+        size="xs"
+        color="neutral"
+        variant="outline"
+        icon="i-lucide-rotate-ccw"
+        :loading="undoLoading"
+        :disabled="undoDisabled"
+        @click="emit('undo-proposal')"
+      >
+        Undo
+      </UButton>
+      <UButton
+        v-else-if="redoAvailable"
+        type="button"
+        size="xs"
+        color="neutral"
+        variant="outline"
+        icon="i-lucide-rotate-cw"
+        :loading="redoLoading"
+        :disabled="redoDisabled"
+        @click="emit('redo-proposal')"
+      >
+        Rehacer
+      </UButton>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.agent-proposal-message {
+  width: min(100%, 760px);
+  min-width: 0;
+  margin-top: 10px;
+}
+
+.proposal-message-heading {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.proposal-message-copy {
+  min-width: 0;
+}
+
+.proposal-message-title {
+  margin: 0;
+  color: var(--color-foreground);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+.proposal-message-summary {
+  margin: 2px 0 0;
+  color: var(--color-muted);
+  font-size: var(--text-chart-legend);
+  line-height: var(--text-chart-legend--line-height);
+}
+
+.proposal-message-actions {
+  display: flex;
+  width: min(100%, 760px);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: -4px auto 0;
+}
+
+.proposal-decision-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+</style>

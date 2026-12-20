@@ -16,22 +16,24 @@
     "start": "bun src/index.ts",
     "start:server": "bun dist/server.js",
     "typecheck": "bun ./node_modules/typescript/bin/tsc --noEmit",
-    "test": "bun test src"
+    "test": "bun test src",
+    "repomix": "OUTPUT_PATH=\"${REPOMIX_OUTPUT:-docs/engine-repomix.md}\"; mkdir -p \"$(dirname \"$OUTPUT_PATH\")\"; repomix . --style markdown --output \"$OUTPUT_PATH\" --ignore 'workspace/**,node_modules/**,dist/**,docs/engine-repomix.md'"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "devDependencies": {
     "@types/node": "^26.6.12",
-    "@types/ws": "^8.18.2"
+    "@types/ws": "^8.18.2",
+    "repomix": "^1.19.0"
   },
   "dependencies": {
     "@nats-io/jetstream": "^3.5.0",
     "@nats-io/nats-core": "^3.5.0",
     "@nats-io/transport-node": "^3.5.0",
+    "@open-charts/visual": "file:../open-charts/visual",
     "esbuild": "^0.28.2",
     "hyparquet": "^1.35.1",
-    "@open-charts/visual": "file:../open-charts/visual",
     "typescript": "^7.0.2",
     "ws": "^8.23.2"
   }

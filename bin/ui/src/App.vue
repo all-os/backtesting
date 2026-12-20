@@ -2,11 +2,13 @@
 import {
   computed,
   defineAsyncComponent,
+  nextTick,
   onMounted,
   onUnmounted,
   ref,
   shallowRef,
   watch,
+  type CSSProperties,
 } from "vue";
 import { CalendarDate, DateFormatter } from "@internationalized/date";
 import {
@@ -17,9 +19,11 @@ import {
   StepBack,
   StepForward,
 } from "@lucide/vue";
+import Muuri from "muuri";
 import BacktestChart from "@/components/BacktestChart.vue";
 import BacktestReport from "@/components/BacktestReport.vue";
 import { useBacktestStore } from "@/stores/backtest";
+import { isMainChartPane } from "@/utils/chartPane";
 import {
   applyWorkspace,
   getWorkspaceDraft,
@@ -43,6 +47,7 @@ import {
   subscribeMasterUpdates,
   type FinishProgress,
   type MasterUpdate,
+  type MasterUpdateMessage,
   type PlaybackSettings,
   type CursorReplayProgress,
 } from "@/services/master";
@@ -51,11 +56,22 @@ const Editor = defineAsyncComponent(() => import("@/components/Editor.vue"));
 const store = useBacktestStore();
 const DEFAULT_REPLAY_SPEED = 1;
 const DEFAULT_BATCH_SIZE = MIN_ADVANCE_BATCH_SIZE;
+const PLAY_GUIDE_DISMISSED_STORAGE_KEY = "backtest.ui.play-guide.dismissed";
+const CHART_LAYOUT_STORAGE_KEY = "backtest.ui.chart-layout.v1";
+const CHART_RESIZE_RIGHT_GAP_PX = 8;
+const DEFAULT_CHART_HEIGHT_PX = 480;
+const INDICATOR_PANE_HEIGHT_PX = 180;
 const CURSOR_REPLAY_POLL_INTERVAL_MS = 300;
 const CURSOR_REPLAY_STALL_TIMEOUT_MS = 5 * 60_000;
+interface ChartSize {
+  width: number;
+  height: number;
+}
+
 const editorOpen = ref(false);
 const editorMounted = ref(false);
 const settingsOpen = ref(false);
+const infoOpen = ref(false);
 const timeframeRemovalOpen = ref(false);
 const timeframeToRemove = ref<string | null>(null);
 const timeframeRemovalBusy = ref(false);
@@ -67,6 +83,7 @@ const reportLoading = ref(false);
 const reportError = ref<string | null>(null);
 type ConfirmedReport = Awaited<ReturnType<typeof store.loadConfirmedReport>>;
 const confirmedReport = shallowRef<ConfirmedReport | null>(null);
+let reportLoadSequence = 0;
 const setupSymbol = ref("");
 const availableSymbols = ref<string[]>([]);
 const datasetsLoading = ref(true);
@@ -91,8 +108,35 @@ const isResetting = ref(false);
 const finishActionError = ref<string | null>(null);
 const finishCursorIndex = ref<number | null>(null);
 const playbackRequestPending = ref(false);
+const chartGridElement = ref<HTMLDivElement | null>(null);
+const chartOrder = ref<string[]>([]);
+const chartOrderCustomized = ref(false);
+const chartSizes = ref<Record<string, ChartSize>>({});
+const indicatorPaneCounts = computed(() => {
+  const paneIdsByTimeframe = new Map<string, Set<string>>();
+  for (const entry of store.indicatorVisuals) {
+    const paneId = entry.visual.paneId;
+    if (!paneId || isMainChartPane(paneId)) continue;
+    const paneIds = paneIdsByTimeframe.get(entry.timeframe) ?? new Set<string>();
+    paneIds.add(paneId);
+    paneIdsByTimeframe.set(entry.timeframe, paneIds);
+  }
+  return new Map(
+    [...paneIdsByTimeframe].map(([timeframe, paneIds]) => [
+      timeframe,
+      paneIds.size,
+    ]),
+  );
+});
 const limitViewUpdates = ref(true);
 const playbackReady = ref(false);
+const playGuideVisible = ref(false);
+const playGuideOpen = ref(false);
+let chartGrid: Muuri | null = null;
+let chartDragContainer: HTMLDivElement | null = null;
+let chartGridResizeObserver: ResizeObserver | null = null;
+let stopActiveChartResize: (() => void) | null = null;
+let chartGridWidth = 0;
 const lastFinishProgress = ref<FinishProgress | null>(null);
 const replayIterationDelayMs = computed(
   () => ((100 - replaySpeed.value) * 1_000) / 99,
@@ -109,6 +153,25 @@ const timeframeOptions = computed(() => {
     .sort((left, right) => left - right)
     .map((value) => ({ label: formatTimeframe(value), value }));
 });
+const orderedChartTimeframes = computed(() => {
+  const available = [...new Set(store.chartTimeframes)].sort(
+    (left, right) => timeframeMinutes(left) - timeframeMinutes(right),
+  );
+  if (!chartOrderCustomized.value) return available;
+  const availableSet = new Set(available);
+  const ordered = chartOrder.value.filter((timeframe) =>
+    availableSet.has(timeframe),
+  );
+  const orderedSet = new Set(ordered);
+  return [
+    ...ordered,
+    ...available.filter((timeframe) => !orderedSet.has(timeframe)),
+  ];
+});
+const hasCustomChartLayout = computed(
+  () =>
+    chartOrderCustomized.value || Object.keys(chartSizes.value).length > 0,
+);
 const aggregatorTimeframesLabel = computed(
   () =>
     aggregatorTimeframes.value.map(formatTimeframe).join(", ") ||
@@ -148,23 +211,43 @@ function openEditor() {
   editorOpen.value = true;
 }
 
+function dismissPlayGuide() {
+  try {
+    window.localStorage.setItem(PLAY_GUIDE_DISMISSED_STORAGE_KEY, "true");
+  } catch {
+    // Keep the guide dismissed for this session if storage is unavailable.
+  }
+  playGuideVisible.value = false;
+  playGuideOpen.value = false;
+}
+
+function updatePlayGuideOpen(open: boolean) {
+  playGuideOpen.value = open;
+  if (!open) playGuideVisible.value = false;
+}
+
 async function openReport() {
+  const sequence = ++reportLoadSequence;
   tradesOpen.value = true;
   reportLoading.value = true;
   reportError.value = null;
+  confirmedReport.value = null;
   try {
-    confirmedReport.value = await store.loadConfirmedReport();
+    const report = await store.loadConfirmedReport();
+    if (sequence === reportLoadSequence) confirmedReport.value = report;
   } catch (error) {
-    reportError.value = messageFrom(error);
+    if (sequence === reportLoadSequence) {
+      reportError.value = messageFrom(error);
+    }
   } finally {
-    reportLoading.value = false;
+    if (sequence === reportLoadSequence) reportLoading.value = false;
   }
 }
 
 const setupSymbolError = computed(() => {
   if (datasetsLoading.value || datasetError.value) return undefined;
   if (availableSymbols.value.length === 0) {
-    return "No hay datasets de 1m disponibles.";
+    return "No 1m datasets available.";
   }
   if (!availableSymbols.value.includes(setupSymbol.value)) {
     return "Select an available dataset.";
@@ -480,6 +563,409 @@ function formatTimeframe(minutes: number): string {
   return `${minutes}m`;
 }
 
+function timeframeMinutes(timeframe: string): number {
+  const match = /^(\d+)(m|h|d)$/.exec(timeframe);
+  if (!match) return Number.MAX_SAFE_INTEGER;
+  const value = Number(match[1]);
+  return value * (match[2] === "d" ? 1_440 : match[2] === "h" ? 60 : 1);
+}
+
+function chartItemStyle(timeframe: string): CSSProperties {
+  const size = chartSizes.value[timeframe];
+  const paneHeightIncrease =
+    (indicatorPaneCounts.value.get(timeframe) ?? 0) *
+    INDICATOR_PANE_HEIGHT_PX;
+  return {
+    width: size ? `${size.width}px` : "calc(50% - 8px)",
+    height: `${(size?.height ?? DEFAULT_CHART_HEIGHT_PX) + paneHeightIncrease}px`,
+  };
+}
+
+function indicatorPaneHeightIncrease(timeframe: string): number {
+  return (
+    (indicatorPaneCounts.value.get(timeframe) ?? 0) *
+    INDICATOR_PANE_HEIGHT_PX
+  );
+}
+
+function restoreChartLayout(): void {
+  try {
+    const stored = window.localStorage.getItem(CHART_LAYOUT_STORAGE_KEY);
+    if (!stored) return;
+    const parsed: unknown = JSON.parse(stored);
+    if (typeof parsed !== "object" || parsed === null) return;
+
+    const data = parsed as {
+      order?: unknown;
+      sizes?: unknown;
+    };
+    if (Array.isArray(data.order)) {
+      chartOrder.value = [
+        ...new Set(
+          data.order.filter(
+            (timeframe): timeframe is string =>
+              typeof timeframe === "string" && /^\d+(m|h|d)$/.test(timeframe),
+          ),
+        ),
+      ];
+      chartOrderCustomized.value = chartOrder.value.length > 0;
+    }
+
+    const sizes: Record<string, ChartSize> = {};
+    if (
+      typeof data.sizes === "object" &&
+      data.sizes !== null &&
+      !Array.isArray(data.sizes)
+    ) {
+      for (const [timeframe, value] of Object.entries(data.sizes)) {
+        if (
+          !/^\d+(m|h|d)$/.test(timeframe) ||
+          typeof value !== "object" ||
+          value === null
+        ) {
+          continue;
+        }
+        const { width, height } = value as Partial<ChartSize>;
+        if (
+          typeof width === "number" &&
+          Number.isFinite(width) &&
+          width >= 220 &&
+          width <= 10_000 &&
+          typeof height === "number" &&
+          Number.isFinite(height) &&
+          height >= 260 &&
+          height <= 10_000
+        ) {
+          sizes[timeframe] = { width, height };
+        }
+      }
+    }
+    chartSizes.value = sizes;
+  } catch {
+    // Keep the default timeframe order and chart sizes when storage is unavailable.
+  }
+}
+
+function saveChartLayout(): void {
+  try {
+    window.localStorage.setItem(
+      CHART_LAYOUT_STORAGE_KEY,
+      JSON.stringify({
+        order: chartOrderCustomized.value
+          ? orderedChartTimeframes.value
+          : [],
+        sizes: chartSizes.value,
+      }),
+    );
+  } catch {
+    // Layout customizations remain available for the current session.
+  }
+}
+
+function captureChartGridOrder(grid: Muuri): void {
+  const order = grid
+    .getItems()
+    .map((item) => item.getElement()?.dataset.timeframe)
+    .filter((timeframe): timeframe is string => Boolean(timeframe));
+  const defaultOrder = [...store.chartTimeframes].sort(
+    (left, right) => timeframeMinutes(left) - timeframeMinutes(right),
+  );
+  chartOrderCustomized.value =
+    order.length > 0 &&
+    order.some((timeframe, index) => timeframe !== defaultOrder[index]);
+  chartOrder.value = chartOrderCustomized.value ? order : [];
+  saveChartLayout();
+  void nextTick(() => {
+    if (chartGrid !== grid) return;
+    grid.synchronize().refreshItems().layout(true);
+  });
+}
+
+function moveChartByKeyboard(timeframe: string, direction: -1 | 1): void {
+  const order = [...orderedChartTimeframes.value];
+  const index = order.indexOf(timeframe);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= order.length) return;
+
+  [order[index], order[target]] = [order[target]!, order[index]!];
+  chartOrder.value = order;
+  chartOrderCustomized.value = true;
+  saveChartLayout();
+  void nextTick(synchronizeChartGrid);
+}
+
+function resetChartLayout(): void {
+  chartOrder.value = [];
+  chartOrderCustomized.value = false;
+  chartSizes.value = {};
+  saveChartLayout();
+  void nextTick(synchronizeChartGrid);
+}
+
+function synchronizeChartGridItems(grid: Muuri, element: HTMLDivElement): void {
+  const domItems = Array.from(element.children).filter(
+    (child): child is HTMLElement =>
+      child instanceof HTMLElement && child.classList.contains("chart-grid-item"),
+  );
+  const removedItems = grid
+    .getItems()
+    .filter((item) => {
+      const itemElement = item.getElement();
+      return !itemElement || !itemElement.isConnected;
+    });
+  if (removedItems.length > 0) {
+    grid.remove(removedItems, { removeElements: false, layout: false });
+  }
+
+  const knownElements = new Set(
+    grid
+      .getItems()
+      .map((item) => item.getElement())
+      .filter((itemElement): itemElement is HTMLElement => Boolean(itemElement)),
+  );
+  for (const [domIndex, itemElement] of domItems.entries()) {
+    if (knownElements.has(itemElement)) continue;
+    const gridIndex = grid
+      .getItems()
+      .filter((item) => {
+        const existingElement = item.getElement();
+        if (!existingElement) return false;
+        const existingDomIndex = domItems.indexOf(existingElement);
+        return (
+          existingElement.parentElement === element &&
+          existingDomIndex >= 0 &&
+          existingDomIndex < domIndex
+        );
+      }).length;
+    grid.add(itemElement, { index: gridIndex, layout: false });
+    knownElements.add(itemElement);
+  }
+
+  grid.synchronize().refreshItems().layout(true);
+}
+
+function synchronizeChartGrid(): void {
+  const element = chartGridElement.value;
+  if (!element) {
+    destroyChartGrid();
+    return;
+  }
+
+  if (!chartGrid) {
+    const scrollContainer = element.closest<HTMLElement>(".chart-card");
+    if (!scrollContainer) return;
+
+    chartDragContainer = document.createElement("div");
+    chartDragContainer.className = "chart-grid-drag-container";
+    Object.assign(chartDragContainer.style, {
+      position: "fixed",
+      left: "0",
+      top: "0",
+      zIndex: "1000",
+      pointerEvents: "none",
+    });
+    document.body.appendChild(chartDragContainer);
+
+    chartGrid = new Muuri(element, {
+      dragEnabled: true,
+      dragHandle: ".chart-grid-drag-handle",
+      dragStartPredicate: { distance: 4 },
+      dragContainer: chartDragContainer,
+      dragAutoScroll: {
+        targets: [
+          {
+            element: scrollContainer,
+            axis: Muuri.AutoScroller.AXIS_Y,
+          },
+        ],
+        threshold: 40,
+      },
+      layout: { fillGaps: false, rounding: true },
+      layoutDuration: 180,
+      layoutOnResize: false,
+    });
+    chartGrid.on("dragReleaseEnd", () => {
+      if (chartGrid) captureChartGridOrder(chartGrid);
+    });
+    synchronizeChartGridItems(chartGrid, element);
+    chartGridWidth = element.clientWidth;
+
+    chartGridResizeObserver = new ResizeObserver(() => {
+      if (!chartGrid || !chartGridElement.value) return;
+      const nextWidth = chartGridElement.value.clientWidth;
+      if (nextWidth === chartGridWidth) return;
+      chartGridWidth = nextWidth;
+      chartGrid.refreshItems().layout(true);
+    });
+    chartGridResizeObserver.observe(scrollContainer);
+    return;
+  }
+
+  synchronizeChartGridItems(chartGrid, element);
+}
+
+function destroyChartGrid(): void {
+  stopActiveChartResize?.();
+  stopActiveChartResize = null;
+  chartGridResizeObserver?.disconnect();
+  chartGridResizeObserver = null;
+  chartGrid?.destroy();
+  chartGrid = null;
+  chartDragContainer?.remove();
+  chartDragContainer = null;
+  chartGridWidth = 0;
+}
+
+function commitChartSize(timeframe: string, width: number, height: number): void {
+  chartSizes.value = {
+    ...chartSizes.value,
+    [timeframe]: {
+      width: Math.round(width),
+      height: Math.round(height - indicatorPaneHeightIncrease(timeframe)),
+    },
+  };
+  saveChartLayout();
+}
+
+function maximumChartWidth(itemLeft: number): number {
+  const scrollContainer =
+    chartGridElement.value?.closest<HTMLElement>(".chart-card");
+  if (!scrollContainer) return Math.max(280, window.innerWidth - 24);
+
+  const containerBounds = scrollContainer.getBoundingClientRect();
+  const visibleRight =
+    containerBounds.left +
+    scrollContainer.clientLeft +
+    scrollContainer.clientWidth;
+  return Math.max(
+    280,
+    visibleRight - itemLeft - CHART_RESIZE_RIGHT_GAP_PX,
+  );
+}
+
+function beginChartResize(event: PointerEvent, timeframe: string): void {
+  if (event.button !== 0 || !chartGrid) return;
+  event.preventDefault();
+  stopActiveChartResize?.();
+
+  const handle = event.currentTarget;
+  if (!(handle instanceof HTMLElement)) return;
+  const itemElement = handle.closest<HTMLElement>(".chart-grid-item");
+  if (!itemElement) return;
+
+  const bounds = itemElement.getBoundingClientRect();
+  const pointerId = event.pointerId;
+  const startX = event.clientX;
+  const startY = event.clientY;
+  let width = bounds.width;
+  let height = bounds.height;
+
+  handle.setPointerCapture(pointerId);
+
+  const onPointerMove = (moveEvent: PointerEvent) => {
+    if (moveEvent.pointerId !== pointerId) return;
+    moveEvent.preventDefault();
+    const maximumWidth = maximumChartWidth(bounds.left);
+    width = Math.min(maximumWidth, Math.max(220, bounds.width + moveEvent.clientX - startX));
+    height = Math.max(
+      260 + indicatorPaneHeightIncrease(timeframe),
+      bounds.height + moveEvent.clientY - startY,
+    );
+    itemElement.style.width = `${width}px`;
+    itemElement.style.height = `${height}px`;
+    chartGrid?.refreshItems().layout(true);
+  };
+
+  const finishResize = (finishEvent: PointerEvent) => {
+    if (finishEvent.pointerId !== pointerId) return;
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", finishResize);
+    window.removeEventListener("pointercancel", finishResize);
+    if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+    stopActiveChartResize = null;
+    commitChartSize(timeframe, width, height);
+    chartGrid?.refreshItems().layout();
+  };
+
+  window.addEventListener("pointermove", onPointerMove, { passive: false });
+  window.addEventListener("pointerup", finishResize);
+  window.addEventListener("pointercancel", finishResize);
+  stopActiveChartResize = () => {
+    window.removeEventListener("pointermove", onPointerMove);
+    window.removeEventListener("pointerup", finishResize);
+    window.removeEventListener("pointercancel", finishResize);
+    if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+  };
+}
+
+function resizeChartWithKeyboard(
+  event: KeyboardEvent,
+  timeframe: string,
+): void {
+  if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) {
+    return;
+  }
+  const handle = event.currentTarget;
+  if (!(handle instanceof HTMLElement)) return;
+  const itemElement = handle.closest<HTMLElement>(".chart-grid-item");
+  if (!itemElement) return;
+
+  event.preventDefault();
+  const bounds = itemElement.getBoundingClientRect();
+  const step = event.shiftKey ? 80 : 24;
+  const maximumWidth = maximumChartWidth(bounds.left);
+  let width = bounds.width;
+  let height = bounds.height;
+  if (event.key === "ArrowLeft") width = Math.max(220, width - step);
+  if (event.key === "ArrowRight") width = Math.min(maximumWidth, width + step);
+  if (event.key === "ArrowUp") {
+    height = Math.max(260 + indicatorPaneHeightIncrease(timeframe), height - step);
+  }
+  if (event.key === "ArrowDown") height += step;
+
+  itemElement.style.width = `${width}px`;
+  itemElement.style.height = `${height}px`;
+  commitChartSize(timeframe, width, height);
+  chartGrid?.refreshItems().layout();
+}
+
+watch(
+  chartGridElement,
+  (element) => {
+    if (!element) {
+      destroyChartGrid();
+      return;
+    }
+    void nextTick(synchronizeChartGrid);
+  },
+  { flush: "post" },
+);
+
+watch(
+  orderedChartTimeframes,
+  () => {
+    if (chartGridElement.value) void nextTick(synchronizeChartGrid);
+  },
+  { flush: "post" },
+);
+
+watch(
+  indicatorPaneCounts,
+  () => {
+    if (chartGridElement.value) void nextTick(synchronizeChartGrid);
+  },
+  { flush: "post" },
+);
+
+watch(
+  () => store.view?.index,
+  (index, previousIndex) => {
+    if (!tradesOpen.value || previousIndex == null || index === undefined) return;
+    if (index !== null && index >= previousIndex) return;
+    void openReport();
+  },
+);
+
 function addCustomTimeframe() {
   if (
     workspaceReplayBusy.value ||
@@ -660,15 +1146,21 @@ async function updateViewUpdateLimit(enabled: boolean) {
 }
 
 function applyPlaybackSettings(settings: PlaybackSettings) {
+  applyPlaybackSettingValues(settings);
   isPlaying.value = settings.playing;
   store.setAnimationPaused(false);
-  replaySpeed.value = settings.speed;
-  batchSize.value = settings.batch_size;
+  playbackReady.value = true;
+}
+
+function applyPlaybackSettingValues(settings: PlaybackSettings) {
+  // Update the confirmed values first so the watchers don't echo server
+  // updates back as if they were local slider changes.
   confirmedSpeed = settings.speed;
   confirmedBatchSize = settings.batch_size;
-  store.setAnimationDelay(replayCandleDelayMs.value);
+  replaySpeed.value = settings.speed;
+  batchSize.value = settings.batch_size;
   limitViewUpdates.value = settings.limit_view_updates;
-  playbackReady.value = true;
+  store.setAnimationDelay(replayCandleDelayMs.value);
 }
 
 function cancelPendingPlaybackSettingUpdates() {
@@ -855,7 +1347,14 @@ function messageFrom(error: unknown): string {
   return error instanceof Error ? error.message : "Unexpected error";
 }
 
-function enqueueMasterUpdate(update: MasterUpdate) {
+function enqueueMasterUpdate(update: MasterUpdateMessage) {
+  if (update.type === "playback_settings") {
+    applyPlaybackSettingValues(update.settings);
+    isPlaying.value = update.settings.playing;
+    return;
+  }
+
+  applyPlaybackSettingValues(update.playback_settings);
   const isSameFinishedBacktest =
     store.finishCompleted &&
     update.status.backtest_id === store.view?.backtest_id;
@@ -965,6 +1464,15 @@ const animationIsPaused = computed(
   () => store.isAnimating && store.animationPaused,
 );
 const integerFormatter = new Intl.NumberFormat("en-US");
+const compactIntegerFormatter = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+const formatHeaderCount = (value: number) =>
+  value >= 1_000
+    ? compactIntegerFormatter.format(value)
+    : integerFormatter.format(value);
 const teleportDateFormatter = new DateFormatter("en-US", {
   dateStyle: "medium",
 });
@@ -973,15 +1481,28 @@ const teleportDateLabel = computed(() =>
     ? teleportDateFormatter.format(teleportDate.value.toDate("UTC"))
     : "Teleport",
 );
-const datasetHashLabel = computed(
-  () => store.view?.dataset_sha256?.slice(0, 8) ?? "—",
-);
 const backtestIdLabel = computed(
   () => store.view?.backtest_id?.slice(0, 8) ?? "—",
 );
 const barsProgressLabel = computed(
   () =>
     `${integerFormatter.format(Math.max(store.cursor + 1, 0))} / ${integerFormatter.format(store.barCount)}`,
+);
+const headerBarsProgressLabel = computed(
+  () =>
+    `${formatHeaderCount(Math.max(store.cursor + 1, 0))} / ${formatHeaderCount(store.barCount)}`,
+);
+const cursorProgressRatio = computed(() =>
+  store.barCount > 0
+    ? Math.min(Math.max((store.cursor + 1) / store.barCount, 0), 1)
+    : 0,
+);
+const cursorProgressPercentage = computed(() =>
+  Math.round(cursorProgressRatio.value * 100),
+);
+const cursorProgressCircumference = 2 * Math.PI * 12.5;
+const cursorProgressStrokeOffset = computed(
+  () => cursorProgressCircumference * (1 - cursorProgressRatio.value),
 );
 const finishProgressValue = computed(() =>
   Math.min(Math.max((finishCursorIndex.value ?? -1) + 1, 0), store.barCount),
@@ -994,8 +1515,23 @@ const lastPriceLabel = computed(() =>
   lastPrice.value == null ? "—" : priceFormatter.format(lastPrice.value),
 );
 const showWelcome = computed(() => store.view?.status === "idle");
+const showInitialLoading = computed(
+  () =>
+    store.view === null &&
+    (store.loading || store.error !== null),
+);
 
 onMounted(() => {
+  restoreChartLayout();
+  try {
+    playGuideVisible.value =
+      window.localStorage.getItem(PLAY_GUIDE_DISMISSED_STORAGE_KEY) !== "true";
+    playGuideOpen.value = playGuideVisible.value;
+  } catch {
+    playGuideVisible.value = true;
+    playGuideOpen.value = true;
+  }
+
   void getWorkspaceDraft()
     .then((draft) => {
       lastObservedAggregatorTimeframes = [...draft.aggregator.timeframes];
@@ -1040,6 +1576,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false;
+  destroyChartGrid();
   if (speedUpdateTimeout !== null) {
     window.clearTimeout(speedUpdateTimeout);
     speedUpdateTimeout = null;
@@ -1060,12 +1597,62 @@ watch(timeframeRemovalOpen, (open) => {
 
 <template>
   <UApp>
-    <main class="app" :class="{ 'app--welcome': showWelcome }">
-      <template v-if="showWelcome">
+    <main
+      class="app"
+      :class="{ 'app--welcome': showWelcome || showInitialLoading }"
+    >
+      <template v-if="showInitialLoading">
+        <section
+          class="initial-loading-screen"
+          aria-labelledby="initial-loading-title"
+        >
+          <UCard class="initial-loading-card" variant="outline">
+            <div class="initial-loading-content">
+              <span class="welcome-eyebrow">BACKTEST LAB</span>
+              <template v-if="store.loading">
+                <h1 id="initial-loading-title">Restoring your backtest</h1>
+                <p class="initial-loading-phase" aria-live="polite">
+                  {{ store.loadingPhase }}
+                </p>
+                <UProgress
+                  :model-value="store.loadingProgress"
+                  :max="100"
+                  color="primary"
+                  size="md"
+                  aria-label="Loading backtest data"
+                />
+                <div class="initial-loading-progress">
+                  <span>Loading data</span>
+                  <strong>{{ Math.round(store.loadingProgress) }}%</strong>
+                </div>
+              </template>
+              <template v-else>
+                <h1 id="initial-loading-title">Could not restore your backtest</h1>
+                <UAlert
+                  color="error"
+                  variant="subtle"
+                  icon="i-lucide-circle-alert"
+                  :description="store.error ?? undefined"
+                />
+                <UButton
+                  type="button"
+                  color="primary"
+                  :loading="store.loading"
+                  @click="store.initialize()"
+                >
+                  Try again
+                </UButton>
+              </template>
+            </div>
+          </UCard>
+        </section>
+      </template>
+
+      <template v-else-if="showWelcome">
         <section class="welcome-screen" aria-labelledby="welcome-title">
           <div class="welcome-content">
             <span class="welcome-eyebrow">BACKTEST LAB</span>
-            <h1 id="welcome-title">Prepara tu backtest</h1>
+            <h1 id="welcome-title">Prepare your backtest</h1>
             <p class="welcome-intro">
               Configure the market, playback, and your logic. The backtest won't
               start until you confirm.
@@ -1099,7 +1686,6 @@ watch(timeframeRemovalOpen, (open) => {
                   </div>
                   <UFormField
                     label="Dataset (symbol)"
-                    description="Only symbols with an available -1m.parquet file are shown."
                     :error="setupSymbolError"
                   >
                     <USelect
@@ -1119,11 +1705,10 @@ watch(timeframeRemovalOpen, (open) => {
                     />
                   </UFormField>
                   <div class="setup-fixed-setting">
-                    <span>Intervalo de origen</span>
+                    <span>Source interval</span>
                     <UBadge color="neutral" variant="soft">1m</UBadge>
                     <span class="setup-fixed-note">
-                      The source dataset uses one-minute candles; it is processed
-                      in full, with no date filter.
+                      The source dataset uses one-minute candles.
                     </span>
                   </div>
                   <p class="setup-hint">
@@ -1147,7 +1732,7 @@ watch(timeframeRemovalOpen, (open) => {
                     </div>
                   </div>
                   <div class="setup-slider">
-                    <label for="setup-replay-speed">Velocidad</label>
+                    <label for="setup-replay-speed">Speed</label>
                     <USlider
                       id="setup-replay-speed"
                       v-model="replaySpeed"
@@ -1179,7 +1764,7 @@ watch(timeframeRemovalOpen, (open) => {
                   <USwitch
                     v-model="limitViewUpdates"
                     color="primary"
-                    label="Limitar actualizaciones de vista"
+                    label="Limit view updates"
                     description="Reduces visual updates during fast playback."
                     :disabled="!playbackReady || setupBusy || editorOpen"
                   />
@@ -1267,7 +1852,7 @@ watch(timeframeRemovalOpen, (open) => {
             <div class="setup-footer">
               <p class="welcome-cursor-note">
                 The cursor will start before the first candle. You can use Next or
-                Play cuando el backtest haya comenzado.
+                Play once the backtest has started.
               </p>
               <UButton
                 type="button"
@@ -1296,19 +1881,11 @@ watch(timeframeRemovalOpen, (open) => {
       </template>
 
       <template v-else>
-        <UProgress
-          :model-value="Math.max(store.cursor + 1, 0)"
-          :max="store.barCount || 1"
-          color="warning"
-          size="xs"
-          aria-label="Progreso del backtest"
-        />
-
         <header class="app-header">
         <div
           class="market-summary"
           role="group"
-          aria-label="Dataset and backtest information"
+          aria-label="Market and backtest information"
         >
           <div class="header-stat app-heading">
             <span>Asset</span>
@@ -1320,28 +1897,11 @@ watch(timeframeRemovalOpen, (open) => {
             <strong>{{ lastPriceLabel }}</strong>
           </div>
 
-          <div class="header-stat header-stat-dataset">
-            <span>Dataset</span>
-            <strong
-              :title="store.view?.dataset_sha256 ?? 'Hash unavailable'"
-            >
-              {{ datasetHashLabel }}
-            </strong>
-          </div>
-
-          <div class="header-stat header-stat-bars">
-            <span>Bars</span>
-            <strong title="Bars traversed / total dataset bars">
-              {{ barsProgressLabel }}
-            </strong>
-          </div>
-
-          <div class="header-stat header-stat-backtest">
-            <span>Backtest</span>
-            <strong :title="store.view?.backtest_id ?? 'No active backtest'">
-              {{ backtestIdLabel }}
-            </strong>
-          </div>
+          <USeparator
+            orientation="vertical"
+            decorative
+            class="header-info-separator h-7"
+          />
 
           <UPopover
             :content="{ align: 'end' }"
@@ -1356,7 +1916,7 @@ watch(timeframeRemovalOpen, (open) => {
               variant="outline"
               icon="i-lucide-letter-t"
               :loading="aggregatorApplyBusy"
-              :aria-label="`Timeframes del Agregador: ${aggregatorTimeframesLabel}`"
+              :aria-label="`Aggregator timeframes: ${aggregatorTimeframesLabel}`"
               :disabled="
                 aggregatorSettingsLoading ||
                 aggregatorApplyBusy ||
@@ -1372,8 +1932,8 @@ watch(timeframeRemovalOpen, (open) => {
 
             <template #content>
               <div class="aggregator-settings">
-                <h2>Timeframes del Agregador</h2>
-                <label for="header-aggregator-timeframes">Intervalos</label>
+                <h2>Aggregator timeframes</h2>
+                <label for="header-aggregator-timeframes">Intervals</label>
                 <USelect
                   id="header-aggregator-timeframes"
                   v-model="aggregatorTimeframes"
@@ -1469,32 +2029,69 @@ watch(timeframeRemovalOpen, (open) => {
                   ? "Error"
                   : workspaceReplayBusy
                     ? "Recalculating"
-                  : isPlaying
-                    ? "playing"
-                    : animationIsPaused
-                      ? "Paused"
-                      : "Processing"
+                    : isPlaying
+                      ? "playing"
+                      : animationIsPaused
+                        ? "Paused"
+                        : "Processing"
               }}
             </UBadge>
+            <div
+              class="header-progress-group"
+              role="group"
+              aria-label="Cursor and dataset progress"
+            >
+              <div
+                v-if="store.view && store.barCount > 0"
+                class="header-cursor-progress"
+                role="progressbar"
+                aria-valuemin="0"
+                aria-valuemax="100"
+                :aria-valuenow="cursorProgressPercentage"
+                :aria-valuetext="`${cursorProgressPercentage}% of dataset`"
+                :aria-label="`Cursor progress: ${cursorProgressPercentage}% of dataset`"
+                :title="`${cursorProgressPercentage}% · ${barsProgressLabel} bars`"
+              >
+                <svg
+                  viewBox="0 0 30 30"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <circle
+                    class="header-cursor-progress-track"
+                    cx="15"
+                    cy="15"
+                    r="12.5"
+                    fill="none"
+                    stroke-width="2.5"
+                  />
+                  <circle
+                    class="header-cursor-progress-value"
+                    cx="15"
+                    cy="15"
+                    r="12.5"
+                    fill="none"
+                    stroke-width="2.5"
+                    stroke-dasharray="78.54"
+                    :stroke-dashoffset="cursorProgressStrokeOffset"
+                    transform="rotate(-90 15 15)"
+                  />
+                </svg>
+                <span>{{ cursorProgressPercentage }}%</span>
+              </div>
+              <div class="header-stat header-stat-bars">
+                <span>Bars</span>
+                <strong title="Bars traversed / total dataset bars">
+                  {{ headerBarsProgressLabel }}
+                </strong>
+              </div>
+            </div>
           </div>
-          <UButton
-            type="button"
-            size="xs"
-            color="neutral"
-            variant="outline"
-            aria-haspopup="dialog"
-            :aria-expanded="editorOpen"
-            :disabled="
-              isResetting ||
-              aggregatorApplyBusy ||
-              workspaceReplayBusy
-            "
-            @click="openEditor"
-            aria-label="Editor"
-          >
-            <CodeXml class="header-action-icon" aria-hidden="true" />
-            <span class="header-action-label">Editor</span>
-          </UButton>
+          <USeparator
+            orientation="vertical"
+            decorative
+            class="header-bars-separator h-7"
+          />
           <UButton
             type="button"
             size="xs"
@@ -1513,32 +2110,70 @@ watch(timeframeRemovalOpen, (open) => {
             />
             <span class="header-action-label">Settings</span>
           </UButton>
+          <UButton
+            type="button"
+            size="xs"
+            color="neutral"
+            variant="outline"
+            icon="i-lucide-info"
+            aria-haspopup="dialog"
+            :aria-expanded="infoOpen"
+            aria-label="Info"
+            @click="infoOpen = true"
+          >
+            <span class="header-action-label">Info</span>
+          </UButton>
         </div>
         </header>
 
         <section class="chart-card" aria-label="Charts by timeframe">
-          <div class="chart-grid">
-            <BacktestChart
-              v-for="timeframe in store.chartTimeframes"
-              :key="`${store.view?.backtest_id ?? 'idle'}:${store.view?.revision_id ?? 'builtin'}:${timeframe}`"
-              :timeframe="timeframe"
-              :follow-latest="isPlaying || store.loading"
-              :remove-disabled="
-                aggregatorSettingsLoading ||
-                aggregatorApplyBusy ||
-                store.loading ||
-                isResetting ||
-                isFinishing ||
-                playbackRequestPending ||
-                timeframeRemovalBusy ||
-                workspaceReplayBusy
-              "
-              @remove="requestTimeframeRemoval"
-            />
+          <div ref="chartGridElement" class="chart-grid">
+            <div
+              v-for="timeframe in orderedChartTimeframes"
+              :key="timeframe"
+              class="chart-grid-item"
+              :data-timeframe="timeframe"
+              :style="chartItemStyle(timeframe)"
+            >
+              <div class="chart-grid-item-content">
+                <BacktestChart
+                  :key="`${store.view?.backtest_id ?? 'idle'}:${store.view?.revision_id ?? 'builtin'}:${timeframe}`"
+                  :timeframe="timeframe"
+                  :follow-latest="isPlaying || store.loading"
+                  :remove-disabled="
+                    aggregatorSettingsLoading ||
+                    aggregatorApplyBusy ||
+                    store.loading ||
+                    isResetting ||
+                    isFinishing ||
+                    playbackRequestPending ||
+                    timeframeRemovalBusy ||
+                    workspaceReplayBusy
+                  "
+                  @indicators="openEditor"
+                  @remove="requestTimeframeRemoval"
+                  @reorder="moveChartByKeyboard(timeframe, $event)"
+                />
+                <UButton
+                  type="button"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  icon="i-lucide-move-diagonal-2"
+                  square
+                  class="chart-resize-handle"
+                  :aria-label="`Resize ${timeframe} chart; use arrow keys to adjust`"
+                  :title="`Resize ${timeframe} chart`"
+                  @pointerdown.stop="beginChartResize($event, timeframe)"
+                  @keydown="resizeChartWithKeyboard($event, timeframe)"
+                  @click.stop.prevent
+                />
+              </div>
+            </div>
           </div>
         </section>
 
-        <section class="replay-bar" aria-label="Controles de replay">
+        <section class="replay-bar" aria-label="Replay controls">
         <div class="replay-controls">
           <UButton
             type="button"
@@ -1614,7 +2249,75 @@ watch(timeframeRemovalOpen, (open) => {
                 Prev
               </UButton>
 
+              <UPopover
+                v-if="playGuideVisible"
+                :open="playGuideOpen"
+                arrow
+                :content="{ side: 'top', align: 'center' }"
+                :ui="{
+                  content: 'border border-border bg-floating',
+                  arrow: 'fill-white stroke-white',
+                }"
+                @update:open="updatePlayGuideOpen"
+              >
+                <UButton
+                  type="button"
+                  class="replay-button replay-button-icon"
+                  color="neutral"
+                  variant="outline"
+                  size="sm"
+                  square
+                  :disabled="
+                    isResetting ||
+                    workspaceReplayBusy ||
+                    playbackRequestPending ||
+                    isFinishing ||
+                    (!isPlaying &&
+                      !(store.isAnimating && store.animationPaused) &&
+                      (store.loading || store.isAnimating || !store.canGoNext))
+                  "
+                  :aria-label="isPlaying ? 'Pause playback' : 'Start playback'"
+                  :aria-pressed="isPlaying"
+                  :title="isPlaying ? 'Pause playback' : 'Start playback'"
+                  @click="togglePlayback"
+                >
+                  <Pause
+                    v-if="isPlaying"
+                    class="replay-icon"
+                    aria-hidden="true"
+                  />
+                  <Play v-else class="replay-icon" aria-hidden="true" />
+                </UButton>
+
+                <template #content>
+                  <div class="play-guide">
+                    <div class="play-guide-message">
+                      <UIcon
+                        name="i-lucide-lightbulb"
+                        class="play-guide-icon"
+                        aria-hidden="true"
+                      />
+                      <p>
+                        Press Play to start the backtest. Use Next to advance
+                        one step at a time, or adjust the playback speed and
+                        step size.
+                      </p>
+                    </div>
+                    <UButton
+                      type="button"
+                      class="play-guide-dismiss"
+                      size="xs"
+                      color="neutral"
+                      variant="soft"
+                      @click="dismissPlayGuide"
+                    >
+                      Don't show again
+                    </UButton>
+                  </div>
+                </template>
+              </UPopover>
               <UButton
+                v-else
                 type="button"
                 class="replay-button replay-button-icon"
                 color="neutral"
@@ -1635,7 +2338,11 @@ watch(timeframeRemovalOpen, (open) => {
                 :title="isPlaying ? 'Pause playback' : 'Start playback'"
                 @click="togglePlayback"
               >
-                <Pause v-if="isPlaying" class="replay-icon" aria-hidden="true" />
+                <Pause
+                  v-if="isPlaying"
+                  class="replay-icon"
+                  aria-hidden="true"
+                />
                 <Play v-else class="replay-icon" aria-hidden="true" />
               </UButton>
 
@@ -1706,6 +2413,25 @@ watch(timeframeRemovalOpen, (open) => {
             </div>
           </div>
 
+          <UButton
+            type="button"
+            class="replay-button"
+            color="neutral"
+            variant="outline"
+            size="sm"
+            aria-haspopup="dialog"
+            :aria-expanded="editorOpen"
+            :disabled="
+              isResetting ||
+              aggregatorApplyBusy ||
+              workspaceReplayBusy
+            "
+            aria-label="Editor"
+            @click="openEditor"
+          >
+            <CodeXml class="replay-icon" aria-hidden="true" />
+            Editor
+          </UButton>
           <UButton
             type="button"
             class="replay-button replay-reset-button"
@@ -1782,6 +2508,43 @@ watch(timeframeRemovalOpen, (open) => {
           </template>
         </UModal>
         <UModal
+          v-model:open="infoOpen"
+          title="Backtest information"
+          description="Key details about this backtest and its current progress."
+          :ui="{
+            content: 'w-[calc(100vw-2rem)] max-w-lg border border-border bg-background',
+            header: 'border-b border-border',
+            body: 'space-y-4',
+          }"
+        >
+          <template #body>
+            <dl class="backtest-info-list">
+              <div class="backtest-info-item">
+                <dt>Backtest</dt>
+                <dd :title="store.view?.backtest_id ?? 'No active backtest'">
+                  {{ backtestIdLabel }}
+                </dd>
+              </div>
+              <div class="backtest-info-item">
+                <dt>Asset</dt>
+                <dd>{{ store.symbol ?? "—" }}</dd>
+              </div>
+              <div class="backtest-info-item">
+                <dt>Dataset SHA-256</dt>
+                <dd :title="store.view?.dataset_sha256 ?? 'Hash unavailable'">
+                  {{ store.view?.dataset_sha256 ?? "—" }}
+                </dd>
+              </div>
+              <div class="backtest-info-item">
+                <dt>Cursor progress</dt>
+                <dd>
+                  {{ barsProgressLabel }} ({{ cursorProgressPercentage }}%)
+                </dd>
+              </div>
+            </dl>
+          </template>
+        </UModal>
+        <UModal
           v-model:open="timeframeRemovalOpen"
           title="Remove timeframe"
           :description="
@@ -1846,9 +2609,9 @@ watch(timeframeRemovalOpen, (open) => {
         <UModal
         v-model:open="settingsOpen"
         title="Settings"
-        description="Backtest playback options."
+        description="Playback and interface options."
         :ui="{
-          content: 'border border-border bg-background',
+          content: 'w-[calc(100vw-2rem)] max-w-[calc(100vw-2rem)] sm:max-w-2xl border border-border bg-background',
           header: 'border-b border-border',
           body: 'space-y-4',
         }"
@@ -1861,6 +2624,25 @@ watch(timeframeRemovalOpen, (open) => {
             description="During playback, limits updates to 10 per second when batches arrive faster. Disable it to debug each step."
             @update:model-value="updateViewUpdateLimit"
           />
+          <section class="settings-section" aria-labelledby="settings-ui-title">
+            <h3 id="settings-ui-title">UI</h3>
+            <div class="settings-ui-row">
+              <div>
+                <h4>Chart layout</h4>
+                <p>Restore the original chart order and sizes.</p>
+              </div>
+              <UButton
+                type="button"
+                size="sm"
+                color="neutral"
+                variant="outline"
+                :disabled="!hasCustomChartLayout"
+                @click="resetChartLayout"
+              >
+                Reset to default
+              </UButton>
+            </div>
+          </section>
         </template>
         </UModal>
         <UModal
@@ -1877,7 +2659,7 @@ watch(timeframeRemovalOpen, (open) => {
           <section class="finish-screen" aria-labelledby="finish-screen-title">
             <div class="finish-progress-card">
               <span class="finish-progress-eyebrow">Backtest</span>
-              <h2 id="finish-screen-title">Terminando backtest</h2>
+              <h2 id="finish-screen-title">Finishing backtest</h2>
               <p>
                 Processing the dataset at full speed. You can cancel and
                 continue from the current cursor.
@@ -1886,7 +2668,7 @@ watch(timeframeRemovalOpen, (open) => {
                 :model-value="finishProgressValue"
                 :max="Math.max(store.barCount, 1)"
                 color="primary"
-                aria-label="Progreso del backtest"
+                aria-label="Backtest progress"
               />
               <output class="finish-progress-value" aria-live="polite">
                 {{ finishProgressLabel }} candles
@@ -1952,6 +2734,47 @@ watch(timeframeRemovalOpen, (open) => {
   color: var(--color-down);
 }
 
+.settings-section {
+  display: grid;
+  gap: 10px;
+}
+
+.settings-section > h3 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+.settings-ui-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px;
+  border: 1px solid var(--theme-border-strong);
+  border-radius: 10px;
+  background: var(--color-surface);
+}
+
+.settings-ui-row h4,
+.settings-ui-row p {
+  margin: 0;
+}
+
+.settings-ui-row h4 {
+  color: var(--color-text);
+  font-size: var(--text-small);
+  font-weight: 500;
+}
+
+.settings-ui-row p {
+  margin-top: 3px;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
 @keyframes report-spin {
   to {
     transform: rotate(360deg);
@@ -1960,11 +2783,27 @@ watch(timeframeRemovalOpen, (open) => {
 
 .app {
   --app-header-height: 44px;
+  --app-background:
+    radial-gradient(
+      ellipse 70% 90% at 50% 0,
+      var(--color-background-glow),
+      transparent 78%
+    ),
+    radial-gradient(
+      ellipse 52% 58% at 100% 100%,
+      color-mix(in srgb, var(--color-background-glow) 62%, transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      ellipse 40% 48% at 0% 60%,
+      color-mix(in srgb, var(--color-background-glow) 42%, transparent),
+      transparent 75%
+    ),
+    var(--color-background);
 
   box-sizing: border-box;
   display: grid;
   grid-template-rows:
-    2px
     var(--app-header-height)
     minmax(0, 1fr)
     42px;
@@ -1973,12 +2812,59 @@ watch(timeframeRemovalOpen, (open) => {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
-  background: var(--color-background);
+  background: var(--app-background);
 }
 
 .app--welcome {
   display: block;
   overflow: auto;
+}
+
+.initial-loading-screen {
+  box-sizing: border-box;
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: clamp(24px, 6vw, 72px);
+}
+
+.initial-loading-card {
+  width: min(100%, 520px);
+  border: 1px solid var(--theme-border-strong);
+  border-radius: 24px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: 0 40px 90px -50px var(--theme-shadow);
+}
+
+.initial-loading-content {
+  display: grid;
+  gap: 16px;
+}
+
+.initial-loading-content > h1 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-title);
+  font-weight: var(--text-title--font-weight);
+}
+
+.initial-loading-phase {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--text-body);
+}
+
+.initial-loading-progress {
+  display: flex;
+  justify-content: space-between;
+  color: var(--color-muted);
+  font-size: var(--text-small);
+}
+
+.initial-loading-progress strong {
+  color: var(--color-text);
+  font-variant-numeric: tabular-nums;
 }
 
 .welcome-screen {
@@ -1987,7 +2873,7 @@ watch(timeframeRemovalOpen, (open) => {
   min-height: 100dvh;
   place-items: center;
   padding: clamp(24px, 6vw, 72px);
-  background: var(--color-background);
+  background: var(--app-background);
 }
 
 .welcome-content {
@@ -1998,7 +2884,7 @@ watch(timeframeRemovalOpen, (open) => {
 
 .welcome-eyebrow {
   color: var(--color-muted);
-  font-size: 0.7rem;
+  font-size: var(--text-small);
   font-weight: 700;
   letter-spacing: 0.14em;
 }
@@ -2006,18 +2892,18 @@ watch(timeframeRemovalOpen, (open) => {
 .welcome-content > h1 {
   margin: 0;
   color: var(--color-text);
-  font-size: clamp(2.4rem, 6.5vw, 4rem);
-  font-weight: 650;
-  letter-spacing: -0.045em;
-  line-height: 1.04;
+  font-size: var(--text-hero);
+  font-weight: var(--text-hero--font-weight);
+  letter-spacing: var(--text-hero--letter-spacing);
+  line-height: var(--text-hero--line-height);
 }
 
 .welcome-intro {
   max-width: 46ch;
   margin: 0;
   color: var(--color-muted);
-  font-size: 1.05rem;
-  line-height: 1.6;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
 }
 
 .welcome-error {
@@ -2032,11 +2918,11 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .setup-card {
-  border-color: rgb(255 255 255 / 0.12);
+  border: 1px solid var(--theme-border-strong);
   border-radius: 24px;
   background: var(--color-surface);
   color: var(--color-text);
-  box-shadow: 0 40px 90px -50px rgb(0 0 0 / 0.9);
+  box-shadow: 0 40px 90px -50px var(--theme-shadow);
 }
 
 .setup-card-content {
@@ -2074,7 +2960,7 @@ watch(timeframeRemovalOpen, (open) => {
 
 .setup-aggregator-settings label {
   color: var(--color-muted);
-  font-size: 0.78rem;
+  font-size: var(--text-small);
   font-weight: 600;
 }
 
@@ -2085,7 +2971,7 @@ watch(timeframeRemovalOpen, (open) => {
 .setup-timeframe-error {
   margin: 0;
   color: var(--color-down);
-  font-size: 0.77rem;
+  font-size: var(--text-small);
 }
 
 .setup-fixed-setting {
@@ -2093,18 +2979,18 @@ watch(timeframeRemovalOpen, (open) => {
   align-items: center;
   gap: 10px;
   color: var(--color-text);
-  font-size: 0.8rem;
+  font-size: var(--text-small);
 }
 
 .setup-fixed-note {
   color: var(--color-muted);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
 }
 
 .setup-hint {
   margin: 0 !important;
   color: var(--color-muted) !important;
-  font-size: 0.77rem !important;
+  font-size: var(--text-small) !important;
 }
 
 .setup-slider {
@@ -2117,13 +3003,13 @@ watch(timeframeRemovalOpen, (open) => {
 .setup-slider label {
   grid-column: 1 / -1;
   color: var(--color-muted);
-  font-size: 0.78rem;
+  font-size: var(--text-small);
 }
 
 .setup-slider output {
   min-width: 42px;
   color: var(--color-text);
-  font-size: 0.75rem;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -2144,22 +3030,24 @@ watch(timeframeRemovalOpen, (open) => {
 .setup-card h2 {
   margin: 0;
   color: var(--color-text);
-  font-size: 1.05rem;
-  font-weight: 600;
+  font-size: var(--text-subtitle);
+  font-weight: var(--text-subtitle--font-weight);
+  letter-spacing: var(--text-subtitle--letter-spacing);
+  line-height: var(--text-subtitle--line-height);
 }
 
 .setup-card p {
   margin: 6px 0 0;
   color: var(--color-muted);
-  font-size: 0.84rem;
-  line-height: 1.55;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 
 .welcome-cursor-note {
   margin: 0;
   color: var(--color-muted);
-  font-size: 0.78rem;
-  line-height: 1.5;
+  font-size: var(--text-small);
+  line-height: var(--text-small--line-height);
 }
 
 .welcome-cursor-note strong {
@@ -2174,7 +3062,7 @@ watch(timeframeRemovalOpen, (open) => {
   min-width: 0;
   padding: 0 16px;
   border-bottom: 1px solid var(--color-border);
-  background: rgb(7 8 14 / 0.72);
+  background: var(--theme-header-overlay);
   backdrop-filter: blur(20px);
 }
 
@@ -2187,7 +3075,7 @@ watch(timeframeRemovalOpen, (open) => {
   flex: 1;
   min-width: 0;
   align-items: center;
-  gap: clamp(10px, 2vw, 24px);
+  gap: clamp(12px, 1.5vw, 20px);
 }
 
 .header-stat {
@@ -2212,7 +3100,7 @@ watch(timeframeRemovalOpen, (open) => {
 .header-stat strong {
   overflow: hidden;
   color: var(--color-text);
-  font-size: 0.76rem;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   line-height: 1.2;
@@ -2223,7 +3111,7 @@ watch(timeframeRemovalOpen, (open) => {
 .app-header h1 {
   overflow: hidden;
   margin: 0;
-  font-size: 0.76rem;
+  font-size: var(--text-small);
   font-weight: 600;
   letter-spacing: -0.02em;
   text-overflow: ellipsis;
@@ -2231,12 +3119,21 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 .last-price {
-  flex: 0 0 104px;
+  flex: 0 0 72px;
   white-space: nowrap;
 }
 
 .header-stat-bars {
-  flex: 0 0 116px;
+  flex: 0 0 92px;
+  min-width: 0;
+}
+
+.header-stat-bars span {
+  font-size: 0.52rem;
+}
+
+.header-stat-bars strong {
+  font-size: 0.72rem;
 }
 
 .last-price strong {
@@ -2247,13 +3144,15 @@ watch(timeframeRemovalOpen, (open) => {
 .app-toolbar {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
 }
 
 .header-status-slot {
   display: flex;
-  flex: 0 0 76px;
+  flex: 0 0 auto;
+  align-items: center;
   justify-content: center;
+  gap: 8px;
 }
 
 .header-status-badge {
@@ -2261,11 +3160,87 @@ watch(timeframeRemovalOpen, (open) => {
   justify-content: center;
 }
 
+.header-progress-group {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 11px 3px 4px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-surface) 72%, transparent);
+}
+
+.header-cursor-progress {
+  position: relative;
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-text);
+  font-size: 0.58rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.header-cursor-progress span {
+  transform: translateY(1px);
+}
+
+.header-cursor-progress svg {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, -50%);
+  overflow: visible;
+}
+
+.header-cursor-progress-track {
+  stroke: var(--color-border);
+}
+
+.header-cursor-progress-value {
+  stroke: var(--ui-primary);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 180ms ease;
+}
+
 .aggregator-settings {
   display: grid;
   width: min(320px, calc(100vw - 24px));
   gap: 10px;
   padding: 14px;
+}
+
+.backtest-info-list {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+}
+
+.backtest-info-item {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+
+.backtest-info-item dt {
+  color: var(--color-muted);
+  font-size: var(--text-small);
+}
+
+.backtest-info-item dd {
+  overflow-wrap: anywhere;
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
 
 .timeframe-removal-actions {
@@ -2277,27 +3252,27 @@ watch(timeframeRemovalOpen, (open) => {
 .timeframe-removal-warning {
   margin: 0;
   color: var(--color-slow);
-  font-size: 0.8rem;
+  font-size: var(--text-small);
   line-height: 1.45;
 }
 
 .aggregator-settings h2 {
   margin: 0;
   color: var(--color-text);
-  font-size: 0.78rem;
+  font-size: var(--text-small);
   font-weight: 600;
 }
 
 .aggregator-settings label {
   margin-bottom: -6px;
   color: var(--color-muted);
-  font-size: 0.72rem;
+  font-size: var(--text-small);
 }
 
 .aggregator-settings p {
   margin: 0;
   color: var(--color-muted);
-  font-size: 0.7rem;
+  font-size: var(--text-small);
   line-height: 1.45;
 }
 
@@ -2362,12 +3337,12 @@ watch(timeframeRemovalOpen, (open) => {
   border: 1px solid var(--color-border);
   border-radius: 24px;
   background: var(--color-featured-surface);
-  box-shadow: 0 40px 120px -40px rgb(0 0 0 / 0.9);
+  box-shadow: 0 40px 120px -40px var(--theme-shadow);
 }
 
 .finish-progress-eyebrow {
   color: var(--color-muted);
-  font-size: 0.68rem;
+  font-size: var(--text-small);
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
@@ -2375,20 +3350,22 @@ watch(timeframeRemovalOpen, (open) => {
 .finish-progress-card h2 {
   margin: 0;
   color: var(--color-text);
-  font-size: 1.15rem;
-  font-weight: 600;
+  font-size: var(--text-title);
+  font-weight: var(--text-title--font-weight);
+  letter-spacing: var(--text-title--letter-spacing);
+  line-height: var(--text-title--line-height);
 }
 
 .finish-progress-card p {
   margin: 0;
   color: var(--color-muted);
-  font-size: 0.85rem;
-  line-height: 1.5;
+  font-size: var(--text-body);
+  line-height: var(--text-body--line-height);
 }
 
 .finish-progress-value {
   color: var(--color-text);
-  font-size: 0.8rem;
+  font-size: var(--text-small);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -2401,6 +3378,41 @@ watch(timeframeRemovalOpen, (open) => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.play-guide {
+  display: grid;
+  width: min(300px, calc(100vw - 32px));
+  gap: 12px;
+  padding: 14px;
+}
+
+.play-guide-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.play-guide-icon {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--color-text);
+}
+
+.play-guide-dismiss {
+  justify-self: end;
+  min-height: 22px;
+  padding: 2px 6px;
+  font-size: 0.65rem;
+}
+
+.play-guide p {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--text-small);
+  line-height: 1.45;
 }
 
 .replay-date-control {
@@ -2486,36 +3498,81 @@ watch(timeframeRemovalOpen, (open) => {
   position: relative;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
-  background:
-    radial-gradient(
-      ellipse 70% 90% at 50% 0,
-      var(--color-background-glow),
-      transparent 78%
-    ),
-    radial-gradient(
-      ellipse 52% 58% at 100% 100%,
-      color-mix(in srgb, var(--color-background-glow) 62%, transparent),
-      transparent 72%
-    ),
-    radial-gradient(
-      ellipse 40% 48% at 0% 60%,
-      color-mix(in srgb, var(--color-background-glow) 42%, transparent),
-      transparent 75%
-    ),
-    var(--color-background);
+  overflow: auto;
+  background: var(--app-background);
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-muted) 40%, transparent) transparent;
 }
 
 .chart-grid {
   box-sizing: border-box;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: minmax(400px, 1fr);
-  gap: 8px;
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+  padding: 8px 4px 8px 8px;
+}
+
+.chart-grid-item {
+  position: absolute;
+  z-index: 1;
+  display: block;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 4px;
+}
+
+.chart-grid-item-content {
+  position: relative;
   width: 100%;
   height: 100%;
-  overflow: auto;
-  padding: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chart-grid-item.muuri-item-dragging {
+  z-index: 3;
+}
+
+.chart-grid-item.muuri-item-releasing {
+  z-index: 2;
+}
+
+.chart-resize-handle {
+  position: absolute;
+  z-index: 2;
+  right: 3px;
+  bottom: 3px;
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  min-height: 20px;
+  justify-content: center;
+  padding: 0;
+  border: transparent;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--app-background) 86%, transparent);
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.chart-card::-webkit-scrollbar {
+  width: 10px;
+}
+
+.chart-card::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chart-card::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--color-muted) 40%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.chart-card::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in srgb, var(--color-muted) 60%, transparent);
 }
 
 @media (max-height: 560px) {
@@ -2530,16 +3587,17 @@ watch(timeframeRemovalOpen, (open) => {
   }
 }
 
-@media (max-width: 900px) {
-  .header-stat-dataset {
+@media (max-width: 720px) {
+  .header-stat-bars {
     display: none;
   }
-}
 
-@media (max-width: 720px) {
-  .header-stat-bars,
-  .header-stat-backtest {
+  .header-bars-separator {
     display: none;
+  }
+
+  .header-progress-group {
+    padding: 3px;
   }
 
   .header-action-label {
@@ -2585,7 +3643,7 @@ watch(timeframeRemovalOpen, (open) => {
 
   .app-toolbar {
     flex: 0 0 auto;
-    gap: 6px;
+    gap: 8px;
   }
 
   .header-action-label {
@@ -2614,7 +3672,7 @@ watch(timeframeRemovalOpen, (open) => {
   }
 
   .last-price {
-    flex: 0 1 82px;
+    flex: 0 1 64px;
   }
 
   .replay-button {
@@ -2664,7 +3722,8 @@ watch(timeframeRemovalOpen, (open) => {
 }
 
 @media (max-width: 380px) {
-  .last-price {
+  .last-price,
+  .header-info-separator {
     display: none;
   }
 }

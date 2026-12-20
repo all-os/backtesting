@@ -18,21 +18,28 @@ use uuid::Uuid;
 use crate::chart::{self, ChartAggregationCache, ChartBarsPage};
 use crate::dataset::{self, Candle};
 use crate::storage::{
-    AppStateRecord, CursorRequestRecord, EngineFailureRecord, ExecutionRecord, IndicatorRecord,
-    OutboxRecord, RedisStore, SignalRecord, execute_atomic,
+    AppStateRecord, CursorRequestRecord, EngineFailureRecord, ExecutionRecord,
+    IndicatorMarkerRecord, IndicatorRecord, OutboxRecord, RedisStore, SignalRecord, execute_atomic,
 };
 
 const ENGINE_WAIT_TIMEOUT: Duration = Duration::from_secs(30);
 const PUBLISH_RETRY_SECONDS: i64 = 5;
 const MAX_ENGINE_RESULT_ATTEMPTS: i64 = 5;
+const ENGINE_STATE_SCHEMA_VERSION: u64 = 2;
+// Keep in sync with ENGINE_SEMANTICS_VERSION in bin/engine/src/state/engine-state.ts.
+const ENGINE_SEMANTICS_VERSION: u64 = 1;
 const DEFAULT_ADVANCE_BATCH_SIZE: usize = 1;
 const MIN_ADVANCE_BATCH_SIZE: usize = 1;
 const MAX_ADVANCE_BATCH_SIZE: usize = 1_000;
 const MAX_FINISH_BATCH_SIZE: usize = MAX_ADVANCE_BATCH_SIZE * 100;
 const MAX_ENGINE_INDICATOR_VALUES: usize = MAX_FINISH_BATCH_SIZE * 24;
+const MAX_INDICATOR_MARKERS_PER_UPDATE: usize = 16;
+const MAX_ENGINE_INDICATOR_MARKERS: usize =
+    MAX_FINISH_BATCH_SIZE * 24 * MAX_INDICATOR_MARKERS_PER_UPDATE;
 const MAX_ENGINE_STRATEGY_SIGNALS: usize = MAX_FINISH_BATCH_SIZE * 4;
 const MAX_ENGINE_EXECUTION_INTENTS: usize = MAX_FINISH_BATCH_SIZE * 5;
 const PROCESSING_CHUNK_INDICATOR_LIMIT: usize = 5_000 * 24;
+const PROCESSING_CHUNK_MARKER_LIMIT: usize = 5_000 * 24 * MAX_INDICATOR_MARKERS_PER_UPDATE;
 const PROCESSING_CHUNK_SIGNAL_LIMIT: usize = 5_000 * 4;
 const PROCESSING_CHUNK_EXECUTION_LIMIT: usize = 5_000 * 5;
 const RUNNER_LEASE_DURATION: Duration = Duration::from_secs(60);
@@ -80,6 +87,8 @@ pub(crate) struct EngineResult {
     pub error: Option<String>,
     #[serde(default)]
     pub indicator_values: Vec<Value>,
+    #[serde(default)]
+    pub indicator_markers: Vec<Value>,
     #[serde(default)]
     pub strategy_signals: Vec<Value>,
     #[serde(default)]
@@ -241,6 +250,8 @@ pub struct RunnerProgressRequest {
     #[serde(default)]
     pub indicator_values: Vec<Value>,
     #[serde(default)]
+    pub indicator_markers: Vec<Value>,
+    #[serde(default)]
     pub strategy_signals: Vec<Value>,
     #[serde(default)]
     pub execution_intents: Vec<Value>,
@@ -255,6 +266,8 @@ pub struct ReplayRunnerProgressRequest {
     pub engine_state: Value,
     #[serde(default)]
     pub indicator_values: Vec<Value>,
+    #[serde(default)]
+    pub indicator_markers: Vec<Value>,
     #[serde(default)]
     pub strategy_signals: Vec<Value>,
     #[serde(default)]
@@ -328,16 +341,31 @@ pub struct EngineRecoveryState {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct MasterUpdate {
-    #[serde(rename = "type")]
-    pub message_type: &'static str,
-    pub sequence: u64,
-    pub playing: bool,
-    pub status: BacktestView,
-    pub engine_state: Option<Value>,
-    pub indicator_values: Vec<IndicatorValuePoint>,
-    pub strategy_signals: Vec<Value>,
-    pub finish_progress: Option<FinishProgress>,
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MasterUpdate {
+    Update {
+        sequence: u64,
+        playing: bool,
+        playback_settings: PlaybackSettings,
+        status: BacktestView,
+        engine_state: Option<Value>,
+        indicator_values: Vec<IndicatorValuePoint>,
+        indicator_markers: Vec<Value>,
+        strategy_signals: Vec<Value>,
+        finish_progress: Option<FinishProgress>,
+    },
+    PlaybackSettings {
+        sequence: u64,
+        settings: PlaybackSettings,
+    },
+}
+
+impl MasterUpdate {
+    pub fn sequence(&self) -> u64 {
+        match self {
+            Self::Update { sequence, .. } | Self::PlaybackSettings { sequence, .. } => *sequence,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -546,6 +574,17 @@ impl AppState {
         // The previous version persisted the cursor but not its engine result. Bootstrap it
         // through the same durable event path, replaying the source prefix when necessary.
         let pending = store.first_outbox()?;
+        if pending.is_none() {
+            if let (Some(backtest_id), Some(engine_state)) =
+                (snapshot.backtest_id, snapshot.engine_state.as_ref())
+                && engine_state_index(engine_state) == Some(snapshot.index)
+            {
+                let mut pipe = redis::pipe();
+                pipe.atomic();
+                store.queue_truncate_backtest_after(&mut pipe, backtest_id, snapshot.index)?;
+                execute_atomic(&mut store, pipe)?;
+            }
+        }
         let pending_request_id = if let Some(row) = pending.as_ref() {
             let request_id = match row.request_id.as_deref() {
                 Some(request_id) => Some(request_id.to_string()),
@@ -690,7 +729,7 @@ impl AppState {
         loaded: dataset::LoadedDataset,
         revision_id: String,
     ) -> Result<BacktestView> {
-        self.activate_revision_inner(request_id, symbol, Some(loaded), revision_id)
+        self.activate_revision_inner(request_id, symbol, Some(loaded), revision_id, None, None)
             .await?
             .context("dataset activation unexpectedly used the in-memory fast path")
     }
@@ -702,8 +741,54 @@ impl AppState {
         symbol: String,
         revision_id: String,
     ) -> Result<Option<BacktestView>> {
-        self.activate_revision_inner(request_id, symbol, None, revision_id)
+        self.activate_revision_inner(request_id, symbol, None, revision_id, None, None)
             .await
+    }
+
+    /// Reactivates a prior revision only if the expected revision is still active.
+    pub async fn undo_revision(
+        &self,
+        request_id: Uuid,
+        expected_backtest_id: Uuid,
+        expected_revision_id: &str,
+        target_revision_id: &str,
+    ) -> Result<BacktestView> {
+        let expected_revision_id = validate_revision_id(expected_revision_id)?;
+        let target_revision_id = validate_revision_id(target_revision_id)?;
+        ensure!(
+            expected_revision_id != target_revision_id,
+            "there is no revision change to undo"
+        );
+
+        let symbol = {
+            let snapshot = self.snapshot.lock().await;
+            ensure!(
+                matches!(snapshot.status, BacktestStatus::Ready),
+                "there is no active backtest to undo"
+            );
+            snapshot
+                .symbol
+                .clone()
+                .context("active backtest has no symbol")?
+        };
+
+        if let Some(view) = self
+            .activation_result_for_revision(request_id, &symbol, &target_revision_id)
+            .await?
+        {
+            return Ok(view);
+        }
+
+        self.activate_revision_inner(
+            request_id,
+            symbol,
+            None,
+            target_revision_id,
+            Some(expected_backtest_id),
+            Some(&expected_revision_id),
+        )
+        .await?
+        .context("undo unexpectedly required loading a different dataset")
     }
 
     async fn activate_revision_inner(
@@ -712,6 +797,8 @@ impl AppState {
         symbol: String,
         loaded: Option<dataset::LoadedDataset>,
         revision_id: String,
+        expected_current_backtest_id: Option<Uuid>,
+        expected_current_revision_id: Option<&str>,
     ) -> Result<Option<BacktestView>> {
         let revision_id = validate_revision_id(&revision_id)?;
         let operation = activation_operation(&symbol, &revision_id);
@@ -732,6 +819,18 @@ impl AppState {
                 "cannot replace the backtest while cursor replay is running"
             );
             if self.cursor_request(request_id, &operation)?.is_none() {
+                if let Some(expected_backtest_id) = expected_current_backtest_id {
+                    ensure!(
+                        current.backtest_id == Some(expected_backtest_id),
+                        "active backtest changed before undo"
+                    );
+                }
+                if let Some(expected_revision_id) = expected_current_revision_id {
+                    ensure!(
+                        current.revision_id == expected_revision_id,
+                        "active revision changed before undo"
+                    );
+                }
                 self.ensure_no_pending_operation()?;
                 let (candles, dataset_sha256) = match loaded {
                     Some(loaded) => {
@@ -828,13 +927,20 @@ impl AppState {
             );
         }
 
-        let mut settings = self.playback.lock().await;
-        if settings.playing != playing {
-            settings.playing = playing;
-            self.playback_is_playing.store(playing, Ordering::Release);
-            self.playback_changed.notify_one();
+        let (settings, changed) = {
+            let mut settings = self.playback.lock().await;
+            let changed = settings.playing != playing;
+            if changed {
+                settings.playing = playing;
+                self.playback_is_playing.store(playing, Ordering::Release);
+                self.playback_changed.notify_one();
+            }
+            (settings.clone(), changed)
+        };
+        if changed {
+            self.publish_playback_settings(settings.clone());
         }
-        Ok(settings.clone())
+        Ok(settings)
     }
 
     pub async fn set_playback_speed(&self, speed: u8) -> Result<PlaybackSettings> {
@@ -842,13 +948,20 @@ impl AppState {
             (1..=100).contains(&speed),
             "playback speed must be between 1 and 100"
         );
-        let mut settings = self.playback.lock().await;
-        if settings.speed != speed {
-            settings.speed = speed;
-            self.playback_speed.store(speed, Ordering::Release);
-            self.playback_changed.notify_one();
+        let (settings, changed) = {
+            let mut settings = self.playback.lock().await;
+            let changed = settings.speed != speed;
+            if changed {
+                settings.speed = speed;
+                self.playback_speed.store(speed, Ordering::Release);
+                self.playback_changed.notify_one();
+            }
+            (settings.clone(), changed)
+        };
+        if changed {
+            self.publish_playback_settings(settings.clone());
         }
-        Ok(settings.clone())
+        Ok(settings)
     }
 
     pub async fn set_playback_batch_size(&self, batch_size: usize) -> Result<PlaybackSettings> {
@@ -856,22 +969,36 @@ impl AppState {
             (MIN_ADVANCE_BATCH_SIZE..=MAX_FINISH_BATCH_SIZE).contains(&batch_size),
             "batch size must be between {MIN_ADVANCE_BATCH_SIZE} and {MAX_FINISH_BATCH_SIZE}"
         );
-        let mut settings = self.playback.lock().await;
-        if settings.batch_size != batch_size {
-            settings.batch_size = batch_size;
-            self.playback_batch_size
-                .store(batch_size, Ordering::Release);
+        let (settings, changed) = {
+            let mut settings = self.playback.lock().await;
+            let changed = settings.batch_size != batch_size;
+            if changed {
+                settings.batch_size = batch_size;
+                self.playback_batch_size
+                    .store(batch_size, Ordering::Release);
+            }
+            (settings.clone(), changed)
+        };
+        if changed {
+            self.publish_playback_settings(settings.clone());
         }
-        Ok(settings.clone())
+        Ok(settings)
     }
 
     pub async fn set_view_update_limit(&self, enabled: bool) -> PlaybackSettings {
-        let mut settings = self.playback.lock().await;
-        if settings.limit_view_updates != enabled {
-            settings.limit_view_updates = enabled;
-            self.limit_view_updates.store(enabled, Ordering::Release);
+        let (settings, changed) = {
+            let mut settings = self.playback.lock().await;
+            let changed = settings.limit_view_updates != enabled;
+            if changed {
+                settings.limit_view_updates = enabled;
+                self.limit_view_updates.store(enabled, Ordering::Release);
+            }
+            (settings.clone(), changed)
+        };
+        if changed {
+            self.publish_playback_settings(settings.clone());
         }
-        settings.clone()
+        settings
     }
 
     pub async fn wait_for_playback_idle(&self) {
@@ -1215,10 +1342,10 @@ impl AppState {
             "Runner progress is not contiguous with the confirmed cursor"
         );
         let engine_state = &request.engine_state;
+        ensure_supported_engine_state_version(engine_state)?;
         ensure!(
-            engine_state.get("schema_version").and_then(Value::as_u64) == Some(1)
-                && engine_state.get("backtest_id").and_then(Value::as_str)
-                    == Some(backtest_id.to_string().as_str())
+            engine_state.get("backtest_id").and_then(Value::as_str)
+                == Some(backtest_id.to_string().as_str())
                 && engine_state.get("revision_id").and_then(Value::as_str)
                     == Some(job_revision_id.as_str())
                 && engine_state.get("dataset_sha256").and_then(Value::as_str)
@@ -1237,6 +1364,10 @@ impl AppState {
         ensure!(
             request.indicator_values.len() <= PROCESSING_CHUNK_INDICATOR_LIMIT,
             "Runner chunk contains too many indicator values"
+        );
+        ensure!(
+            request.indicator_markers.len() <= PROCESSING_CHUNK_MARKER_LIMIT,
+            "Runner chunk contains too many indicator markers"
         );
         ensure!(
             request.strategy_signals.len() <= PROCESSING_CHUNK_SIGNAL_LIMIT,
@@ -1288,6 +1419,11 @@ impl AppState {
                 completed_at_index,
             });
         }
+        let indicator_markers = parse_indicator_marker_records(
+            &request.indicator_markers,
+            Some(request.from_index),
+            request.through_index,
+        )?;
 
         let mut signal_records = Vec::with_capacity(request.strategy_signals.len());
         for signal in &request.strategy_signals {
@@ -1375,8 +1511,16 @@ impl AppState {
             persisted.finish_job = Some(serialized_job);
             let mut pipe = redis::pipe();
             pipe.atomic();
+            store.queue_truncate_backtest_after(
+                &mut pipe,
+                backtest_id,
+                Some(request.through_index),
+            )?;
             for record in &indicator_records {
                 store.queue_indicator_value(&mut pipe, backtest_id, record)?;
+            }
+            for record in &indicator_markers {
+                store.queue_indicator_marker(&mut pipe, backtest_id, record)?;
             }
             for record in &signal_records {
                 store.queue_strategy_signal(&mut pipe, backtest_id, record)?;
@@ -1752,17 +1896,13 @@ impl AppState {
                 && request.through_index < dataset_size,
             "cursor replay progress is not contiguous or exceeds its target"
         );
+        ensure_supported_engine_state_version(&request.engine_state)?;
         ensure!(
             request
                 .engine_state
-                .get("schema_version")
-                .and_then(Value::as_u64)
-                == Some(1)
-                && request
-                    .engine_state
-                    .get("backtest_id")
-                    .and_then(Value::as_str)
-                    == Some(backtest_id.to_string().as_str())
+                .get("backtest_id")
+                .and_then(Value::as_str)
+                == Some(backtest_id.to_string().as_str())
                 && request
                     .engine_state
                     .get("revision_id")
@@ -1798,6 +1938,7 @@ impl AppState {
             request.from_index,
             request.through_index,
             &request.indicator_values,
+            &request.indicator_markers,
             &request.strategy_signals,
             &request.execution_intents,
         )?;
@@ -1823,8 +1964,16 @@ impl AppState {
             persisted.replay_job = Some(serde_json::to_string(&next_job)?);
             let mut pipe = redis::pipe();
             pipe.atomic();
+            store.queue_truncate_backtest_after(
+                &mut pipe,
+                backtest_id,
+                Some(request.through_index),
+            )?;
             for record in &output.indicators {
                 store.queue_indicator_value(&mut pipe, backtest_id, record)?;
+            }
+            for record in &output.indicator_markers {
+                store.queue_indicator_marker(&mut pipe, backtest_id, record)?;
             }
             for record in &output.signals {
                 store.queue_strategy_signal(&mut pipe, backtest_id, record)?;
@@ -2244,6 +2393,29 @@ impl AppState {
             .collect()
     }
 
+    pub async fn indicator_markers_page(
+        &self,
+        backtest_id: Uuid,
+        from: usize,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        ensure!(
+            limit > 0 && limit <= 5_000,
+            "limit must be between 1 and 5000"
+        );
+        let snapshot = self.snapshot.lock().await;
+        ensure!(
+            snapshot.backtest_id == Some(backtest_id),
+            "requested backtest is not active"
+        );
+        ensure!(
+            from <= snapshot.candles.len(),
+            "start index is outside the dataset"
+        );
+        let to = from.saturating_add(limit).min(snapshot.candles.len());
+        self.store_lock()?.indicator_markers(backtest_id, from, to)
+    }
+
     pub async fn strategy_signals_page(
         &self,
         backtest_id: Uuid,
@@ -2589,6 +2761,7 @@ impl AppState {
             .engine_state
             .as_ref()
             .context("engine result is missing engine_state")?;
+        ensure_supported_engine_state_version(engine_state)?;
         ensure!(
             event.state.revision_id
                 == engine_state
@@ -2600,6 +2773,10 @@ impl AppState {
         ensure!(
             result.indicator_values.len() <= MAX_ENGINE_INDICATOR_VALUES,
             "engine result contains too many indicator values"
+        );
+        ensure!(
+            result.indicator_markers.len() <= MAX_ENGINE_INDICATOR_MARKERS,
+            "engine result contains too many indicator markers"
         );
         ensure!(
             result.strategy_signals.len() <= MAX_ENGINE_STRATEGY_SIGNALS,
@@ -2650,6 +2827,11 @@ impl AppState {
                 completed_at_index: usize::try_from(completed_at_index)?,
             });
         }
+        let indicator_markers = parse_indicator_marker_records(
+            &result.indicator_markers,
+            None,
+            result.cursor_index.unwrap_or(0),
+        )?;
         let mut signal_records = Vec::new();
         for signal in &result.strategy_signals {
             let signal_id = signal
@@ -2716,11 +2898,10 @@ impl AppState {
             "engine_state backtest_id does not match engine result"
         );
         ensure!(
-            engine_state.get("schema_version").and_then(Value::as_u64) == Some(1)
-                && engine_state
-                    .get("config_hash")
-                    .and_then(Value::as_str)
-                    .is_some_and(|hash| !hash.is_empty())
+            engine_state
+                .get("config_hash")
+                .and_then(Value::as_str)
+                .is_some_and(|hash| !hash.is_empty())
                 && engine_state.get("aggregator").is_some_and(Value::is_object)
                 && engine_state.get("indicator").is_some_and(Value::is_object)
                 && engine_state.get("executor").is_some_and(Value::is_object),
@@ -2780,8 +2961,12 @@ impl AppState {
             .transpose()
             .context("engine result contains an invalid backtest_id")?
         {
+            store.queue_truncate_backtest_after(&mut pipe, backtest_id, result.cursor_index)?;
             for record in &indicator_records {
                 store.queue_indicator_value(&mut pipe, backtest_id, record)?;
+            }
+            for record in &indicator_markers {
+                store.queue_indicator_marker(&mut pipe, backtest_id, record)?;
             }
             for record in &signal_records {
                 store.queue_strategy_signal(&mut pipe, backtest_id, record)?;
@@ -2995,6 +3180,7 @@ impl AppState {
     fn build_update(&self, snapshot: &Snapshot, sequence: u64) -> Result<MasterUpdate> {
         let status = snapshot.view();
         let mut indicator_values = Vec::new();
+        let mut indicator_markers = Vec::new();
         let mut strategy_signals = Vec::new();
 
         if let (Some(backtest_id), Some(index)) = (snapshot.backtest_id, snapshot.index) {
@@ -3011,18 +3197,36 @@ impl AppState {
                 })
                 .collect();
             strategy_signals = store.strategy_signals(backtest_id, index, to)?;
+            indicator_markers = store.indicator_markers(backtest_id, index, to)?;
         }
 
-        Ok(MasterUpdate {
-            message_type: "update",
+        Ok(MasterUpdate::Update {
             sequence,
             playing: self.playback_is_playing.load(Ordering::Acquire),
+            playback_settings: self.playback_settings_snapshot(),
             status,
             engine_state: snapshot.engine_state.clone(),
             indicator_values,
+            indicator_markers,
             strategy_signals,
             finish_progress: snapshot.finish_job.as_ref().map(|job| job.progress.clone()),
         })
+    }
+
+    fn playback_settings_snapshot(&self) -> PlaybackSettings {
+        PlaybackSettings {
+            playing: self.playback_is_playing.load(Ordering::Acquire),
+            speed: self.playback_speed.load(Ordering::Acquire),
+            batch_size: self.playback_batch_size.load(Ordering::Acquire),
+            limit_view_updates: self.limit_view_updates.load(Ordering::Acquire),
+        }
+    }
+
+    fn publish_playback_settings(&self, settings: PlaybackSettings) {
+        let sequence = self.update_sequence.fetch_add(1, Ordering::AcqRel) + 1;
+        let _ = self
+            .updates
+            .send(MasterUpdate::PlaybackSettings { sequence, settings });
     }
 
     fn engine_snapshot(&self, backtest_id: Uuid, index: usize) -> Result<Option<Value>> {
@@ -3218,6 +3422,21 @@ fn engine_state_matches(
         && engine_state_index(state) == Some(index)
 }
 
+fn ensure_supported_engine_state_version(state: &Value) -> Result<()> {
+    ensure!(
+        state.get("schema_version").and_then(Value::as_u64) == Some(ENGINE_STATE_SCHEMA_VERSION),
+        "unsupported engine_state schema_version"
+    );
+    ensure!(
+        state
+            .get("engine_semantics_version")
+            .and_then(Value::as_u64)
+            == Some(ENGINE_SEMANTICS_VERSION),
+        "unsupported engine semantics version"
+    );
+    Ok(())
+}
+
 fn engine_state_matches_identity(state: &Value, backtest_id: &str, dataset_sha256: &str) -> bool {
     state
         .get("backtest_id")
@@ -3288,6 +3507,52 @@ fn parse_execution_records(
                 action == "buy" || action == "sell",
                 "execution payload action must be buy or sell"
             );
+            if let Some(position_side) = payload.get("positionSide") {
+                let position_side = position_side
+                    .as_str()
+                    .context("execution payload has an invalid positionSide")?;
+                let effect = payload
+                    .get("effect")
+                    .and_then(Value::as_str)
+                    .context("execution payload is missing effect")?;
+                ensure!(
+                    position_side == "long" || position_side == "short",
+                    "execution payload positionSide must be long or short"
+                );
+                ensure!(
+                    matches!(effect, "open" | "add" | "reduce" | "close"),
+                    "execution payload effect is invalid"
+                );
+                let expected_action = match (position_side, effect) {
+                    ("long", "open" | "add") | ("short", "reduce" | "close") => "buy",
+                    ("short", "open" | "add") | ("long", "reduce" | "close") => "sell",
+                    _ => unreachable!("position side and effect were validated"),
+                };
+                ensure!(
+                    action == expected_action,
+                    "execution payload action conflicts with its position action"
+                );
+            } else {
+                ensure!(
+                    payload.get("effect").is_none(),
+                    "execution payload effect requires positionSide"
+                );
+            }
+            if let Some(order_id) = payload.get("orderId") {
+                let order_id = order_id
+                    .as_str()
+                    .context("execution payload has an invalid orderId")?;
+                ensure!(
+                    !order_id.trim().is_empty() && order_id.len() <= 512,
+                    "execution payload orderId is empty or too long"
+                );
+            }
+            if let Some(reason) = payload.get("reason") {
+                ensure!(
+                    matches!(reason.as_str(), Some("stop-loss" | "margin-liquidation")),
+                    "execution payload reason is invalid"
+                );
+            }
             let index = payload
                 .get("index")
                 .and_then(Value::as_u64)
@@ -3317,6 +3582,20 @@ fn parse_execution_records(
                     .and_then(Value::as_f64)
                     .with_context(|| format!("execution payload has an invalid {field}"))?;
                 ensure!(value.is_finite(), "execution payload {field} is not finite");
+            }
+            for field in ["availableCash", "reservedCollateral"] {
+                if let Some(value) = payload.get(field) {
+                    let value = value
+                        .as_f64()
+                        .with_context(|| format!("execution payload has an invalid {field}"))?;
+                    ensure!(value.is_finite(), "execution payload {field} is not finite");
+                    if field == "reservedCollateral" {
+                        ensure!(
+                            value >= 0.0,
+                            "execution payload reservedCollateral cannot be negative"
+                        );
+                    }
+                }
             }
             for field in ["tradePnl", "positionQuantity", "entryPrice"] {
                 let value = payload
@@ -3422,20 +3701,137 @@ fn app_state_record(snapshot: &Snapshot, engine_state: Option<String>) -> Result
 
 struct RunnerOutputRecords {
     indicators: Vec<IndicatorRecord>,
+    indicator_markers: Vec<IndicatorMarkerRecord>,
     signals: Vec<SignalRecord>,
     executions: Vec<ExecutionRecord>,
+}
+
+fn parse_indicator_marker_records(
+    markers: &[Value],
+    from_index: Option<usize>,
+    through_index: usize,
+) -> Result<Vec<IndicatorMarkerRecord>> {
+    let mut ids = HashSet::with_capacity(markers.len());
+    let mut records = Vec::with_capacity(markers.len());
+    for marker in markers {
+        let id = marker
+            .get("id")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its id")?;
+        let name = marker
+            .get("name")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its name")?;
+        let timeframe = marker
+            .get("timeframe")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its timeframe")?;
+        let completed_at_index = marker
+            .get("completedAtIndex")
+            .and_then(Value::as_u64)
+            .context("indicator marker has an invalid completedAtIndex")?;
+        let position = marker
+            .get("position")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its position")?;
+        let shape = marker
+            .get("shape")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its shape")?;
+        let color = marker
+            .get("color")
+            .and_then(Value::as_str)
+            .context("indicator marker is missing its color")?;
+        ensure!(
+            !id.trim().is_empty() && id.len() <= 512,
+            "indicator marker id is empty or too long"
+        );
+        ensure!(
+            !name.trim().is_empty() && name.len() <= 128,
+            "indicator marker name is empty or too long"
+        );
+        ensure!(
+            !timeframe.trim().is_empty() && timeframe.len() <= 32,
+            "indicator marker timeframe is empty or too long"
+        );
+        ensure!(ids.insert(id), "indicator marker ids must be unique");
+        let completed_at_index = usize::try_from(completed_at_index)?;
+        ensure!(
+            completed_at_index <= through_index
+                && from_index.is_none_or(|from| completed_at_index >= from),
+            "indicator marker points outside the current chunk"
+        );
+        ensure!(
+            matches!(position, "aboveBar" | "belowBar" | "atPrice"),
+            "indicator marker has an invalid position"
+        );
+        ensure!(
+            matches!(shape, "arrowUp" | "arrowDown" | "circle" | "diamond"),
+            "indicator marker has an invalid shape"
+        );
+        ensure!(
+            !color.trim().is_empty() && color.len() <= 128,
+            "indicator marker color is empty or too long"
+        );
+        if let Some(label) = marker.get("label") {
+            ensure!(
+                label.as_str().is_some_and(|label| label.len() <= 128),
+                "indicator marker label is invalid"
+            );
+        }
+        if let Some(variant) = marker.get("variant") {
+            ensure!(
+                matches!(variant.as_str(), Some("filled" | "outline")),
+                "indicator marker has an invalid variant"
+            );
+        }
+        let price = marker.get("price");
+        if let Some(price) = price {
+            let price = price
+                .as_f64()
+                .context("indicator marker price must be finite")?;
+            ensure!(price.is_finite(), "indicator marker price must be finite");
+        }
+        ensure!(
+            position != "atPrice" || price.and_then(Value::as_f64).is_some_and(f64::is_finite),
+            "price-positioned indicator markers require a finite price"
+        );
+        if let Some(offset) = marker.get("offset") {
+            let offset = offset
+                .as_f64()
+                .context("indicator marker offset must be finite")?;
+            ensure!(
+                offset.is_finite() && offset.abs() <= 1_000.0,
+                "indicator marker offset is outside the allowed range"
+            );
+        }
+
+        records.push(IndicatorMarkerRecord {
+            id: id.to_string(),
+            name: name.to_string(),
+            timeframe: timeframe.to_string(),
+            completed_at_index,
+            payload: marker.clone(),
+        });
+    }
+    Ok(records)
 }
 
 fn parse_runner_output_records(
     from_index: usize,
     through_index: usize,
     indicator_values: &[Value],
+    indicator_markers: &[Value],
     strategy_signals: &[Value],
     execution_intents: &[Value],
 ) -> Result<RunnerOutputRecords> {
     ensure!(
         indicator_values.len() <= PROCESSING_CHUNK_INDICATOR_LIMIT,
         "Runner chunk contains too many indicator values"
+    );
+    ensure!(
+        indicator_markers.len() <= PROCESSING_CHUNK_MARKER_LIMIT,
+        "Runner chunk contains too many indicator markers"
     );
     ensure!(
         strategy_signals.len() <= PROCESSING_CHUNK_SIGNAL_LIMIT,
@@ -3488,6 +3884,8 @@ fn parse_runner_output_records(
             completed_at_index,
         });
     }
+    let indicator_markers =
+        parse_indicator_marker_records(indicator_markers, Some(from_index), through_index)?;
 
     let mut signals = Vec::with_capacity(strategy_signals.len());
     for signal in strategy_signals {
@@ -3549,6 +3947,7 @@ fn parse_runner_output_records(
     let executions = parse_execution_records(execution_intents, Some(from_index), through_index)?;
     Ok(RunnerOutputRecords {
         indicators,
+        indicator_markers,
         signals,
         executions,
     })
@@ -3588,7 +3987,8 @@ mod tests {
 
     fn fake_engine_state(backtest_id: Option<String>, cursor_index: Option<usize>) -> Value {
         serde_json::json!({
-            "schema_version": 1,
+            "schema_version": ENGINE_STATE_SCHEMA_VERSION,
+            "engine_semantics_version": ENGINE_SEMANTICS_VERSION,
             "backtest_id": backtest_id,
             "revision_id": "builtin",
             "cursor_index": cursor_index,
@@ -3596,8 +3996,206 @@ mod tests {
             "config_hash": "test-config",
             "aggregator": {},
             "indicator": {},
-            "executor": {}
+            "executor": fake_executor_state(cursor_index)
         })
+    }
+
+    fn fake_executor_state(cursor_index: Option<usize>) -> Value {
+        let empty = serde_json::json!({
+            "version": 2,
+            "initialCash": 10_000.0,
+            "cash": 10_000.0,
+            "lots": [],
+            "pendingOrders": [],
+            "realizedPnl": 0.0,
+            "closedTrades": 0,
+        });
+        match cursor_index {
+            Some(0) => serde_json::json!({
+                "version": 2,
+                "initialCash": 10_000.0,
+                "cash": 7_500.0,
+                "lots": [{
+                    "id": "entry-0",
+                    "quantity": 25.0,
+                    "entryPrice": 100.0,
+                    "stopLossPrice": null,
+                    "entryIndex": 0,
+                    "entryTimestamp": 0,
+                    "signalId": "entry-0",
+                    "strategy": "rewind-test",
+                    "timeframe": "1m",
+                }],
+                "pendingOrders": [{
+                    "id": "order:0:rewind-test:entry-1",
+                    "signalId": "entry-1",
+                    "strategy": "rewind-test",
+                    "side": "buy",
+                    "effect": "add",
+                    "type": "limit",
+                    "timeframe": "1m",
+                    "price": 95.0,
+                    "createdIndex": 0,
+                    "createdTimestamp": 0,
+                    "cashFraction": 0.25,
+                }],
+                "realizedPnl": 0.0,
+                "closedTrades": 0,
+            }),
+            Some(1) => serde_json::json!({
+                "version": 2,
+                "initialCash": 10_000.0,
+                "cash": 6_525.0,
+                "lots": [
+                    {
+                        "id": "entry-0",
+                        "quantity": 25.0,
+                        "entryPrice": 100.0,
+                        "stopLossPrice": null,
+                        "entryIndex": 0,
+                        "entryTimestamp": 0,
+                        "signalId": "entry-0",
+                        "strategy": "rewind-test",
+                        "timeframe": "1m",
+                    },
+                    {
+                        "id": "entry-1",
+                        "quantity": 5.0,
+                        "entryPrice": 95.0,
+                        "stopLossPrice": null,
+                        "entryIndex": 1,
+                        "entryTimestamp": 60_000,
+                        "signalId": "entry-1",
+                        "strategy": "rewind-test",
+                        "timeframe": "1m",
+                    },
+                    {
+                        "id": "entry-2",
+                        "quantity": 5.0,
+                        "entryPrice": 100.0,
+                        "stopLossPrice": null,
+                        "entryIndex": 1,
+                        "entryTimestamp": 60_000,
+                        "signalId": "entry-2",
+                        "strategy": "rewind-test",
+                        "timeframe": "1m",
+                    },
+                ],
+                "pendingOrders": [{
+                    "id": "order:1:rewind-test:entry-2",
+                    "signalId": "entry-2",
+                    "strategy": "rewind-test",
+                    "side": "buy",
+                    "effect": "add",
+                    "type": "limit",
+                    "timeframe": "1m",
+                    "price": 90.0,
+                    "createdIndex": 1,
+                    "createdTimestamp": 60_000,
+                    "cashFraction": 0.25,
+                }],
+                "realizedPnl": 0.0,
+                "closedTrades": 0,
+            }),
+            _ => empty,
+        }
+    }
+
+    #[test]
+    fn indicator_marker_records_require_valid_chart_anchors() {
+        let marker = serde_json::json!({
+            "id": "indicator:entry:1m:2:0",
+            "name": "entry",
+            "timeframe": "1m",
+            "completedAtIndex": 2,
+            "position": "atPrice",
+            "price": 100.5,
+            "shape": "arrowUp",
+            "color": "#089981"
+        });
+        let parsed = parse_indicator_marker_records(&[marker.clone()], Some(1), 3).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].payload, marker);
+
+        let invalid = serde_json::json!({
+            "id": "indicator:entry:1m:2:0",
+            "name": "entry",
+            "timeframe": "1m",
+            "completedAtIndex": 2,
+            "position": "atPrice",
+            "shape": "arrowUp",
+            "color": "#089981"
+        });
+        assert!(parse_indicator_marker_records(&[invalid], None, 3).is_err());
+        assert!(parse_indicator_marker_records(&[marker], Some(3), 4).is_err());
+    }
+
+    #[test]
+    fn execution_records_preserve_and_validate_short_fill_context() {
+        let short_entry = serde_json::json!({
+            "eventId": "short-entry",
+            "type": "fill",
+            "payload": {
+                "orderId": "order:0:short-test:entry",
+                "signalId": "entry",
+                "strategy": "short-test",
+                "action": "sell",
+                "positionSide": "short",
+                "effect": "open",
+                "timeframe": "1m",
+                "symbol": "TEST",
+                "index": 0,
+                "timestamp": 1_700_000_000_000_i64,
+                "price": 100.0,
+                "quantity": 10.0,
+                "cash": 11_000.0,
+                "availableCash": 9_500.0,
+                "reservedCollateral": 1_500.0,
+                "equity": 10_000.0,
+                "realizedPnl": 0.0,
+                "tradePnl": null,
+                "unrealizedPnl": 0.0,
+                "positionQuantity": -10.0,
+                "entryPrice": 100.0
+            }
+        });
+        let short_cover = serde_json::json!({
+            "eventId": "short-cover",
+            "type": "fill",
+            "payload": {
+                "orderId": "order:1:short-test:cover",
+                "signalId": "cover",
+                "strategy": "short-test",
+                "action": "buy",
+                "positionSide": "short",
+                "effect": "close",
+                "timeframe": "1m",
+                "symbol": "TEST",
+                "index": 1,
+                "timestamp": 1_700_000_060_000_i64,
+                "price": 90.0,
+                "quantity": 10.0,
+                "cash": 10_100.0,
+                "availableCash": 10_100.0,
+                "reservedCollateral": 0.0,
+                "equity": 10_100.0,
+                "realizedPnl": 100.0,
+                "tradePnl": 100.0,
+                "unrealizedPnl": 0.0,
+                "positionQuantity": null,
+                "entryPrice": null
+            }
+        });
+        let parsed =
+            parse_execution_records(&[short_entry.clone(), short_cover.clone()], Some(0), 1)
+                .unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].payload, short_entry);
+        assert_eq!(parsed[1].payload, short_cover);
+
+        let mut inconsistent = short_entry;
+        inconsistent["payload"]["action"] = serde_json::json!("buy");
+        assert!(parse_execution_records(&[inconsistent], Some(0), 0).is_err());
     }
 
     #[tokio::test]
@@ -3686,6 +4284,7 @@ mod tests {
             through_index: 2,
             engine_state: final_engine_state,
             indicator_values: Vec::new(),
+            indicator_markers: Vec::new(),
             strategy_signals: Vec::new(),
             execution_intents: Vec::new(),
         };
@@ -3719,6 +4318,7 @@ mod tests {
                     through_index: 3,
                     engine_state: fake_engine_state(Some(backtest_id.to_string()), Some(3)),
                     indicator_values: Vec::new(),
+                    indicator_markers: Vec::new(),
                     strategy_signals: Vec::new(),
                     execution_intents: Vec::new(),
                 })
@@ -3947,10 +4547,17 @@ mod tests {
     async fn process_pending(state: &AppState) -> (Uuid, i64, BacktestView) {
         let event = state.next_cursor_event().unwrap().unwrap();
         let parsed: CursorEvent = serde_json::from_slice(&event.payload).unwrap();
-        let mut engine_state = fake_engine_state(
-            parsed.state.backtest_id.map(|id| id.to_string()),
-            parsed.state.index,
-        );
+        let mut engine_state = if matches!(parsed.operation, CursorOperation::Restore) {
+            parsed
+                .base_engine_state
+                .clone()
+                .expect("restore event has a target snapshot")
+        } else {
+            fake_engine_state(
+                parsed.state.backtest_id.map(|id| id.to_string()),
+                parsed.state.index,
+            )
+        };
         engine_state["revision_id"] = serde_json::json!(parsed.state.revision_id);
         let indicator_values = if matches!(parsed.operation, CursorOperation::Advance) {
             parsed
@@ -3983,6 +4590,73 @@ mod tests {
         } else {
             Vec::new()
         };
+        let has_test_fill = matches!(parsed.operation, CursorOperation::Advance)
+            && parsed.candles.iter().any(|item| item.index == 1);
+        let indicator_markers = if has_test_fill {
+            vec![serde_json::json!({
+                "id": "test-indicator-marker:1",
+                "name": "test-indicator",
+                "timeframe": "1m",
+                "completedAtIndex": 1,
+                "position": "aboveBar",
+                "shape": "circle",
+                "color": "#089981",
+            })]
+        } else {
+            Vec::new()
+        };
+        let execution_intents = if has_test_fill {
+            vec![
+                serde_json::json!({
+                    "eventId": format!("{}:1:0:pending-entry-1", parsed.event_id),
+                    "type": "fill",
+                    "payload": {
+                        "orderId": "order:0:rewind-test:entry-1",
+                        "signalId": "entry-1",
+                        "strategy": "rewind-test",
+                        "action": "buy",
+                        "timeframe": "1m",
+                        "symbol": parsed.state.symbol,
+                        "index": 1,
+                        "timestamp": 60_000,
+                        "price": 95.0,
+                        "quantity": 5.0,
+                        "cash": 7_025.0,
+                        "equity": 10_000.0,
+                        "realizedPnl": 0.0,
+                        "tradePnl": null,
+                        "unrealizedPnl": 0.0,
+                        "positionQuantity": 30.0,
+                        "entryPrice": 99.16666666666667,
+                    }
+                }),
+                serde_json::json!({
+                    "eventId": format!("{}:1:1:market-entry-2", parsed.event_id),
+                    "type": "fill",
+                    "payload": {
+                        "orderId": "order:1:rewind-test:entry-2-market",
+                        "signalId": "entry-2-market",
+                        "strategy": "rewind-test",
+                        "action": "buy",
+                        "timeframe": "1m",
+                        "symbol": parsed.state.symbol,
+                        "index": 1,
+                        "timestamp": 60_000,
+                        "price": 100.0,
+                        "quantity": 5.0,
+                        "cash": 6_525.0,
+                        "equity": 10_025.0,
+                        "realizedPnl": 0.0,
+                        "tradePnl": null,
+                        "unrealizedPnl": 25.0,
+                        "positionQuantity": 35.0,
+                        "entryPrice": 99.28571428571429,
+                    }
+                }),
+            ]
+        } else {
+            Vec::new()
+        };
         let result = serde_json::json!({
             "schema_version": 1,
             "event_id": parsed.event_id,
@@ -3991,7 +4665,9 @@ mod tests {
             "cursor_index": parsed.state.index,
             "engine_state": engine_state,
             "indicator_values": indicator_values,
+            "indicator_markers": indicator_markers,
             "strategy_signals": strategy_signals,
+            "execution_intents": execution_intents,
         });
         assert!(
             state
@@ -4110,6 +4786,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn undo_revision_reactivates_the_target_only_when_the_expected_revision_is_active() {
+        let prefix = temporary_redis_prefix();
+        let state = std::sync::Arc::new(open_test_state(prefix.clone()));
+        let initial_activation_state = std::sync::Arc::clone(&state);
+        let initial_activation = tokio::spawn(async move {
+            initial_activation_state
+                .activate(
+                    Uuid::new_v4(),
+                    "TEST".to_string(),
+                    dataset::LoadedDataset {
+                        candles: vec![Candle {
+                            timestamp: 1,
+                            open: 1.0,
+                            high: 1.0,
+                            low: 1.0,
+                            close: 1.0,
+                            volume: 1.0,
+                        }],
+                        sha256: "test-dataset".to_string(),
+                    },
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        process_pending(&state).await;
+        let initial_view = initial_activation.await.unwrap().unwrap();
+
+        let applied_revision = "c".repeat(64);
+        let apply_request_id = Uuid::new_v4();
+        let apply_state = std::sync::Arc::clone(&state);
+        let apply = tokio::spawn(async move {
+            apply_state
+                .activate_revision_from_memory(
+                    apply_request_id,
+                    "TEST".to_string(),
+                    applied_revision,
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        process_pending(&state).await;
+        let applied_view = apply.await.unwrap().unwrap().unwrap();
+
+        let undo_request_id = Uuid::new_v4();
+        let undo_state = std::sync::Arc::clone(&state);
+        let expected_revision_id = applied_view.revision_id.clone();
+        let target_revision_id = initial_view.revision_id.clone();
+        let undo = tokio::spawn(async move {
+            undo_state
+                .undo_revision(
+                    undo_request_id,
+                    applied_view.backtest_id.unwrap(),
+                    &expected_revision_id,
+                    &target_revision_id,
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        process_pending(&state).await;
+        let undone_view = undo.await.unwrap().unwrap();
+        assert_eq!(undone_view.revision_id, initial_view.revision_id);
+        assert_ne!(undone_view.backtest_id, initial_view.backtest_id);
+
+        let retried = state
+            .undo_revision(
+                undo_request_id,
+                applied_view.backtest_id.unwrap(),
+                &applied_view.revision_id,
+                &initial_view.revision_id,
+            )
+            .await
+            .unwrap();
+        assert_eq!(retried.backtest_id, undone_view.backtest_id);
+
+        let stale_undo = state
+            .undo_revision(
+                Uuid::new_v4(),
+                undone_view.backtest_id.unwrap(),
+                &applied_view.revision_id,
+                &initial_view.revision_id,
+            )
+            .await;
+        assert!(
+            stale_undo
+                .unwrap_err()
+                .to_string()
+                .contains("active revision changed")
+        );
+
+        drop(state);
+        clear_test_prefix(&prefix);
+    }
+
+    #[tokio::test]
     async fn finish_runner_atomically_commits_outputs_cursor_and_completion() {
         let prefix = temporary_redis_prefix();
         let state = std::sync::Arc::new(open_test_state(prefix.clone()));
@@ -4178,7 +4948,8 @@ mod tests {
         assert!(state.set_playing(true).await.is_err());
 
         let engine_state = serde_json::json!({
-            "schema_version": 1,
+            "schema_version": ENGINE_STATE_SCHEMA_VERSION,
+            "engine_semantics_version": ENGINE_SEMANTICS_VERSION,
             "backtest_id": backtest_id,
             "revision_id": "builtin",
             "cursor_index": 1,
@@ -4208,14 +4979,28 @@ mod tests {
                     "completedAtIndex": 1
                 }),
             ],
+            indicator_markers: vec![serde_json::json!({
+                "id": "indicator:runner-test:1m:0:0",
+                "name": "runner-test",
+                "timeframe": "1m",
+                "completedAtIndex": 0,
+                "position": "atPrice",
+                "price": 100.0,
+                "shape": "arrowUp",
+                "color": "#089981",
+                "label": "Entry"
+            })],
             strategy_signals: Vec::new(),
             execution_intents: vec![serde_json::json!({
                     "eventId": "runner-fill-0",
                     "type": "fill",
                     "payload": {
+                        "orderId": "order:0:runner-test:runner-buy",
                         "signalId": "runner-buy",
                         "strategy": "runner-test",
                         "action": "buy",
+                        "positionSide": "long",
+                        "effect": "open",
                         "timeframe": "1m",
                         "symbol": "TEST",
                         "index": 0,
@@ -4223,6 +5008,8 @@ mod tests {
                         "price": 100.0,
                         "quantity": 100.0,
                         "cash": 0.0,
+                        "availableCash": 0.0,
+                        "reservedCollateral": 0.0,
                         "equity": 10_000.0,
                         "realizedPnl": 0.0,
                         "tradePnl": null,
@@ -4260,6 +5047,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(points.len(), 2);
+        let markers = state
+            .indicator_markers_page(backtest_id, 0, 2)
+            .await
+            .unwrap();
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0]["id"], "indicator:runner-test:1m:0:0");
         let executions = state
             .execution_intents_page(backtest_id, 0, 2)
             .await
@@ -4486,6 +5279,295 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rewinding_truncates_future_outputs_and_readvance_replaces_them() {
+        let prefix = temporary_redis_prefix();
+        let state = std::sync::Arc::new(open_test_state(prefix.clone()));
+        let activation_state = std::sync::Arc::clone(&state);
+        let activation = tokio::spawn(async move {
+            activation_state
+                .activate(
+                    Uuid::new_v4(),
+                    "TEST".to_string(),
+                    dataset::LoadedDataset {
+                        candles: (0..2)
+                            .map(|index| Candle {
+                                timestamp: index * 60_000,
+                                open: 100.0,
+                                high: 101.0,
+                                low: 99.0,
+                                close: 100.0,
+                                volume: 1.0,
+                            })
+                            .collect(),
+                        sha256: "test-dataset".to_string(),
+                    },
+                )
+                .await
+        });
+        tokio::task::yield_now().await;
+        process_pending(&state).await;
+        let active = activation.await.unwrap().unwrap();
+        let backtest_id = active.backtest_id.unwrap();
+
+        for expected_index in [0, 1] {
+            let next_state = std::sync::Arc::clone(&state);
+            let next = tokio::spawn(async move { next_state.navigate_next(Uuid::new_v4()).await });
+            tokio::task::yield_now().await;
+            process_pending(&state).await;
+            assert_eq!(next.await.unwrap().unwrap().index, Some(expected_index));
+            if expected_index == 0 {
+                let snapshot = state
+                    .store_lock()
+                    .unwrap()
+                    .engine_snapshot(backtest_id, 0)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(snapshot["executor"]["version"], 2);
+                assert_eq!(snapshot["executor"]["lots"].as_array().unwrap().len(), 1);
+                assert_eq!(
+                    snapshot["executor"]["pendingOrders"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+            }
+        }
+
+        let old_fill = state
+            .execution_intents_page(backtest_id, 0, 2)
+            .await
+            .unwrap();
+        assert_eq!(old_fill.len(), 2);
+        let old_event_id = old_fill[0]["eventId"].as_str().unwrap().to_string();
+        let old_fill_payloads: Vec<Value> = old_fill
+            .iter()
+            .map(|fill| fill["payload"].clone())
+            .collect();
+        let old_snapshot = state
+            .store_lock()
+            .unwrap()
+            .engine_snapshot(backtest_id, 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            old_snapshot["executor"]["lots"].as_array().unwrap().len(),
+            3
+        );
+        assert_eq!(
+            old_snapshot["executor"]["pendingOrders"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let target_snapshot = state
+            .store_lock()
+            .unwrap()
+            .engine_snapshot(backtest_id, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            state
+                .indicator_values_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            state
+                .indicator_markers_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            state
+                .strategy_signals_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            state
+                .store_lock()
+                .unwrap()
+                .engine_snapshot(backtest_id, 1)
+                .unwrap()
+                .is_some()
+        );
+
+        let previous_state = std::sync::Arc::clone(&state);
+        let previous =
+            tokio::spawn(async move { previous_state.navigate_prev(Uuid::new_v4()).await });
+        tokio::task::yield_now().await;
+        let previous_event: CursorEvent =
+            serde_json::from_slice(&state.next_cursor_event().unwrap().unwrap().payload).unwrap();
+        assert!(matches!(previous_event.operation, CursorOperation::Restore));
+        let restored_executor = &previous_event.base_engine_state.as_ref().unwrap()["executor"];
+        assert_eq!(restored_executor["lots"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            restored_executor["pendingOrders"].as_array().unwrap().len(),
+            1
+        );
+        process_pending(&state).await;
+        assert_eq!(previous.await.unwrap().unwrap().index, Some(0));
+        {
+            let current = state.snapshot.lock().await;
+            assert_eq!(current.engine_state.as_ref(), Some(&target_snapshot));
+        }
+        let persisted_engine_state = state
+            .store_lock()
+            .unwrap()
+            .app_state()
+            .unwrap()
+            .engine_state
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&persisted_engine_state).unwrap(),
+            target_snapshot
+        );
+
+        assert_eq!(
+            state
+                .indicator_values_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            state
+                .indicator_markers_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            state
+                .strategy_signals_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            state
+                .execution_intents_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            state
+                .store_lock()
+                .unwrap()
+                .engine_snapshot(backtest_id, 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            state
+                .store_lock()
+                .unwrap()
+                .engine_snapshot(backtest_id, 0)
+                .unwrap()
+                .is_some()
+        );
+
+        let next_state = std::sync::Arc::clone(&state);
+        let next = tokio::spawn(async move { next_state.navigate_next(Uuid::new_v4()).await });
+        tokio::task::yield_now().await;
+        process_pending(&state).await;
+        assert_eq!(next.await.unwrap().unwrap().index, Some(1));
+        {
+            let current = state.snapshot.lock().await;
+            assert_eq!(current.engine_state.as_ref(), Some(&old_snapshot));
+        }
+
+        let replayed_fills = state
+            .execution_intents_page(backtest_id, 0, 2)
+            .await
+            .unwrap();
+        assert_eq!(replayed_fills.len(), 2);
+        assert_ne!(replayed_fills[0]["eventId"].as_str().unwrap(), old_event_id);
+        assert_eq!(
+            replayed_fills
+                .iter()
+                .map(|fill| fill["payload"].clone())
+                .collect::<Vec<_>>(),
+            old_fill_payloads
+        );
+        assert_eq!(
+            state
+                .store_lock()
+                .unwrap()
+                .engine_snapshot(backtest_id, 1)
+                .unwrap()
+                .unwrap(),
+            old_snapshot
+        );
+        assert_eq!(
+            state
+                .indicator_values_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            state
+                .indicator_markers_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            state
+                .strategy_signals_page(backtest_id, 0, 2)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        drop(state);
+        clear_test_prefix(&prefix);
+    }
+
+    #[tokio::test]
+    async fn playback_setting_changes_are_published_to_subscribers() {
+        let prefix = temporary_redis_prefix();
+        let state = open_test_state(prefix.clone());
+        let mut updates = state.subscribe_updates();
+
+        let settings = state.set_playback_batch_size(100).await.unwrap();
+        assert_eq!(settings.batch_size, 100);
+        let update = updates.recv().await.unwrap();
+        let encoded = serde_json::to_value(update).unwrap();
+        assert_eq!(encoded["type"], "playback_settings");
+        assert_eq!(encoded["settings"]["batch_size"], 100);
+
+        state.set_playback_speed(25).await.unwrap();
+        let update = updates.recv().await.unwrap();
+        let encoded = serde_json::to_value(update).unwrap();
+        assert_eq!(encoded["type"], "playback_settings");
+        assert_eq!(encoded["settings"]["speed"], 25);
+
+        state.set_view_update_limit(false).await;
+        let update = updates.recv().await.unwrap();
+        let encoded = serde_json::to_value(update).unwrap();
+        assert_eq!(encoded["type"], "playback_settings");
+        assert_eq!(encoded["settings"]["limit_view_updates"], false);
+
+        drop(state);
+        clear_test_prefix(&prefix);
+    }
+
+    #[tokio::test]
     async fn navigation_uses_the_configured_batch_size() {
         let prefix = temporary_redis_prefix();
         let state = std::sync::Arc::new(open_test_state(prefix.clone()));
@@ -4666,6 +5748,29 @@ mod tests {
             "cursor_index": parsed.state.index,
             "engine_state": fake_engine_state(parsed.state.backtest_id.map(|id| id.to_string()), parsed.state.index)
         });
+        let mut obsolete_schema_result = result.clone();
+        obsolete_schema_result["engine_state"]["schema_version"] = serde_json::json!(1);
+        assert!(
+            activation_state
+                .apply_engine_result(&serde_json::to_vec(&obsolete_schema_result).unwrap())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported engine_state schema_version")
+        );
+        let mut legacy_result = result.clone();
+        legacy_result["engine_state"]
+            .as_object_mut()
+            .unwrap()
+            .remove("engine_semantics_version");
+        assert!(
+            activation_state
+                .apply_engine_result(&serde_json::to_vec(&legacy_result).unwrap())
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("unsupported engine semantics version")
+        );
         let encoded = serde_json::to_vec(&result).unwrap();
         assert!(
             activation_state
@@ -4674,10 +5779,23 @@ mod tests {
                 .unwrap()
         );
         let update = updates.recv().await.unwrap();
-        assert_eq!(update.message_type, "update");
-        assert_eq!(update.sequence, 1);
-        assert_eq!(update.status.backtest_id, parsed.state.backtest_id);
-        assert!(update.engine_state.is_some());
+        match update {
+            MasterUpdate::Update {
+                sequence,
+                status,
+                engine_state,
+                playback_settings,
+                ..
+            } => {
+                assert_eq!(sequence, 1);
+                assert_eq!(status.backtest_id, parsed.state.backtest_id);
+                assert!(engine_state.is_some());
+                assert_eq!(playback_settings.batch_size, DEFAULT_ADVANCE_BATCH_SIZE);
+            }
+            MasterUpdate::PlaybackSettings { .. } => {
+                panic!("expected a full state update")
+            }
+        }
         assert_eq!(
             activation_state
                 .current_update()
@@ -4685,7 +5803,7 @@ mod tests {
                 .unwrap()
                 .1
                 .unwrap()
-                .sequence,
+                .sequence(),
             1
         );
         assert!(
