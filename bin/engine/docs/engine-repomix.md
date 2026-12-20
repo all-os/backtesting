@@ -7677,6 +7677,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
                     "maxLength": 262144,
                     "description": "Optional candidate indicators.ts source to validate without saving it.",
                     "x-maxBytes": 262144
+                  },
+                  "strategy": {
+                    "type": "string",
+                    "maxLength": 262144,
+                    "description": "Optional candidate strategy.ts source to validate without saving it.",
+                    "x-maxBytes": 262144
                   }
                 }
               }
@@ -7685,7 +7691,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
         },
         "responses": {
           "200": {
-            "description": "Validation result tied to the exact captured revision. When indicators is supplied, that candidate is validated without saving it.",
+            "description": "Validation result tied to the exact captured revision. Supplied indicators.ts and/or strategy.ts candidates are validated together without saving them.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9824,6 +9830,56 @@ test("validation checks candidate indicators without changing the saved draft", 
   });
 });
 
+test("validation checks candidate strategies without changing the saved draft", async () => {
+  await withWorkspaceServer(async (baseUrl) => {
+    const initial = await requestJson(`${baseUrl}/workspace/files`);
+    const revision = String(initial.body.workspace_revision);
+    const originalStrategy = initial.body.strategy;
+
+    const candidateValidation = await requestJson(`${baseUrl}/workspace/validate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        expected_revision: revision,
+        strategy: "export function createStrategy( {",
+      }),
+    });
+
+    assert.equal(candidateValidation.response.status, 200);
+    assert.equal(candidateValidation.body.valid, false);
+    assert.equal(candidateValidation.body.validated_revision, revision);
+    assert.ok(Array.isArray(candidateValidation.body.errors));
+
+    const current = await requestJson(`${baseUrl}/workspace/files`);
+    assert.equal(current.body.workspace_revision, revision);
+    assert.equal(current.body.strategy, originalStrategy);
+  });
+});
+
+test("validation checks paired indicator and strategy candidates together", async () => {
+  await withWorkspaceServer(async (baseUrl) => {
+    const initial = await requestJson(`${baseUrl}/workspace/files`);
+    const revision = String(initial.body.workspace_revision);
+    const candidateValidation = await requestJson(`${baseUrl}/workspace/validate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        expected_revision: revision,
+        indicators: "export function createIndicators(): BacktestIndicatorCalculator[] { return []; }",
+        strategy: initial.body.strategy,
+      }),
+    });
+
+    assert.equal(candidateValidation.response.status, 200);
+    assert.equal(candidateValidation.body.valid, true);
+    assert.equal(candidateValidation.body.validated_revision, revision);
+    const current = await requestJson(`${baseUrl}/workspace/files`);
+    assert.equal(current.body.workspace_revision, revision);
+    assert.equal(current.body.indicators, initial.body.indicators);
+    assert.equal(current.body.strategy, initial.body.strategy);
+  });
+});
+
 test("preview checks candidate code against UI chart data without saving it", async () => {
   await withWorkspaceServer(async (baseUrl) => {
     const initial = await requestJson(`${baseUrl}/workspace/files`);
@@ -10477,32 +10533,36 @@ async function route(
 
   if (url.pathname === "/workspace/validate" && request.method === "POST") {
     const body = await readJsonBody(request);
-    assertAllowedKeys(body, ["expected_revision", "indicators"]);
+    assertAllowedKeys(body, ["expected_revision", "indicators", "strategy"]);
     if (!isSha256(body.expected_revision)) {
       throw new WorkspaceHttpError(400, "expected_revision must be a SHA-256 hash");
     }
-    if (body.indicators !== undefined) {
-      if (typeof body.indicators !== "string") {
-        throw new WorkspaceHttpError(400, "indicators must be a string");
+    for (const field of ["indicators", "strategy"] as const) {
+      if (body[field] !== undefined) {
+        if (typeof body[field] !== "string") {
+          throw new WorkspaceHttpError(400, `${field} must be a string`);
+        }
+        assertSourceSize(body[field]);
       }
-      assertSourceSize(body.indicators);
     }
     const snapshot = await withWorkspaceLock(context, async () => {
       const draft = await readDraft(context);
       assertWorkspaceRevision(draft, body.expected_revision);
       return {
-        draft,
         indicators:
           typeof body.indicators === "string"
             ? body.indicators
             : draft.indicators,
+        strategy:
+          typeof body.strategy === "string" ? body.strategy : draft.strategy,
+        aggregatorTimeframes: draft.aggregator.timeframes,
         validatedRevision: workspaceRevisionInfo(draft).workspace_revision,
       };
     });
     const errors = await validateSources(
       snapshot.indicators,
-      snapshot.draft.strategy,
-      snapshot.draft.aggregator.timeframes,
+      snapshot.strategy,
+      snapshot.aggregatorTimeframes,
       context.validationDir,
     );
     sendJson(response, 200, {
