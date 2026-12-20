@@ -62,7 +62,6 @@ interface PendingAgentProposal {
   baseContent: string;
   baseVersion: number;
   approvalRecorded: boolean;
-  restored: boolean;
 }
 
 interface AgentProposalUndo {
@@ -860,7 +859,6 @@ async function displayAgentResult(
       baseContent,
       baseVersion,
       approvalRecorded: false,
-      restored: false,
     };
     const code = result.generated_code ?? proposalCode.value;
     addAgentMessage(
@@ -971,6 +969,7 @@ async function applyAgentProposal() {
     const previousDraft = await getWorkspaceDraft();
     const previousBacktest = await getStatus();
     const prepared = await prepareProposalEdits(pending);
+    await props.beforeApply?.();
     if (!approvalRecorded) {
       await submitAgentApproval(
         pending.operationId,
@@ -997,7 +996,6 @@ async function applyAgentProposal() {
     await saveWorkspaceBatch(workspaceFileChange(targetFile, proposedContent));
     let appliedBacktest: Awaited<ReturnType<typeof applyWorkspace>>;
     try {
-      await props.beforeApply?.();
       appliedBacktest = await applyWorkspace();
     } catch (error) {
       try {
@@ -1093,9 +1091,10 @@ async function prepareProposalEdits(pending: PendingAgentProposal) {
     draft.workspace_revision !== pending.proposal.base_revision ||
     proposedFile?.path !== `${file}.ts` ||
     proposedFile.base_sha256 !== (await hashEditorText(pending.baseContent)) ||
-    (!pending.restored &&
-      (proposedFile.monaco_version !== pending.baseVersion ||
-        model.getVersionId() !== pending.baseVersion)) ||
+    proposedFile.monaco_version !== pending.baseVersion ||
+    // Monaco's version ID can change without changing the source (for example
+    // when the same draft is loaded again). Exact content and edit-range checks
+    // below are the relevant safeguards for applying this snapshot.
     model.getValue() !== pending.baseContent ||
     !(await verifyProposalHash(pending.proposal))
   ) {
@@ -1737,7 +1736,6 @@ onMounted(async () => {
           baseContent: lastProposalMessage.baseContent,
           baseVersion: proposalFile.monaco_version,
           approvalRecorded: lastProposalMessage.proposalState === "approved",
-          restored: true,
         };
       } catch {
         // The transcript still displays the generated code if its approval expired.
