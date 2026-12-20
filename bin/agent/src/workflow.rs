@@ -44,6 +44,9 @@ pub struct OperationRequest {
     pub message: String,
     #[serde(default)]
     pub editor_snapshot: Option<EditorSnapshot>,
+    /// Previous pending proposal source, supplied only when the user asks to revise it.
+    #[serde(default)]
+    pub revision_candidate: Option<String>,
     /// Loaded by the API from the persisted session transcript, never trusted from the client.
     #[serde(skip)]
     pub conversation_history: Vec<ConversationMessage>,
@@ -373,6 +376,20 @@ async fn run_generation(
             false,
         ));
     }
+    if request
+        .revision_candidate
+        .as_deref()
+        .is_some_and(contains_secret_material)
+    {
+        return Ok(WorkflowOutcome::failed(
+            "possible_secret_in_candidate",
+            localize(
+                &request.locale,
+                "A likely credential was detected in the previous proposal; it was not sent for revision.",
+            ),
+            false,
+        ));
+    }
     let Some(snapshot) = request.editor_snapshot.as_ref() else {
         return Ok(WorkflowOutcome::failed(
             "editor_snapshot_required",
@@ -563,6 +580,11 @@ async fn run_generation(
             monaco_version,
             companion_indicators.clone(),
             candidate_content.clone(),
+            if validation_attempt == 0 {
+                request.revision_candidate.clone()
+            } else {
+                None
+            },
             validation_errors.clone(),
             fragments.clone(),
             memories.clone(),
@@ -788,6 +810,9 @@ fn localize(locale: &str, english: &str) -> String {
             "A likely credential was detected in the generated candidate; it was not validated or sent for another repair." => {
                 "Se detectó una posible credencial en el código generado; no se validó ni se envió para otra corrección.".to_owned()
             }
+            "A likely credential was detected in the previous proposal; it was not sent for revision." => {
+                "Se detectó una posible credencial en la propuesta anterior; no se envió para corregirla.".to_owned()
+            }
             "The code assistant returned a proposal without candidate source." => {
                 "El asistente de código devolvió una propuesta sin código candidato.".to_owned()
             }
@@ -853,6 +878,13 @@ pub fn validate_request(request: &OperationRequest, max_message_bytes: usize) ->
     if request.message.trim().is_empty() || request.message.len() > max_message_bytes {
         anyhow::bail!("message is empty or exceeds the configured byte limit");
     }
+    if request
+        .revision_candidate
+        .as_ref()
+        .is_some_and(|candidate| candidate.len() > 262_144)
+    {
+        anyhow::bail!("revision_candidate exceeds the configured source limit");
+    }
     if let Some(snapshot) = &request.editor_snapshot {
         if snapshot.files.is_empty() || snapshot.files.len() > 2 {
             anyhow::bail!("editor_snapshot must contain one or two files");
@@ -914,5 +946,29 @@ mod tests {
             ]),
             None,
         );
+    }
+
+    #[test]
+    fn operation_request_accepts_bounded_revision_candidate() {
+        let request = OperationRequest {
+            protocol_version: "1".to_owned(),
+            session_id: Uuid::new_v4().to_string(),
+            request_id: Uuid::new_v4().to_string(),
+            locale: "es".to_owned(),
+            message: "Repara el panel".to_owned(),
+            editor_snapshot: Some(EditorSnapshot {
+                workspace_revision: "a".repeat(64),
+                files: vec![editor_file("indicators.ts")],
+            }),
+            revision_candidate: Some("export function createIndicators() { return []; }".into()),
+            conversation_history: Vec::new(),
+        };
+        assert!(validate_request(&request, 16_384).is_ok());
+
+        let oversized = OperationRequest {
+            revision_candidate: Some("x".repeat(262_145)),
+            ..request
+        };
+        assert!(validate_request(&oversized, 16_384).is_err());
     }
 }

@@ -234,6 +234,10 @@ async function createPreview(): Promise<void> {
         color="info"
         size="sm"
       />
+      <p class="preview-warmup-hint">
+        La vista previa se habilita al alcanzar 10.000 barras del backtest; el
+        indicador se calculará solo con los datos hasta el cursor actual.
+      </p>
     </div>
     <UAlert
       v-else-if="error"
@@ -293,6 +297,13 @@ async function createPreview(): Promise<void> {
   display: grid;
   gap: 8px;
   padding: 8px 2px;
+}
+
+.preview-warmup-hint {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--text-chart-legend);
+  line-height: var(--text-chart-legend--line-height);
 }
 
 .preview-warmup-heading {

@@ -183,6 +183,7 @@ export async function createAgentOperation(
     content: string;
     monacoVersion: number;
   }>,
+  revisionCandidate?: string,
 ): Promise<{ operation_id: string }> {
   const sessionId = await ensureAgentSession();
   const snapshot = {
@@ -204,6 +205,9 @@ export async function createAgentOperation(
       locale,
       message,
       editor_snapshot: snapshot,
+      ...(revisionCandidate !== undefined
+        ? { revision_candidate: revisionCandidate }
+        : {}),
     }),
   });
 }

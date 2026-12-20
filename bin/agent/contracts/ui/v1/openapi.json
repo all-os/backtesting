@@ -538,6 +538,11 @@
           },
           "editor_snapshot": {
             "$ref": "#/components/schemas/EditorSnapshot"
+          },
+          "revision_candidate": {
+            "type": "string",
+            "maxLength": 262144,
+            "description": "Optional source of the previous unapproved proposal, supplied only when the user requests a revision. It is context only and is never applied directly."
           }
         }
       },

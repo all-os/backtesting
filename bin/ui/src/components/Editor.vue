@@ -758,7 +758,10 @@ function stopAgentReply() {
   }
 }
 
-async function startAgentOperation(message: string) {
+async function startAgentOperation(
+  message: string,
+  revisionCandidate?: string,
+) {
   agentStatus.value = "submitted";
   agentStopRequested.value = false;
   agentOperationId.value = null;
@@ -792,6 +795,7 @@ async function startAgentOperation(message: string) {
       detectRequestLocale(message),
       draft,
       editorFiles,
+      revisionCandidate,
     );
     agentOperationId.value = accepted.operation_id;
     let completed = false;
@@ -910,6 +914,12 @@ async function handleProposalReply(message: string) {
 async function reviseAgentProposal(message: string) {
   const pending = pendingAgentProposal.value;
   if (!pending || agentStatus.value !== "ready") return;
+  const revisionCandidate = agentMessages.value
+    .find(
+      (chatMessage) =>
+        chatMessage.proposal?.proposal_id === pending.proposal.proposal_id,
+    )
+    ?.generatedCode ?? proposalCode.value;
 
   agentStatus.value = "submitted";
   try {
@@ -936,7 +946,7 @@ async function reviseAgentProposal(message: string) {
     }
     pendingAgentProposal.value = null;
     closeProposalCode();
-    await startAgentOperation(message);
+    await startAgentOperation(message, revisionCandidate);
   } catch (error) {
     addAgentMessage(
       "assistant",
