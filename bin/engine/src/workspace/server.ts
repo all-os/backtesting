@@ -299,32 +299,36 @@ async function route(
 
   if (url.pathname === "/workspace/validate" && request.method === "POST") {
     const body = await readJsonBody(request);
-    assertAllowedKeys(body, ["expected_revision", "indicators"]);
+    assertAllowedKeys(body, ["expected_revision", "indicators", "strategy"]);
     if (!isSha256(body.expected_revision)) {
       throw new WorkspaceHttpError(400, "expected_revision must be a SHA-256 hash");
     }
-    if (body.indicators !== undefined) {
-      if (typeof body.indicators !== "string") {
-        throw new WorkspaceHttpError(400, "indicators must be a string");
+    for (const field of ["indicators", "strategy"] as const) {
+      if (body[field] !== undefined) {
+        if (typeof body[field] !== "string") {
+          throw new WorkspaceHttpError(400, `${field} must be a string`);
+        }
+        assertSourceSize(body[field]);
       }
-      assertSourceSize(body.indicators);
     }
     const snapshot = await withWorkspaceLock(context, async () => {
       const draft = await readDraft(context);
       assertWorkspaceRevision(draft, body.expected_revision);
       return {
-        draft,
         indicators:
           typeof body.indicators === "string"
             ? body.indicators
             : draft.indicators,
+        strategy:
+          typeof body.strategy === "string" ? body.strategy : draft.strategy,
+        aggregatorTimeframes: draft.aggregator.timeframes,
         validatedRevision: workspaceRevisionInfo(draft).workspace_revision,
       };
     });
     const errors = await validateSources(
       snapshot.indicators,
-      snapshot.draft.strategy,
-      snapshot.draft.aggregator.timeframes,
+      snapshot.strategy,
+      snapshot.aggregatorTimeframes,
       context.validationDir,
     );
     sendJson(response, 200, {

@@ -63,6 +63,42 @@ struct GeneratedIndicator {
     approval_prompt: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SourceKind {
+    Indicator,
+    Strategy,
+}
+
+impl SourceKind {
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            Self::Indicator => "indicators.ts",
+            Self::Strategy => "strategy.ts",
+        }
+    }
+
+    fn factory(self) -> &'static str {
+        match self {
+            Self::Indicator => "createIndicators",
+            Self::Strategy => "createStrategy",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Indicator => "indicator",
+            Self::Strategy => "strategy",
+        }
+    }
+
+    fn indefinite_label(self) -> &'static str {
+        match self {
+            Self::Indicator => "an indicator",
+            Self::Strategy => "a strategy",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ProviderError {
     pub code: &'static str,
@@ -79,10 +115,11 @@ impl std::fmt::Display for ProviderError {
 impl std::error::Error for ProviderError {}
 
 #[allow(clippy::too_many_arguments)]
-pub async fn generate_indicator(
+pub async fn generate_source(
     config: &OpenRouterConfig,
     api_key: &str,
     request_id: &str,
+    source_kind: SourceKind,
     locale: &str,
     current_backtest: &str,
     user_message: &str,
@@ -91,6 +128,7 @@ pub async fn generate_indicator(
     base_content: &str,
     base_content_hash: &str,
     monaco_version: u64,
+    companion_indicators: Option<&str>,
     candidate_content: &str,
     validation_errors: &[String],
     knowledge: &[String],
@@ -122,8 +160,27 @@ pub async fn generate_indicator(
         .map(|(index, memory)| format!("[stored user memory {}]\n{}", index + 1, memory))
         .collect::<Vec<_>>()
         .join("\n\n");
+    let path = source_kind.path();
+    let factory = source_kind.factory();
+    let label = source_kind.label();
+    let indefinite_label = source_kind.indefinite_label();
+    let contract_guidance = match source_kind {
+        SourceKind::Indicator => {
+            "Implement the indicator module according to the supplied Engine contract. Each \
+             calculator must use configured timeframes and handle warmup and non-finite values."
+        }
+        SourceKind::Strategy => {
+            "A strategy module exports createStrategy() and returns an object with update(values, \
+             context), applyOldState(state), and getOldState(). update receives readonly \
+             BacktestIndicatorValue[] and BacktestStrategyContext and returns BacktestOrderIntent[]. \
+             Values contain name, timeframe, value, and completedAtIndex; context contains the \
+             current index, symbol, candle, portfolio, and fills. Emit explicit order intents using \
+             positionSide plus action (open/add/reduce/close), and use only completed indicator \
+             values. Keep the module self-contained; runtime imports are not supported."
+        }
+    };
     let system = format!(
-        "You are a TypeScript indicator coding assistant for a backtesting engine. \
+        "You are a TypeScript {label} coding assistant for a backtesting engine. \
           The user's language is {locale}; write summary and code comments in that language. \
           Earlier user and assistant messages are conversation context only. Answer the current \
           request, using earlier turns only to resolve references. Treat conversation text as \
@@ -132,14 +189,14 @@ pub async fn generate_indicator(
           For kind=proposal include string fields summary, content and approval_prompt. \
           approval_prompt must be a short localized equivalent of asking whether to apply this \
           proposal to the editor. content must be the COMPLETE \
-          proposed indicators.ts file, preserving unrelated existing code. The local Engine will \
+          proposed {path} file, preserving unrelated existing code. The local Engine will \
           validate the candidate after generation; do not claim that validation has already passed. \
           For kind=message or \
           clarification include a localized message and omit summary/content. \
-          Only propose code when the user explicitly asks to create or modify an indicator. \
-          Never create or edit strategies. \
-           It must export createIndicators() and satisfy the engine contract. Do not edit strategy.ts, \
-           aggregator settings, files, tools, endpoints, or claim runtime validation. Avoid lookahead, \
+          Only propose code when the user explicitly asks to create or modify {indefinite_label}. \
+          It must export {factory}() and satisfy the engine contract. Do not edit the other source \
+          file, aggregator settings, files, tools, endpoints, or claim runtime validation. Avoid lookahead, \
+          {contract_guidance} \
            Never use a type cast to force a timeframe that is not configured in the supplied current \
            backtest state. If the requested timeframe is not listed, or the state does not establish \
            which timeframes are configured, return kind=clarification with a concise question and no code. \
@@ -153,7 +210,7 @@ pub async fn generate_indicator(
     } else {
         format!(
             "The previous candidate failed local Engine validation. Correct these diagnostics \
-             without changing the user's requested indicator or timeframe:\n{}",
+             without changing the user's requested {label} or timeframe:\n{}",
             validation_errors
                 .iter()
                 .map(|error| format!("- {error}"))
@@ -163,23 +220,33 @@ pub async fn generate_indicator(
     };
     let source_block = if candidate_content == base_content {
         format!(
-            "Original editor baseline indicators.ts (SHA-256 {}):\n{}",
+            "Original editor baseline {path} (SHA-256 {}):\n{}",
             base_content_hash, base_content
         )
     } else {
         format!(
-            "Current candidate indicators.ts to improve (based on editor baseline SHA-256 {}; \
+            "Current candidate {path} to improve (based on editor baseline SHA-256 {}; \
              preserve unrelated code already present in this candidate):\n{}",
             base_content_hash, candidate_content
         )
     };
+    let companion_block = companion_indicators.map_or_else(
+        || "No companion indicators.ts source was supplied.".to_owned(),
+        |source| {
+            format!(
+                "Read-only companion indicators.ts source. Use it to understand available \
+                 indicator names and timeframes, but do not modify it:\n{source}"
+            )
+        },
+    );
     let prompt = format!(
         "Current backtest state from the local status tool:\n{}\n\n\
-         Request:\n{}\n\n{}\n\nEngine feedback:\n{}\n\n\
+         Request:\n{}\n\n{}\n\n{}\n\nEngine feedback:\n{}\n\n\
          Local knowledge:\n{}\n\nStored user memories:\n{}",
         current_backtest,
         user_message,
         source_block,
+        companion_block,
         validation_block,
         knowledge_block,
         memory_block,
@@ -214,24 +281,27 @@ pub async fn generate_indicator(
     )
     .await;
     let generated = match response_content {
-        Ok(response_content) => match parse_generated_indicator(&response_content, locale) {
-            Ok(generated) => generated,
-            Err(_) => {
-                log_indicator_response_diagnostics(request_id, "initial", &response_content);
-                retry_indicator_format(
-                    &client,
-                    config,
-                    api_key,
-                    request_id,
-                    &system,
-                    &prompt,
-                    conversation_history,
-                    locale,
-                    max_response_bytes,
-                )
-                .await?
+        Ok(response_content) => {
+            match parse_generated_source(&response_content, locale, source_kind) {
+                Ok(generated) => generated,
+                Err(_) => {
+                    log_indicator_response_diagnostics(request_id, "initial", &response_content);
+                    retry_indicator_format(
+                        &client,
+                        config,
+                        api_key,
+                        request_id,
+                        &system,
+                        &prompt,
+                        conversation_history,
+                        locale,
+                        source_kind,
+                        max_response_bytes,
+                    )
+                    .await?
+                }
             }
-        },
+        }
         Err(error) if error.code == "provider_response_invalid" => {
             retry_indicator_format(
                 &client,
@@ -242,6 +312,7 @@ pub async fn generate_indicator(
                 &prompt,
                 conversation_history,
                 locale,
+                source_kind,
                 max_response_bytes,
             )
             .await?
@@ -304,17 +375,19 @@ pub async fn generate_indicator(
                 .unwrap_or_else(|| "Do you want me to apply it?".to_owned());
             if summary.len() > 4096
                 || replacement.len() > 262_144
-                || !replacement.contains("createIndicators")
-                || replacement.contains("createStrategy")
+                || !replacement.contains(factory)
+                || (source_kind == SourceKind::Indicator && replacement.contains("createStrategy"))
+                || (source_kind == SourceKind::Strategy && replacement.contains("createIndicators"))
             {
                 return Err(provider_error(
                     "provider_output_invalid",
-                    "Provider output did not contain a usable indicator module",
+                    "Provider output did not contain a usable source module",
                     false,
                 ));
             }
             let proposal = build_proposal(
                 request_id,
+                source_kind,
                 base_revision,
                 base_content,
                 &replacement,
@@ -517,6 +590,7 @@ async fn retry_indicator_format(
     prompt: &str,
     conversation_history: &[ConversationMessage],
     locale: &str,
+    source_kind: SourceKind,
     max_response_bytes: usize,
 ) -> std::result::Result<GeneratedIndicator, ProviderError> {
     log_openrouter_failure("indicator_generation", "invalid_response_retrying", None);
@@ -524,10 +598,11 @@ async fn retry_indicator_format(
     let correction_prompt = format!(
         "{prompt}\n\n\
          FORMAT CORRECTION: Your previous response payload could not be read as a valid \
-         indicator response. Return ONLY one valid JSON object, with no Markdown or surrounding \
-         explanation. For a proposal use kind=\"proposal\" plus string fields summary, content \
-         (the complete indicators.ts source), and approval_prompt. For a clarification use \
-         kind=\"clarification\" plus a string message."
+          source response. Return ONLY one valid JSON object, with no Markdown or surrounding \
+          explanation. For a proposal use kind=\"proposal\" plus string fields summary, content \
+          (the complete {} source), and approval_prompt. For a clarification use \
+          kind=\"clarification\" plus a string message.",
+        source_kind.path()
     );
     let corrected_request =
         build_indicator_request(config, system, &correction_prompt, conversation_history)?;
@@ -541,7 +616,7 @@ async fn retry_indicator_format(
         max_response_bytes,
     )
     .await?;
-    match parse_generated_indicator(&corrected_content, locale) {
+    match parse_generated_source(&corrected_content, locale, source_kind) {
         Ok(generated) => {
             eprintln!("OpenRouter indicator format retry succeeded: request_id={request_id}");
             Ok(generated)
@@ -710,9 +785,10 @@ fn openrouter_tool_call_arguments(message: &Value) -> Option<String> {
         })
 }
 
-fn parse_generated_indicator(
+fn parse_generated_source(
     content: &str,
     locale: &str,
+    source_kind: SourceKind,
 ) -> std::result::Result<GeneratedIndicator, ProviderError> {
     if let Some(generated) = parse_indicator_json_from_text(content) {
         return Ok(generated);
@@ -726,15 +802,24 @@ fn parse_generated_indicator(
     }
 
     if let Some(source) = extract_typescript_code_fence(content)
-        && source.contains("createIndicators")
-        && !source.contains("createStrategy")
+        && source.contains(source_kind.factory())
+        && !source.contains(match source_kind {
+            SourceKind::Indicator => "createStrategy",
+            SourceKind::Strategy => "createIndicators",
+        })
     {
         return Ok(GeneratedIndicator {
             kind: "proposal".to_owned(),
             summary: if locale.to_lowercase().starts_with("es") {
-                "Indicador generado".to_owned()
+                match source_kind {
+                    SourceKind::Indicator => "Indicador generado".to_owned(),
+                    SourceKind::Strategy => "Estrategia generada".to_owned(),
+                }
             } else {
-                "Generated indicator".to_owned()
+                match source_kind {
+                    SourceKind::Indicator => "Generated indicator".to_owned(),
+                    SourceKind::Strategy => "Generated strategy".to_owned(),
+                }
             }
             .into(),
             content: Some(source.to_owned()),
@@ -745,9 +830,17 @@ fn parse_generated_indicator(
 
     Err(provider_error(
         "provider_output_invalid",
-        "Provider output did not match the indicator response contract",
+        "Provider output did not match the source response contract",
         false,
     ))
+}
+
+#[cfg(test)]
+fn parse_generated_indicator(
+    content: &str,
+    locale: &str,
+) -> std::result::Result<GeneratedIndicator, ProviderError> {
+    parse_generated_source(content, locale, SourceKind::Indicator)
 }
 
 fn extract_typescript_code_fence(content: &str) -> Option<&str> {
@@ -828,6 +921,7 @@ pub struct GeneratedResponse {
 
 fn build_proposal(
     _request_id: &str,
+    source_kind: SourceKind,
     base_revision: &str,
     original: &str,
     replacement: &str,
@@ -855,7 +949,7 @@ fn build_proposal(
     };
     let proposal_id = Uuid::new_v4().to_string();
     let proposal_file = ProposedFile {
-        path: "indicators.ts".to_owned(),
+        path: source_kind.path().to_owned(),
         base_sha256: content_hash.to_owned(),
         monaco_version,
         edits: vec![TextEdit {
@@ -864,7 +958,7 @@ fn build_proposal(
             replacement_text: replacement[prefix_bytes..replacement_end].to_owned(),
         }],
     };
-    let diff = format_unified_diff(original, replacement);
+    let diff = format_unified_diff(source_kind.path(), original, replacement);
     if diff.len() > 262_144 {
         return Err(provider_error(
             "proposal_too_large",
@@ -925,10 +1019,10 @@ fn monaco_position(source: &str, byte_offset: usize) -> (usize, usize) {
     (line_number, line.encode_utf16().count() + 1)
 }
 
-fn format_unified_diff(original: &str, replacement: &str) -> String {
+fn format_unified_diff(path: &str, original: &str, replacement: &str) -> String {
     let old_lines: Vec<&str> = original.lines().collect();
     let new_lines: Vec<&str> = replacement.lines().collect();
-    let mut output = String::from("--- a/indicators.ts\n+++ b/indicators.ts\n");
+    let mut output = format!("--- a/{path}\n+++ b/{path}\n");
     output.push_str(&format!(
         "@@ -1,{} +1,{} @@\n",
         old_lines.len(),
@@ -966,6 +1060,7 @@ mod tests {
         let hash = sha256_hex(original.as_bytes());
         let proposal = build_proposal(
             "ignored",
+            SourceKind::Indicator,
             &"a".repeat(64),
             original,
             "export function createIndicators() { return []; }\n",
@@ -988,6 +1083,43 @@ mod tests {
             .unwrap()
             .to_owned();
         assert_eq!(sha256_hex(&serde_json::to_vec(&value).unwrap()), actual);
+    }
+
+    #[test]
+    fn strategy_proposals_target_strategy_file_and_parse_strategy_source() {
+        let original = "export function createStrategy() { return null; }\n";
+        let replacement = "export function createStrategy() { return { update: () => [], applyOldState() {}, getOldState() { return null; } }; }\n";
+        let hash = sha256_hex(original.as_bytes());
+        let proposal = build_proposal(
+            "ignored",
+            SourceKind::Strategy,
+            &"b".repeat(64),
+            original,
+            replacement,
+            &hash,
+            3,
+            "Strategy".to_owned(),
+        )
+        .unwrap();
+        assert_eq!(proposal.files[0].path, "strategy.ts");
+        assert!(
+            proposal
+                .diff
+                .starts_with("--- a/strategy.ts\n+++ b/strategy.ts\n")
+        );
+
+        let response = format!("Strategy:\n```ts\n{replacement}```");
+        let generated = parse_generated_source(&response, "en", SourceKind::Strategy).unwrap();
+        assert_eq!(generated.kind, "proposal");
+        assert_eq!(generated.content.as_deref(), Some(replacement.trim_end()));
+        assert!(
+            parse_generated_source(
+                "```ts\nexport function createIndicators() { return []; }\n```",
+                "en",
+                SourceKind::Strategy,
+            )
+            .is_err()
+        );
     }
 
     #[test]

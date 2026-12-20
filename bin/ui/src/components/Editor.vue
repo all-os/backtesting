@@ -198,7 +198,7 @@ let agentMessageHistoryCursor: number | null = null;
 let agentMessageHistoryDraft = "";
 const proposalCode = computed(() => {
   const pending = pendingAgentProposal.value;
-  const file = pending?.proposal.files.find((entry) => entry.path === "indicators.ts");
+  const file = pending?.proposal.files[0];
   if (!pending || !file) return "";
   let content = pending.baseContent;
   for (const edit of [...file.edits].sort((left, right) =>
@@ -219,7 +219,7 @@ function initialAgentMessages(): AgentMessage[] {
       parts: [
         {
           type: "text",
-          text: "¡Hola! Puedo orientarte sobre cómo configurar indicadores, estrategias y validar los cambios de tu backtest, además de consultar su estado actual. ¿Qué quieres hacer?",
+          text: "¡Hola! Puedo crear o editar indicadores y estrategias, explicar cómo configurarlos, validar cambios de tu backtest y consultar su estado actual. ¿Qué quieres hacer?",
         },
       ],
     },
@@ -229,6 +229,7 @@ const agentMessages = ref<AgentMessage[]>(initialAgentMessages());
 const agentSuggestions = [
   "¿Cuál es el estado actual del backtest?",
   "¿Cómo creo un indicador?",
+  "Crea una estrategia de cruce de medias.",
   "¿Qué debe devolver la estrategia?",
   "¿Cómo aplico mis cambios?",
 ];
@@ -346,6 +347,31 @@ function modelForFile(file: WorkspaceFileId): monaco.editor.ITextModel {
   });
   models.set(file, model);
   return model;
+}
+
+function workspaceFileForProposalPath(path: string): WorkspaceFileId | null {
+  if (path === "indicators.ts") return "indicators";
+  if (path === "strategy.ts") return "strategy";
+  return null;
+}
+
+function workspaceFileChange(
+  file: WorkspaceFileId,
+  content: string,
+): Partial<Record<WorkspaceFileId, string>> {
+  return file === "indicators"
+    ? { indicators: content }
+    : { strategy: content };
+}
+
+function agentTargetFile(message: string): WorkspaceFileId {
+  if (/\b(strategy|strategies|estrategia|estrategias)\b/i.test(message)) {
+    return "strategy";
+  }
+  if (/\b(indicator|indicators|indicador|indicadores)\b/i.test(message)) {
+    return "indicators";
+  }
+  return activeFile.value;
 }
 
 function selectFile(file: WorkspaceFileId) {
@@ -738,15 +764,34 @@ async function startAgentOperation(message: string) {
   agentOperationId.value = null;
   try {
     const draft = await getWorkspaceDraft();
-    const model = modelForFile("indicators");
+    const targetFile = agentTargetFile(message);
+    selectFile(targetFile);
+    const model = modelForFile(targetFile);
     const baseContent = model.getValue();
     const baseVersion = model.getVersionId();
+    const editorFiles = [{
+      id: targetFile,
+      content: baseContent,
+      monacoVersion: baseVersion,
+    }];
+    if (targetFile === "strategy") {
+      const indicatorsModel = modelForFile("indicators");
+      if (indicatorsModel.getValue() !== draft.indicators) {
+        throw new Error(
+          "Save or discard the pending indicators.ts edits before requesting a strategy proposal. Strategies are checked against the saved indicator file.",
+        );
+      }
+      editorFiles.push({
+        id: "indicators",
+        content: indicatorsModel.getValue(),
+        monacoVersion: indicatorsModel.getVersionId(),
+      });
+    }
     const accepted = await createAgentOperation(
       message,
       detectRequestLocale(message),
       draft,
-      baseContent,
-      baseVersion,
+      editorFiles,
     );
     agentOperationId.value = accepted.operation_id;
     let completed = false;
@@ -761,7 +806,13 @@ async function startAgentOperation(message: string) {
       }
       if (state.status === "awaiting_user" || state.status === "completed") {
         if (!state.result) throw new Error("The agent returned an incomplete operation result.");
-        await displayAgentResult(state.operation_id, state.result, baseContent, baseVersion);
+        await displayAgentResult(
+          state.operation_id,
+          state.result,
+          baseContent,
+          baseVersion,
+          targetFile,
+        );
         completed = true;
       } else {
         await new Promise<void>((resolve) => window.setTimeout(resolve, 350));
@@ -784,15 +835,21 @@ async function displayAgentResult(
   result: AgentOperationResult,
   baseContent: string,
   baseVersion: number,
+  requestedFile: WorkspaceFileId,
 ) {
   if (result.kind === "proposal" && result.proposal) {
     if (!(await verifyProposalHash(result.proposal))) {
       throw new Error("The proposal integrity hash is invalid; no changes were applied.");
     }
-    const file = result.proposal.files.find((entry) => entry.path === "indicators.ts");
+    const file = result.proposal.files[0];
     if (!file || result.proposal.files.length !== 1) {
-      throw new Error("The agent proposed a file outside this indicator request.");
+      throw new Error("The agent proposed an unexpected number of files.");
     }
+    const targetFile = workspaceFileForProposalPath(file.path);
+    if (!targetFile || targetFile !== requestedFile) {
+      throw new Error("The agent proposed a source file different from the request.");
+    }
+    selectFile(targetFile);
     pendingAgentProposal.value = {
       operationId,
       proposal: result.proposal,
@@ -827,7 +884,9 @@ function viewProposalInCode(message: AgentMessage) {
     content,
     diff: proposal.diff,
   };
-  activeFile.value = "indicators";
+  selectFile(
+    workspaceFileForProposalPath(proposal.files[0]?.path ?? "") ?? "indicators",
+  );
   showProposalCode.value = true;
   activeTab.value = "code";
 }
@@ -917,11 +976,15 @@ async function applyAgentProposal() {
       throw new Error("The workspace changed while approval was recorded; proposal is stale.");
     }
     const verifiedAgain = await prepareProposalEdits(pending);
-    if (verifiedAgain.model !== prepared.model) {
+    if (
+      verifiedAgain.model !== prepared.model ||
+      verifiedAgain.file !== prepared.file
+    ) {
       throw new Error("The editor model changed; no proposal edits were applied.");
     }
+    const targetFile = prepared.file;
     const proposedContent = proposalCode.value;
-    await saveWorkspaceBatch({ indicators: proposedContent });
+    await saveWorkspaceBatch(workspaceFileChange(targetFile, proposedContent));
     let appliedBacktest: Awaited<ReturnType<typeof applyWorkspace>>;
     try {
       await props.beforeApply?.();
@@ -929,8 +992,10 @@ async function applyAgentProposal() {
     } catch (error) {
       try {
         const currentDraft = await getWorkspaceDraft();
-        if (currentDraft.indicators === proposedContent) {
-          await saveWorkspaceBatch({ indicators: previousDraft.indicators });
+        if (currentDraft[targetFile] === proposedContent) {
+          await saveWorkspaceBatch(
+            workspaceFileChange(targetFile, previousDraft[targetFile]),
+          );
         }
       } catch (rollbackError) {
         const rollbackMessage =
@@ -950,14 +1015,14 @@ async function applyAgentProposal() {
       prepared.edits,
       () => null,
     );
-    sources.indicators = prepared.model.getValue();
-    savedSources.indicators = sources.indicators;
+    sources[targetFile] = prepared.model.getValue();
+    savedSources[targetFile] = sources[targetFile];
     proposalUndo.value = {
       proposalId: pending.proposal.proposal_id,
-      file: "indicators",
+      file: targetFile,
       baseContent: pending.baseContent,
       appliedContent: prepared.model.getValue(),
-      workspaceContent: previousDraft.indicators,
+      workspaceContent: previousDraft[targetFile],
       currentBacktestId: backtestId,
       currentRevisionId: appliedBacktest.revision_id,
       appliedRevisionId: appliedBacktest.revision_id,
@@ -1006,11 +1071,17 @@ async function applyAgentProposal() {
 
 async function prepareProposalEdits(pending: PendingAgentProposal) {
   const draft = await getWorkspaceDraft();
-  const model = modelForFile("indicators");
   const proposedFile = pending.proposal.files[0];
+  const file = proposedFile
+    ? workspaceFileForProposalPath(proposedFile.path)
+    : null;
+  if (!file) {
+    throw new Error("The proposal targets an unsupported source file.");
+  }
+  const model = modelForFile(file);
   if (
     draft.workspace_revision !== pending.proposal.base_revision ||
-    proposedFile?.path !== "indicators.ts" ||
+    proposedFile?.path !== `${file}.ts` ||
     proposedFile.base_sha256 !== (await hashEditorText(pending.baseContent)) ||
     (!pending.restored &&
       (proposedFile.monaco_version !== pending.baseVersion ||
@@ -1062,7 +1133,7 @@ async function prepareProposalEdits(pending: PendingAgentProposal) {
       throw new Error("The proposal contains overlapping or duplicate edits.");
     }
   }
-  return { model, edits };
+  return { model, edits, file };
 }
 
 async function cancelAgentProposal() {
@@ -1129,11 +1200,13 @@ async function undoAgentProposal() {
     restoreAgentProposalInEditor(undo);
     try {
       const currentDraft = await getWorkspaceDraft();
-      if (currentDraft.indicators === undo.appliedContent) {
-        await saveWorkspaceBatch({ indicators: undo.workspaceContent });
-        savedSources.indicators = undo.workspaceContent;
+      if (currentDraft[undo.file] === undo.appliedContent) {
+        await saveWorkspaceBatch(
+          workspaceFileChange(undo.file, undo.workspaceContent),
+        );
+        savedSources[undo.file] = undo.workspaceContent;
       } else {
-        savedSources.indicators = currentDraft.indicators;
+        savedSources[undo.file] = currentDraft[undo.file];
       }
     } catch (error) {
       statusKind.value = "error";
@@ -1198,11 +1271,13 @@ async function redoAgentProposal() {
     statusMessage.value = "The proposal change was redone.";
     try {
       const currentDraft = await getWorkspaceDraft();
-      if (currentDraft.indicators === undo.workspaceContent) {
-        await saveWorkspaceBatch({ indicators: sources[undo.file] });
-        savedSources.indicators = sources[undo.file];
+      if (currentDraft[undo.file] === undo.workspaceContent) {
+        await saveWorkspaceBatch(
+          workspaceFileChange(undo.file, sources[undo.file]),
+        );
+        savedSources[undo.file] = sources[undo.file];
       } else {
-        savedSources.indicators = currentDraft.indicators;
+        savedSources[undo.file] = currentDraft[undo.file];
       }
     } catch (error) {
       statusKind.value = "error";
@@ -1627,15 +1702,16 @@ onMounted(async () => {
       }
 
       const proposal = lastProposalMessage.proposal;
-      const proposalFile = proposal.files.find(
-        (file) => file.path === "indicators.ts",
-      );
-      if (!proposalFile || !(await verifyProposalHash(proposal))) return;
+      const proposalFile = proposal.files[0];
+      const targetFile = proposalFile
+        ? workspaceFileForProposalPath(proposalFile.path)
+        : null;
+      if (!proposalFile || !targetFile || !(await verifyProposalHash(proposal))) return;
       try {
         const draft = await getWorkspaceDraft();
         if (
           draft.workspace_revision !== proposal.base_revision ||
-          draft.indicators !== lastProposalMessage.baseContent
+          draft[targetFile] !== lastProposalMessage.baseContent
         ) return;
         const operation = await getAgentOperation(lastProposalMessage.operationId);
         if (
@@ -1644,6 +1720,7 @@ onMounted(async () => {
         ) {
           return;
         }
+        selectFile(targetFile);
         pendingAgentProposal.value = {
           operationId: lastProposalMessage.operationId,
           proposal,
@@ -1980,6 +2057,11 @@ onUnmounted(() => {
                 <AgentProposalMessage
                   v-if="part.type === 'text' && message.proposal"
                   :proposal="message.proposal"
+                  :target-file="
+                    message.proposal.files[0]?.path === 'strategy.ts'
+                      ? 'strategy'
+                      : 'indicators'
+                  "
                   :source="sourceForAgentMessage(message)"
                   :pending="
                     pendingAgentProposal?.proposal.proposal_id ===

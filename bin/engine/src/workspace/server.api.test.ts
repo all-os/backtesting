@@ -257,6 +257,56 @@ test("validation checks candidate indicators without changing the saved draft", 
   });
 });
 
+test("validation checks candidate strategies without changing the saved draft", async () => {
+  await withWorkspaceServer(async (baseUrl) => {
+    const initial = await requestJson(`${baseUrl}/workspace/files`);
+    const revision = String(initial.body.workspace_revision);
+    const originalStrategy = initial.body.strategy;
+
+    const candidateValidation = await requestJson(`${baseUrl}/workspace/validate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        expected_revision: revision,
+        strategy: "export function createStrategy( {",
+      }),
+    });
+
+    assert.equal(candidateValidation.response.status, 200);
+    assert.equal(candidateValidation.body.valid, false);
+    assert.equal(candidateValidation.body.validated_revision, revision);
+    assert.ok(Array.isArray(candidateValidation.body.errors));
+
+    const current = await requestJson(`${baseUrl}/workspace/files`);
+    assert.equal(current.body.workspace_revision, revision);
+    assert.equal(current.body.strategy, originalStrategy);
+  });
+});
+
+test("validation checks paired indicator and strategy candidates together", async () => {
+  await withWorkspaceServer(async (baseUrl) => {
+    const initial = await requestJson(`${baseUrl}/workspace/files`);
+    const revision = String(initial.body.workspace_revision);
+    const candidateValidation = await requestJson(`${baseUrl}/workspace/validate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        expected_revision: revision,
+        indicators: "export function createIndicators(): BacktestIndicatorCalculator[] { return []; }",
+        strategy: initial.body.strategy,
+      }),
+    });
+
+    assert.equal(candidateValidation.response.status, 200);
+    assert.equal(candidateValidation.body.valid, true);
+    assert.equal(candidateValidation.body.validated_revision, revision);
+    const current = await requestJson(`${baseUrl}/workspace/files`);
+    assert.equal(current.body.workspace_revision, revision);
+    assert.equal(current.body.indicators, initial.body.indicators);
+    assert.equal(current.body.strategy, initial.body.strategy);
+  });
+});
+
 test("preview checks candidate code against UI chart data without saving it", async () => {
   await withWorkspaceServer(async (baseUrl) => {
     const initial = await requestJson(`${baseUrl}/workspace/files`);

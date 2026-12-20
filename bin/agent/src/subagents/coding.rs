@@ -2,7 +2,7 @@ use tokio::task::JoinSet;
 
 use crate::{
     config::OpenRouterConfig,
-    provider::{self, GeneratedResponse, ProviderError},
+    provider::{self, GeneratedResponse, ProviderError, SourceKind},
     workflow::ConversationMessage,
 };
 
@@ -13,6 +13,7 @@ pub(crate) fn spawn_generate(
     config: OpenRouterConfig,
     api_key: String,
     request_id: String,
+    source_kind: SourceKind,
     locale: String,
     current_backtest: String,
     user_message: String,
@@ -21,6 +22,7 @@ pub(crate) fn spawn_generate(
     base_content: String,
     base_content_hash: String,
     monaco_version: u64,
+    companion_indicators: Option<String>,
     candidate_content: String,
     validation_errors: Vec<String>,
     knowledge: Vec<String>,
@@ -29,10 +31,11 @@ pub(crate) fn spawn_generate(
     max_context_tokens: u32,
 ) {
     tasks.spawn(async move {
-        provider::generate_indicator(
+        provider::generate_source(
             &config,
             &api_key,
             &request_id,
+            source_kind,
             &locale,
             &current_backtest,
             &user_message,
@@ -41,6 +44,7 @@ pub(crate) fn spawn_generate(
             &base_content,
             &base_content_hash,
             monaco_version,
+            companion_indicators.as_deref(),
             &candidate_content,
             &validation_errors,
             &knowledge,

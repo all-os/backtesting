@@ -544,6 +544,7 @@
       "EditorSnapshot": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Include the file being edited. Strategy requests may also include indicators.ts as read-only context; only the selected source receives a proposal.",
         "required": [
           "workspace_revision",
           "files"
@@ -992,7 +993,7 @@
           "files": {
             "type": "array",
             "minItems": 1,
-            "maxItems": 2,
+            "maxItems": 1,
             "items": {
               "$ref": "#/components/schemas/ProposedFile"
             }

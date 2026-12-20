@@ -1,4 +1,5 @@
-pub(crate) mod indicators;
+pub(crate) mod coding;
+pub(crate) mod engine_architecture;
 pub(crate) mod intent;
 mod maintenance;
 pub(crate) mod memory;

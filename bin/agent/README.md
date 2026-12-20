@@ -34,24 +34,31 @@ confirmation.
 Open `http://localhost:5173`. The configured `allowed_ui_origin` must exactly
 match the UI origin. The runtime token is private to the local user and removed
 when the agent exits; do not put it in TOML, source files, browser storage, or
-persistent logs. In the development profile, indicator generation can send the
-user message, the current `indicators.ts`, and relevant local engine/TA-Lib
-references. If validation fails, repair attempts also send the generated
+persistent logs. In the development profile, code generation can send the
+user message, the selected source file, and relevant local engine/TA-Lib
+references. Strategy generation also sends `indicators.ts` as read-only
+context. If validation fails, repair attempts also send the generated
 candidate and Engine diagnostics. Relevant memories may also be sent during
-indicator generation. When automatic memory learning is enabled, session
+code generation. When automatic memory learning is enabled, session
 transcripts are separately analyzed by the memory subagent and sent to the
 configured provider in bounded excerpts. Playback intent fallback sends only the
-user message. Indicator generation and playback fallback do not send market
+user message. Code generation and playback fallback do not send market
 data or backtest results. The UI warns that memory analysis may share bounded
 conversation excerpts; the provider is set by the agent deployment.
+The Engine architecture subagent periodically checks the hash of
+`bin/engine/docs/engine-repomix.md`. Only a new or changed file triggers analysis;
+that analysis uses bounded, read-only search and section-reading tools and sends
+selected source excerpts to the configured provider. A concise, hash-matched
+summary is cached locally and reused during indicator and strategy generation,
+without sending the full Repomix file on every request.
 OpenRouter transport failures and non-success HTTP statuses are logged to
 stderr with only the operation category and, when available, the HTTP status;
 request and response contents are not logged.
 OpenRouter completions use `openrouter-rs` typed request/response models.
-Indicator generation uses the configured `max_output_tokens` value as its
+Code generation uses the configured `max_output_tokens` value as its
 reasoning-token limit and allows an equal additional completion budget for the
 answer. Playback classification uses a smaller, separately bounded budget.
-Reasoning stays separate from the answer and is never treated as indicator code
+Reasoning stays separate from the answer and is never treated as generated source
 or written to logs.
 
 The service creates its SQLite database at `bin/agent/data/agent.sqlite3` by
@@ -78,12 +85,11 @@ provider. The subagent extracts durable preferences and confirmed error
 corrections. It pays special attention to explicit cases where the user says the
 agent did something different from what was requested, and saves the correction
 when it expresses a reusable, domain-scoped rule for future indicator or strategy
-creation. Strategy-related preferences can be learned from discussion, but this
-does not enable strategy generation or editing. The subagent can update or remove
-obsolete memories. Analysis progress is recorded separately so unchanged
-sessions are not repeatedly sent.
+creation. Strategy-related preferences can be learned from discussion. The
+subagent can update or remove obsolete memories. Analysis progress is recorded
+separately so unchanged sessions are not repeatedly sent.
 
-Relevant memories are also included in remote indicator-generation prompts and,
+Relevant memories are also included in remote code-generation prompts and,
 when enabled, are sent to OpenRouter for embeddings. Therefore session analysis
 and memory use may send non-sensitive conversation content and memory
 titles/content to the configured provider; do not save or discuss sensitive
@@ -127,8 +133,8 @@ warning-only mode as meeting the memory acceptance criterion.
   automatic provider or model fallback.
 - `production_mock` performs no network calls and does not provide real
   generation. Its versioned fixtures are used by local contract tests only.
-- The service can propose indicator changes, interpret playback controls locally
-  (including bounded typo correction and batch percentages), use a
+- The service can propose indicator and strategy changes, interpret playback
+  controls locally (including bounded typo correction and batch percentages), use a
   message-only model classifier for unclear playback-like requests, route valid
   controls to Master, answer backtest-status questions through a local read-only
   Master query (without sending status, market data, or results to a provider),
@@ -137,15 +143,15 @@ warning-only mode as meeting the memory acceptance criterion.
   knowledge sources in SQLite/FTS5. User-curated memories are isolated in
   `bin/agent/memory/` and are retrieved separately from source knowledge.
 - Every operation first runs the structured `intent` subagent in its own Tokio
-  task. The Master then dispatches to the `status`, `playback`, or `indicators`
-  subagent, each implemented under `src/subagents/<name>/` and run as a separate
-  Tokio task. Intent routing stays local except for the existing message-only
+  task. The Master then dispatches to the `status`, `playback`, or `coding`
+  subagent under `src/subagents/`, each run as a separate Tokio task. Intent
+  routing stays local except for the existing message-only
   provider fallback for unclear playback-like requests; this avoids sending
   every prompt to a remote provider.
 - The UI applies an approved proposal after rechecking the workspace revision,
   file hash, Monaco model version, ranges, and expected text. Apply saves and
   activates the revision; Undo asks Master to reactivate the prior revision.
-- Indicator proposals are validated by the local Engine before they are shown
+- Indicator and strategy proposals are validated by the local Engine before they are shown
   for approval. Failed diagnostics are sent back to the generator for repair and
   revalidation, without saving candidate code to the workspace. The operation's
   configured deadline bounds the retry loop; an unvalidated candidate is never
@@ -155,11 +161,10 @@ warning-only mode as meeting the memory acceptance criterion.
   demonstrate runtime correctness.
 
 The enterprise provider contract is not available, so no production AI adapter
-is enabled. Point edits to `strategy.ts`, production same-origin proxying, and a
-general-purpose multilingual playback classifier remain outside this
-integration. For an unclear playback-like request, the agent uses message-only
-model classification; if the provider is unavailable or confidence is low, it
-asks for clarification. It never routes a playback request to the indicator
+is enabled. Production same-origin proxying and a general-purpose multilingual
+playback classifier remain outside this integration. For an unclear
+playback-like request, the agent uses message-only model classification; if the provider is unavailable or confidence is low, it
+asks for clarification. It never routes a playback request to the code
 generator.
 
 ## Checks

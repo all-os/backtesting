@@ -1,4 +1,4 @@
-import type { WorkspaceDraft } from "@/services/workspace";
+import type { WorkspaceDraft, WorkspaceFileId } from "@/services/workspace";
 
 export type AgentProposal = {
   proposal_id: string;
@@ -178,21 +178,22 @@ export async function createAgentOperation(
   message: string,
   locale: string,
   draft: WorkspaceDraft,
-  indicatorContent: string,
-  monacoVersion: number,
+  editorFiles: Array<{
+    id: WorkspaceFileId;
+    content: string;
+    monacoVersion: number;
+  }>,
 ): Promise<{ operation_id: string }> {
   const sessionId = await ensureAgentSession();
   const snapshot = {
     workspace_revision: draft.workspace_revision,
-    files: [
-      {
-        path: "indicators.ts",
-        content: indicatorContent,
-        sha256: await sha256(indicatorContent),
-        monaco_version: monacoVersion,
-        dirty: indicatorContent !== draft.indicators,
-      },
-    ],
+    files: await Promise.all(editorFiles.map(async (file) => ({
+      path: file.id === "indicators" ? "indicators.ts" : "strategy.ts",
+      content: file.content,
+      sha256: await sha256(file.content),
+      monaco_version: file.monacoVersion,
+      dirty: file.content !== draft[file.id],
+    }))),
   };
   return requestAgentJson("/agent/v1/operations", {
     method: "POST",

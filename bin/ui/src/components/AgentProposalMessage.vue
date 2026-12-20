@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import AgentProposalPreview from "@/components/AgentProposalPreview.vue";
 import type { AgentProposal } from "@/services/agent";
 
-defineProps<{
+const props = defineProps<{
   proposal: AgentProposal;
+  targetFile: "indicators" | "strategy";
   source: string;
   pending?: boolean;
   cancelDisabled?: boolean;
@@ -18,6 +19,11 @@ defineProps<{
 }>();
 
 const previewAvailable = ref(false);
+const canReview = computed(
+  () =>
+    Boolean(props.source) &&
+    (props.targetFile === "strategy" || previewAvailable.value),
+);
 
 const emit = defineEmits<{
   "view-in-code": [];
@@ -32,14 +38,25 @@ const emit = defineEmits<{
   <div class="agent-proposal-message">
     <div class="proposal-message-heading">
       <div class="proposal-message-copy">
-        <p class="proposal-message-title">Propuesta de indicadores</p>
+        <p class="proposal-message-title">
+          {{ targetFile === "strategy" ? "Propuesta de estrategia" : "Propuesta de indicadores" }}
+        </p>
         <p class="proposal-message-summary">{{ proposal.summary }}</p>
       </div>
     </div>
     <AgentProposalPreview
+      v-if="targetFile === 'indicators'"
       :source="source"
       :expected-revision="proposal.base_revision"
       @availability-change="previewAvailable = $event"
+    />
+    <UAlert
+      v-else
+      color="info"
+      variant="subtle"
+      icon="i-lucide-shield-check"
+      title="Comprobación estática completada"
+      description="La estrategia pasó la validación TypeScript del Engine. La comprobación de comportamiento requiere ejecutar un backtest después de aplicarla."
     />
     <div class="proposal-message-actions">
       <UButton
@@ -48,7 +65,7 @@ const emit = defineEmits<{
         color="neutral"
         variant="outline"
         icon="i-lucide-code-xml"
-        :disabled="!source || !previewAvailable"
+        :disabled="!source"
         @click="emit('view-in-code')"
       >
         Code
@@ -59,7 +76,7 @@ const emit = defineEmits<{
           size="xs"
           color="neutral"
           variant="ghost"
-          :disabled="cancelDisabled || !previewAvailable"
+          :disabled="cancelDisabled || !canReview"
           @click="emit('cancel-proposal')"
         >
           Cancel
@@ -68,7 +85,7 @@ const emit = defineEmits<{
           type="button"
           size="xs"
           color="primary"
-          :disabled="applyDisabled || !previewAvailable"
+          :disabled="applyDisabled || !canReview"
           @click="emit('apply-proposal')"
         >
           Apply

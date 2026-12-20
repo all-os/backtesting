@@ -17,6 +17,8 @@ const CONSENT_REMOVAL_MIGRATION: &str =
 const SESSION_MIGRATION: &str = include_str!("../migrations/0004_agent_sessions.sql");
 const SESSION_TRANSCRIPTS_MIGRATION: &str =
     include_str!("../migrations/0005_session_transcripts.sql");
+const ENGINE_ARCHITECTURE_MIGRATION: &str =
+    include_str!("../migrations/0006_engine_architecture.sql");
 const MAX_SESSIONS: i64 = 100;
 
 #[derive(Clone)]
@@ -847,6 +849,38 @@ impl Store {
         Ok(())
     }
 
+    pub fn engine_architecture_summary(&self) -> Result<Option<(String, String)>> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT source_sha256, summary
+                 FROM engine_architecture_summary WHERE singleton=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .context("could not read Engine architecture summary")
+    }
+
+    pub fn save_engine_architecture_summary(
+        &self,
+        source_sha256: &str,
+        summary: &str,
+    ) -> Result<()> {
+        self.ensure_capacity(summary.len().saturating_mul(3).saturating_add(4096) as u64)?;
+        let connection = self.lock()?;
+        connection.execute(
+            "INSERT INTO engine_architecture_summary(singleton, source_sha256, summary, analyzed_at)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(singleton) DO UPDATE SET
+               source_sha256=excluded.source_sha256,
+               summary=excluded.summary,
+               analyzed_at=excluded.analyzed_at",
+            params![source_sha256, summary, unix_now()],
+        )?;
+        Ok(())
+    }
+
     pub fn index_knowledge(
         &self,
         path: &str,
@@ -995,10 +1029,10 @@ impl Store {
 
 fn migrate(connection: Connection, path: &Path) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version > 5 {
+    if version > 6 {
         bail!("database schema version {version} is newer than this binary; refusing downgrade");
     }
-    let backup_path = if version > 0 && version < 5 {
+    let backup_path = if version > 0 && version < 6 {
         Some(backup_path(path))
     } else {
         None
@@ -1030,6 +1064,10 @@ fn migrate(connection: Connection, path: &Path) -> Result<()> {
     let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version == 4 {
         connection.execute_batch(SESSION_TRANSCRIPTS_MIGRATION)?;
+    }
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version == 5 {
+        connection.execute_batch(ENGINE_ARCHITECTURE_MIGRATION)?;
     }
     if let Some(backup_path) = backup_path {
         drop(connection);
@@ -1303,7 +1341,7 @@ mod tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         let consent_tables: usize = conn
             .query_row(
                 "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='remote_consents'",
@@ -1320,6 +1358,15 @@ mod tests {
             )
             .unwrap();
         assert_eq!(session_tables, 1);
+        let architecture_tables: usize = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master
+                 WHERE type='table' AND name='engine_architecture_summary'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(architecture_tables, 1);
         drop(conn);
         drop(store);
         remove_database_files(&temp);
@@ -1346,9 +1393,36 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
         assert_eq!(consent_tables, 0);
         drop(connection);
+        drop(store);
+        remove_database_files(&temp);
+    }
+
+    #[test]
+    fn engine_architecture_summary_is_replaced_by_a_new_source_hash() {
+        let temp = std::env::temp_dir().join(format!(
+            "agent-architecture-{}.sqlite3",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&temp, 4_194_304, 64 * 1024 * 1024).unwrap();
+        let first_hash = "a".repeat(64);
+        let second_hash = "b".repeat(64);
+        store
+            .save_engine_architecture_summary(&first_hash, "First architecture summary.")
+            .unwrap();
+        assert_eq!(
+            store.engine_architecture_summary().unwrap(),
+            Some((first_hash, "First architecture summary.".to_owned()))
+        );
+        store
+            .save_engine_architecture_summary(&second_hash, "Updated architecture summary.")
+            .unwrap();
+        assert_eq!(
+            store.engine_architecture_summary().unwrap(),
+            Some((second_hash, "Updated architecture summary.".to_owned()))
+        );
         drop(store);
         remove_database_files(&temp);
     }

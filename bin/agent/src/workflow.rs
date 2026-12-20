@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::{
     config::Config,
     engine_validation,
-    provider::ProviderError,
+    provider::{ProviderError, SourceKind},
     store::{OperationErrorRow, Store},
     subagents,
     subagents::intent::IntentAnalysis,
@@ -378,7 +378,7 @@ async fn run_generation(
             "editor_snapshot_required",
             localize(
                 &request.locale,
-                "Open indicators.ts in the editor and provide its current snapshot before requesting a proposal.",
+                "Open the source file to edit and provide its current snapshot before requesting a proposal.",
             ),
             false,
         ));
@@ -390,54 +390,90 @@ async fn run_generation(
             false,
         ));
     }
-    let Some(file) = snapshot
-        .files
-        .iter()
-        .find(|file| file.path == "indicators.ts")
-    else {
+    let Some(source_kind) = source_kind_for_snapshot(&snapshot.files) else {
         return Ok(WorkflowOutcome::failed(
-            "indicator_file_required",
+            "source_file_required",
             localize(
                 &request.locale,
-                "The editor snapshot must include indicators.ts.",
+                "Provide the source file to edit. For strategy requests, include indicators.ts as read-only context.",
             ),
             false,
         ));
     };
-    if file.content.len() > config.knowledge.max_source_bytes_per_file
-        || !validate_sha256(&file.sha256)
-        || sha256_hex(file.content.as_bytes()) != file.sha256
-        || file.monaco_version == 0
-    {
+    let Some(file) = snapshot
+        .files
+        .iter()
+        .find(|file| file.path == source_kind.path())
+    else {
         return Ok(WorkflowOutcome::failed(
-            "invalid_editor_snapshot",
+            "source_file_required",
             localize(
                 &request.locale,
-                "The indicators.ts editor snapshot failed its integrity checks.",
+                "The editor snapshot must include the source file being edited.",
             ),
             false,
         ));
+    };
+    for snapshot_file in &snapshot.files {
+        if snapshot_file.content.len() > config.knowledge.max_source_bytes_per_file
+            || !validate_sha256(&snapshot_file.sha256)
+            || sha256_hex(snapshot_file.content.as_bytes()) != snapshot_file.sha256
+            || snapshot_file.monaco_version == 0
+        {
+            return Ok(WorkflowOutcome::failed(
+                "invalid_editor_snapshot",
+                localize(
+                    &request.locale,
+                    "An editor source snapshot failed its integrity checks.",
+                ),
+                false,
+            ));
+        }
+        if contains_secret_material(&snapshot_file.content) {
+            return Ok(WorkflowOutcome::failed(
+                "possible_secret_in_source",
+                localize(
+                    &request.locale,
+                    "A likely credential was detected in the editor source; it was not sent.",
+                ),
+                false,
+            ));
+        }
     }
-    if contains_secret_material(&file.content) {
-        return Ok(WorkflowOutcome::failed(
-            "possible_secret_in_source",
-            localize(
-                &request.locale,
-                "A likely credential was detected in indicators.ts; the source was not sent.",
-            ),
-            false,
-        ));
-    }
+    let companion_indicators = if source_kind == SourceKind::Strategy {
+        snapshot
+            .files
+            .iter()
+            .find(|snapshot_file| snapshot_file.path == "indicators.ts")
+            .map(|snapshot_file| snapshot_file.content.clone())
+    } else {
+        None
+    };
     store.update_stage(operation_id, "knowledge", 25)?;
     let fragments = store.search_knowledge(
         &request.message,
         config.knowledge.max_retrieved_fragments,
         config.knowledge.max_fragment_bytes,
     )?;
-    let fragments: Vec<String> = fragments
+    let mut fragments: Vec<String> = fragments
         .into_iter()
         .filter(|fragment| !contains_secret_material(fragment))
         .collect();
+    match subagents::engine_architecture::current_summary(store) {
+        Ok(Some((source_hash, summary))) => {
+            fragments.truncate(config.knowledge.max_retrieved_fragments.saturating_sub(1));
+            fragments.insert(
+                0,
+                format!("[Engine architecture summary; source SHA-256 {source_hash}]\n{summary}"),
+            );
+        }
+        Ok(None) => {}
+        Err(_) => {
+            eprintln!(
+                "Engine architecture summary is unavailable; using retrieved source fragments"
+            )
+        }
+    }
     let memories = memory_agent
         .retrieve(&config.memory, &request.message)
         .await;
@@ -491,11 +527,12 @@ async fn run_generation(
             (50 + validation_attempt.saturating_mul(15).min(45)) as u8,
         )?;
         let mut tasks = JoinSet::new();
-        subagents::indicators::spawn_generate(
+        subagents::coding::spawn_generate(
             &mut tasks,
             config_provider.clone(),
             api_key.clone(),
             request_id.clone(),
+            source_kind,
             locale.clone(),
             current_backtest.map_or_else(
                 || "The current backtest state could not be queried.".to_owned(),
@@ -516,6 +553,7 @@ async fn run_generation(
             base_content.clone(),
             base_content_hash.clone(),
             monaco_version,
+            companion_indicators.clone(),
             candidate_content.clone(),
             validation_errors.clone(),
             fragments.clone(),
@@ -537,8 +575,8 @@ async fn run_generation(
                     Some(Ok(Err(error))) => return Ok(provider_failure(&request.locale, error)),
                     Some(Err(_)) | None => {
                         return Ok(WorkflowOutcome::failed(
-                            "indicator_subagent_failed",
-                            localize(&request.locale, "The indicator assistant could not complete the request."),
+                            "coding_subagent_failed",
+                            localize(&request.locale, "The code assistant could not complete the request."),
                             true,
                         ));
                     }
@@ -562,7 +600,7 @@ async fn run_generation(
                 "provider_output_invalid",
                 localize(
                     &request.locale,
-                    "The indicator assistant returned a proposal without candidate source.",
+                    "The code assistant returned a proposal without candidate source.",
                 ),
                 false,
             ));
@@ -572,7 +610,7 @@ async fn run_generation(
                 "provider_output_invalid",
                 localize(
                     &request.locale,
-                    "The generated indicator exceeds the configured source size limit.",
+                    "The generated source exceeds the configured source size limit.",
                 ),
                 false,
             ));
@@ -601,10 +639,12 @@ async fn run_generation(
                     false,
                 ));
             }
-            validation = engine_validation::validate_indicator_candidate(
+            validation = engine_validation::validate_candidate(
                 &config.engine,
                 &workspace_revision,
+                source_kind,
                 &next_candidate,
+                companion_indicators.as_deref(),
             ) => validation,
         };
         let validation = match validation {
@@ -623,16 +663,30 @@ async fn run_generation(
             }
         };
         if validation.valid {
-            let message = if request.locale.to_lowercase().starts_with("es") {
-                format!(
-                    "{}\nEl código pasó la comprobación estática de TypeScript. Revisa la vista previa antes de aplicarlo. ¿Quieres que lo aplique?",
-                    proposal.summary
-                )
+            let message = if source_kind == SourceKind::Strategy {
+                if request.locale.to_lowercase().starts_with("es") {
+                    format!(
+                        "{}\nLa estrategia pasó la comprobación estática de TypeScript. Revisa el código; después de aplicarla, ejecuta un backtest para comprobar su comportamiento. ¿Quieres que la aplique?",
+                        proposal.summary
+                    )
+                } else {
+                    format!(
+                        "{}\nThe strategy passed the Engine's static TypeScript check. Review the code, then run a backtest after applying it to verify behavior. Do you want me to apply it?",
+                        proposal.summary
+                    )
+                }
             } else {
-                format!(
-                    "{}\nThe code passed the Engine's static TypeScript check. Review the preview before applying it. Do you want me to apply it?",
-                    proposal.summary
-                )
+                if request.locale.to_lowercase().starts_with("es") {
+                    format!(
+                        "{}\nEl código pasó la comprobación estática de TypeScript. Revisa la vista previa antes de aplicarlo. ¿Quieres que lo aplique?",
+                        proposal.summary
+                    )
+                } else {
+                    format!(
+                        "{}\nThe code passed the Engine's static TypeScript check. Review the preview before applying it. Do you want me to apply it?",
+                        proposal.summary
+                    )
+                }
             };
             let value = json!({
                 "kind": "proposal",
@@ -659,21 +713,25 @@ async fn run_generation(
                 "engine_validation_failed",
                 localize(
                     &request.locale,
-                    "Engine rejected the indicator but returned diagnostics that cannot be safely used for an automatic repair.",
+                    "Engine rejected the source but returned diagnostics that cannot be safely used for an automatic repair.",
                 ),
                 false,
             ));
         }
+        let other_path = match source_kind {
+            SourceKind::Indicator => "strategy.ts",
+            SourceKind::Strategy => "indicators.ts",
+        };
         if validation
             .errors
             .iter()
-            .any(|error| error.contains("strategy.ts") || error.starts_with("Aggregator:"))
+            .any(|error| error.contains(other_path) || error.starts_with("Aggregator:"))
         {
             return Ok(WorkflowOutcome::failed(
                 "workspace_validation_failed",
                 localize(
                     &request.locale,
-                    "Engine found validation errors outside indicators.ts; fix the strategy or timeframe configuration before requesting this indicator again.",
+                    "Engine found validation errors outside the proposed file; fix the companion source or timeframe configuration before requesting another proposal.",
                 ),
                 false,
             ));
@@ -681,6 +739,20 @@ async fn run_generation(
         candidate_content = next_candidate;
         validation_errors = validation.errors;
         validation_attempt = validation_attempt.saturating_add(1);
+    }
+}
+
+fn source_kind_for_snapshot(files: &[EditorFile]) -> Option<SourceKind> {
+    match files {
+        [file] if file.path == "indicators.ts" => Some(SourceKind::Indicator),
+        [file] if file.path == "strategy.ts" => Some(SourceKind::Strategy),
+        [first, second]
+            if [first.path.as_str(), second.path.as_str()].contains(&"indicators.ts")
+                && [first.path.as_str(), second.path.as_str()].contains(&"strategy.ts") =>
+        {
+            Some(SourceKind::Strategy)
+        }
+        _ => None,
     }
 }
 
@@ -696,20 +768,29 @@ fn localize(locale: &str, english: &str) -> String {
     if locale.to_lowercase().starts_with("es") {
         match english {
             "Operation cancelled." => "Operación cancelada.".to_owned(),
+            "Provide the source file to edit. For strategy requests, include indicators.ts as read-only context." => {
+                "Indica el archivo que quieres editar. Para estrategias, incluye indicators.ts como contexto de solo lectura.".to_owned()
+            }
+            "An editor source snapshot failed its integrity checks." => {
+                "La captura del código del editor no superó las comprobaciones de integridad.".to_owned()
+            }
+            "A likely credential was detected in the editor source; it was not sent." => {
+                "Se detectó una posible credencial en el código del editor; no se envió.".to_owned()
+            }
             "A likely credential was detected in the generated candidate; it was not validated or sent for another repair." => {
                 "Se detectó una posible credencial en el código generado; no se validó ni se envió para otra corrección.".to_owned()
             }
-            "The indicator assistant returned a proposal without candidate source." => {
-                "El asistente de indicadores devolvió una propuesta sin código candidato.".to_owned()
+            "The code assistant returned a proposal without candidate source." => {
+                "El asistente de código devolvió una propuesta sin código candidato.".to_owned()
             }
-            "The generated indicator exceeds the configured source size limit." => {
-                "El indicador generado supera el límite de tamaño configurado.".to_owned()
+            "The generated source exceeds the configured source size limit." => {
+                "El código generado supera el límite de tamaño configurado.".to_owned()
             }
-            "Engine rejected the indicator but returned diagnostics that cannot be safely used for an automatic repair." => {
-                "El Engine rechazó el indicador, pero devolvió diagnósticos que no se pueden usar de forma segura para corregirlo automáticamente.".to_owned()
+            "Engine rejected the source but returned diagnostics that cannot be safely used for an automatic repair." => {
+                "El Engine rechazó el código, pero devolvió diagnósticos que no se pueden usar de forma segura para corregirlo automáticamente.".to_owned()
             }
-            "Engine found validation errors outside indicators.ts; fix the strategy or timeframe configuration before requesting this indicator again." => {
-                "El Engine encontró errores de validación fuera de indicators.ts; corrige la estrategia o la configuración de timeframes antes de volver a pedir este indicador.".to_owned()
+            "Engine found validation errors outside the proposed file; fix the companion source or timeframe configuration before requesting another proposal." => {
+                "El Engine encontró errores fuera del archivo propuesto; corrige el código de contexto o la configuración de timeframes antes de pedir otra propuesta.".to_owned()
             }
             "Speed must be between 1 and 100." => {
                 "La velocidad debe estar entre 1 y 100.".to_owned()
@@ -786,4 +867,44 @@ pub fn validate_request(request: &OperationRequest, max_message_bytes: usize) ->
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor_file(path: &str) -> EditorFile {
+        let content = format!("source for {path}");
+        EditorFile {
+            path: path.to_owned(),
+            sha256: sha256_hex(content.as_bytes()),
+            content,
+            monaco_version: 1,
+            dirty: false,
+        }
+    }
+
+    #[test]
+    fn source_snapshot_selects_only_the_file_to_edit() {
+        assert_eq!(
+            source_kind_for_snapshot(&[editor_file("indicators.ts")]),
+            Some(SourceKind::Indicator),
+        );
+        assert_eq!(
+            source_kind_for_snapshot(&[editor_file("strategy.ts")]),
+            Some(SourceKind::Strategy),
+        );
+        assert_eq!(
+            source_kind_for_snapshot(&[editor_file("strategy.ts"), editor_file("indicators.ts"),]),
+            Some(SourceKind::Strategy),
+        );
+        assert_eq!(
+            source_kind_for_snapshot(&[
+                editor_file("indicators.ts"),
+                editor_file("strategy.ts"),
+                editor_file("extra.ts"),
+            ]),
+            None,
+        );
+    }
 }

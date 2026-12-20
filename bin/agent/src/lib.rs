@@ -73,6 +73,7 @@ pub async fn run() -> Result<()> {
             eprintln!("local knowledge indexing failed; generation will have reduced context")
         }
     }
+    subagents::engine_architecture::spawn(Arc::new(config.clone()), store.clone());
     let maintenance_store = store.clone();
     subagents::spawn_expired_cleanup(maintenance_store, metadata_retention_days);
     memory_agent.spawn_observer(Arc::new(config.clone()), store.clone());
