@@ -1312,10 +1312,6 @@ function getProgressStageLabel(stage: ProgressStage): string {
             :items="workflowModeItems"
             :disabled="isStreaming"
           />
-          <p v-if="mode === 'quick_edit'" class="quick-edit-disclosure">
-            Quick Edit sends the current editor source to the configured OpenCode model.
-            The original file is not changed.
-          </p>
         </template>
         <template #footer>
           <UChatPromptSubmit
@@ -1718,13 +1714,6 @@ function getProgressStageLabel(stage: ProgressStage): string {
 
 .agent-chat-mode {
   align-self: flex-start;
-}
-
-.quick-edit-disclosure {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 10px;
-  line-height: 1.4;
 }
 
 .agent-chat-prompt :deep([data-slot='header']) {
