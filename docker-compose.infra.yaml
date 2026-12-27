@@ -20,7 +20,31 @@ services:
       - redis_data:/data
 
     networks:
-      - nats_network
+      - backtest_network
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-backtest}
+      POSTGRES_USER: ${POSTGRES_USER:-backtest}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+
+    ports:
+      - "127.0.0.1:5432:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+    networks:
+      - backtest_network
 
   nats:
     image: nats:2.11
@@ -40,12 +64,13 @@ services:
       - ./nats-server.conf:/etc/nats/nats-server.conf:ro
 
     networks:
-      - nats_network
+      - backtest_network
 
 volumes:
   redis_data:
+  postgres_data:
   nats_data:
 
 networks:
-  nats_network:
+  backtest_network:
     driver: bridge
