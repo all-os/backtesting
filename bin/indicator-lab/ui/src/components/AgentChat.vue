@@ -201,6 +201,7 @@ onMounted(() => {
   restoreChats()
   restorePromptHistory()
   void checkAgentHealth()
+  window.addEventListener('keydown', handleGlobalKeydown)
   window.addEventListener('pagehide', flushPromptHistorySave)
   healthPollInterval = window.setInterval(() => {
     void checkAgentHealth()
@@ -212,6 +213,7 @@ onBeforeUnmount(() => {
   if (healthPollInterval !== undefined) window.clearInterval(healthPollInterval)
   healthRequest?.abort()
   healthRequest = undefined
+  window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('pagehide', flushPromptHistorySave)
   flushPromptHistorySave()
 })
@@ -480,6 +482,24 @@ function handlePromptKeydown(event: KeyboardEvent): void {
 
   input.value = promptHistory.value[promptHistoryIndex.value] ?? ''
   setPromptCaret(textarea, input.value.length)
+}
+
+function handleGlobalKeydown(event: KeyboardEvent): void {
+  if (
+    event.key !== 'Escape' ||
+    event.isComposing ||
+    event.defaultPrevented ||
+    isHistoryOpen.value ||
+    isHealthModalOpen.value ||
+    !isStreaming.value ||
+    !isStopAvailable.value ||
+    isStopping.value
+  ) {
+    return
+  }
+
+  event.preventDefault()
+  void stopAgent()
 }
 
 function resetPromptHistoryNavigation(): void {
