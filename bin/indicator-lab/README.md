@@ -17,7 +17,7 @@ Before running the agent, install the compiler and local chart-generator
 dependencies:
 
 ```sh
-npm --prefix open-charts install
+npm --prefix ../open-charts install
 npm --prefix compiler install
 ```
 
@@ -124,7 +124,7 @@ translation, and `specIndicator` stages. After the specification is saved,
 into one `contract.ts` module. Quick Edit uses the same configured OpenCode
 Server/model to make a focused change to an imported standalone contract. The
 root `opencode.json` registers the `open-charts-generator` skill from
-`open-charts/.agents/skills`; only the `contractBuilder` and Quick Edit sessions
+`../open-charts/.agents/skills`; only the `contractBuilder` and Quick Edit sessions
 are allowed to load that skill. These are separate OpenCode integrations: the
 server uses the OpenCode CLI's local
 provider configuration, not `OPENCODE_API_KEY` from the inference connector.

@@ -23,9 +23,12 @@ pub(crate) enum CompilerOutcome {
 }
 
 pub(crate) async fn build_open_charts_package(compiler_directory: &Path) -> Result<()> {
-    let open_charts_directory = compiler_directory
+    let indicator_lab_directory = compiler_directory
         .parent()
-        .context("the /compiler directory has no project parent")?
+        .context("the /compiler directory has no project parent")?;
+    let open_charts_directory = indicator_lab_directory
+        .parent()
+        .context("the /indicator-lab directory has no bin parent")?
         .join("open-charts");
     if !open_charts_directory.is_dir() {
         bail!("the local open-charts package is not available");
