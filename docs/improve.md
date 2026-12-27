@@ -143,14 +143,14 @@ and before switching chats.
 
 - Load the script list from the user service on startup.
 - If no scripts exist, show a clear empty state and a **New Script** action.
+- If scripts exist, select the most recently updated script by default.
 - Creating a script requires a name; a blank source is allowed.
 - Add script selection, create, rename, and delete actions near the editor.
 - Autosave changes to the selected script after a short debounce; retain
   Ctrl/Cmd+S as an explicit save action.
 - Show loading, saving, saved, conflict, and error states. Never report a script
   as saved until the server confirms the update.
-- Keep the selected script ID in browser storage only if useful. Do not store or
-  restore script source there.
+- Do not store the selected script ID or script source in browser storage.
 
 ### AI chat
 
