@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import * as monaco from 'monaco-editor/editor/editor.api.js'
-import 'monaco-editor/languages/definitions/typescript/register.js'
-import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker'
-import '../../node_modules/monaco-editor/min/vs/editor/editor.main.css'
+import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js'
+import 'monaco-editor/esm/vs/basic-languages/typescript/typescript.contribution.js'
+import 'monaco-editor/esm/vs/language/typescript/monaco.contribution.js'
+import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker'
+import TypeScriptWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker.js?worker'
 
 const props = defineProps<{
   modelValue: string
@@ -64,8 +65,15 @@ async function importFile(event: Event): Promise<void> {
   }
 }
 
-self.MonacoEnvironment = {
-  getWorker: () => new EditorWorker(),
+const monacoEnvironment = self as typeof self & {
+  MonacoEnvironment?: monaco.Environment
+}
+
+monacoEnvironment.MonacoEnvironment = {
+  getWorker: (_workerId, label) =>
+    label === 'typescript' || label === 'javascript'
+      ? new TypeScriptWorker()
+      : new EditorWorker(),
 }
 
 onMounted(() => {
