@@ -11,17 +11,6 @@ import EditorWorkspace from './components/EditorWorkspace.vue'
 </template>
 
 <style>
-:root {
-  color-scheme: dark;
-  --app-background: #090a0b;
-  --workspace-background: #111214;
-  --surface-raised: #17191d;
-  --border-subtle: #2b2e33;
-  --text-primary: #e7e8ea;
-  --text-muted: #9b9ea3;
-  --accent: #c4c7cc;
-}
-
 * {
   box-sizing: border-box;
 }

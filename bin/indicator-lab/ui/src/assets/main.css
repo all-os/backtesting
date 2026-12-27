@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
+@import "./theme.css";
 
 :root {
   --panel-header-height: 40px;
