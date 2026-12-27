@@ -1205,16 +1205,16 @@ fn builder_permissions(
             permission("read", &output_absolute, "allow"),
             permission(
                 "read",
-                "../open-charts/.agents/skills/open-charts-generator/**",
+                "../../open-charts/.agents/skills/open-charts-generator/**",
                 "allow",
             ),
-            permission("read", "compiler/CustomDrawContext.md", "allow"),
+            permission("read", "../compiler/CustomDrawContext.md", "allow"),
             permission(
                 "glob",
-                "../open-charts/.agents/skills/open-charts-generator/**",
+                "../../open-charts/.agents/skills/open-charts-generator/**",
                 "allow",
             ),
-            permission("glob", "compiler/CustomDrawContext.md", "allow"),
+            permission("glob", "../compiler/CustomDrawContext.md", "allow"),
             permission("glob", &format!("{relative_output}/**"), "allow"),
             permission("edit", "*", "deny"),
             permission("edit", &output_relative, "allow"),
@@ -1970,17 +1970,17 @@ mod tests {
         }));
         assert!(quick_edit_permissions.iter().any(|rule| {
             rule.action == "read"
-                && rule.resource == "../open-charts/.agents/skills/open-charts-generator/**"
+                && rule.resource == "../../open-charts/.agents/skills/open-charts-generator/**"
                 && rule.effect == "allow"
         }));
         assert!(quick_edit_permissions.iter().any(|rule| {
             rule.action == "glob"
-                && rule.resource == "../open-charts/.agents/skills/open-charts-generator/**"
+                && rule.resource == "../../open-charts/.agents/skills/open-charts-generator/**"
                 && rule.effect == "allow"
         }));
         assert!(quick_edit_permissions.iter().any(|rule| {
             rule.action == "read"
-                && rule.resource == "compiler/CustomDrawContext.md"
+                && rule.resource == "../compiler/CustomDrawContext.md"
                 && rule.effect == "allow"
         }));
     }

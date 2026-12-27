@@ -13,12 +13,15 @@ change to a standalone `contract.ts`. Prototype remains the default for CLI runs
   contract generation.
 - Node.js 22.14 or later and npm, for contract validation and the web UI.
 
+Run the commands below from `bin/indicator-lab/agent` unless a command
+specifies another directory.
+
 Before running the agent, install the compiler and local chart-generator
 dependencies:
 
 ```sh
-npm --prefix ../open-charts install
-npm --prefix compiler install
+npm --prefix ../../open-charts install
+npm --prefix ../compiler install
 ```
 
 ## Configuration
@@ -124,7 +127,7 @@ translation, and `specIndicator` stages. After the specification is saved,
 into one `contract.ts` module. Quick Edit uses the same configured OpenCode
 Server/model to make a focused change to an imported standalone contract. The
 root `opencode.json` registers the `open-charts-generator` skill from
-`../open-charts/.agents/skills`; only the `contractBuilder` and Quick Edit sessions
+`../../open-charts/.agents/skills`; only the `contractBuilder` and Quick Edit sessions
 are allowed to load that skill. These are separate OpenCode integrations: the
 server uses the OpenCode CLI's local
 provider configuration, not `OPENCODE_API_KEY` from the inference connector.
@@ -184,10 +187,10 @@ with an embedded copy of the `session.json` data, without a server or file picke
 ## UI chat
 
 Install the UI dependencies, then run the agent API and web interface in
-separate terminals from the repository root:
+separate terminals from the agent directory (`bin/indicator-lab/agent`):
 
 ```sh
-npm --prefix ui install
+npm --prefix ../ui install
 ```
 
 Terminal 1:
@@ -199,7 +202,7 @@ cargo run -- serve
 Terminal 2:
 
 ```sh
-npm --prefix ui run dev
+npm --prefix ../ui run dev
 ```
 
 Open `http://127.0.0.1:5173`. Chat requests run through the agent API on port

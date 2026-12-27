@@ -131,7 +131,7 @@ async fn build_inner(
     }
 
     let compiler_directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("compiler")
+        .join("../compiler")
         .canonicalize()
         .context("could not resolve the /compiler directory")?;
     let compiler_entrypoint = compiler_directory.join("compile-stdin.ts");
@@ -144,7 +144,7 @@ async fn build_inner(
     let implementation_relative = project_relative_path(&project_root, &implementation_directory)?;
     let contract_path = implementation_directory.join("contract.ts");
     let contract_relative = project_relative_path(&project_root, &contract_path)?;
-    let compiler_relative = project_relative_path(&project_root, &compiler_entrypoint)?;
+    let compiler_relative = "../compiler/compile-stdin.ts".to_owned();
 
     let mut compiler_diagnostics = Vec::new();
     let mut last_build: Option<OpenCodeBuildResult> = None;

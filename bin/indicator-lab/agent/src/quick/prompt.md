@@ -13,7 +13,7 @@ do not add local-file, Node.js, or unavailable runtime dependencies.
 Read `contract.input.ts` and the relevant `open-charts-generator` chart API guidance.
 If `contract.ts` already exists, read it and preserve the requested edit while correcting
 compiler-reported issues. If the contract uses custom drawing, also read
-`compiler/CustomDrawContext.md`. Write the complete edited source to the specified
+`../compiler/CustomDrawContext.md`. Write the complete edited source to the specified
 `contract.ts` path only. Never edit
 `contract.input.ts` or any other file. Do not use shell commands, browse external
 directories, or claim that compiler validation passed. The orchestrator validates the
