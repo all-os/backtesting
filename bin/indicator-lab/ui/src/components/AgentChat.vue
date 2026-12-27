@@ -1290,7 +1290,7 @@ function getProgressStageLabel(stage: ProgressStage): string {
         :disabled="isStreaming"
         color="neutral"
         variant="naked"
-        placeholder="Message the AI agent..."
+        placeholder="Message..."
         :autofocus="false"
         :rows="1"
         :maxrows="4"
@@ -1299,21 +1299,19 @@ function getProgressStageLabel(stage: ProgressStage): string {
         @submit="submitMessage"
       >
         <template #header>
-          <div class="agent-chat-mode">
-            <label class="agent-chat-mode-label" for="agent-workflow-mode">Mode</label>
-            <USelect
-              id="agent-workflow-mode"
-              v-model="mode"
-              class="agent-chat-mode-select"
-              size="xs"
-              color="neutral"
-              variant="outline"
-              value-key="value"
-              aria-label="Workflow mode"
-              :items="workflowModeItems"
-              :disabled="isStreaming"
-            />
-          </div>
+          <UToggleGroup
+            v-model="mode"
+            class="agent-chat-mode"
+            size="xs"
+            color="neutral"
+            active-color="neutral"
+            variant="outline"
+            active-variant="subtle"
+            attached
+            aria-label="Workflow mode"
+            :items="workflowModeItems"
+            :disabled="isStreaming"
+          />
           <p v-if="mode === 'quick_edit'" class="quick-edit-disclosure">
             Quick Edit sends the current editor source to the configured OpenCode model.
             The original file is not changed.
@@ -1719,18 +1717,7 @@ function getProgressStageLabel(stage: ProgressStage): string {
 }
 
 .agent-chat-mode {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.agent-chat-mode-label {
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.agent-chat-mode-select {
-  width: 150px;
+  align-self: flex-start;
 }
 
 .quick-edit-disclosure {

@@ -25,5 +25,6 @@ declare module 'vue' {
     UModal: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Modal.vue')['default']
     UPopover: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Popover.vue')['default']
     USelect: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Select.vue')['default']
+    UToggleGroup: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/ToggleGroup.vue')['default']
   }
 }
