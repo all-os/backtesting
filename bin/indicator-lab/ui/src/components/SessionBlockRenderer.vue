@@ -559,8 +559,8 @@ function requestMarkdownPreview(): void {
   width: fit-content;
   padding: 3px 7px;
   border-radius: 999px;
-  background: color-mix(in srgb, #91d4bd 12%, transparent);
-  color: #b6e4d4;
+  background: color-mix(in srgb, var(--status-success) 12%, transparent);
+  color: var(--status-success);
   font-size: 10px;
   font-weight: 600;
 }

@@ -9,6 +9,7 @@
   --text-primary: #e6e7e9;
   --text-muted: #a0a3a8;
   --accent: #c6c9ce;
+  --status-success: var(--ui-success);
 
   --ui-color-neutral-50: #f5f5f5;
   --ui-color-neutral-100: #e5e5e5;
