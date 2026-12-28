@@ -87,6 +87,7 @@ const isHealthModalOpen = ref(false)
 const isDiffReviewDrawerOpen = ref(false)
 const diffReview = ref<DiffReview | null>(null)
 const diffReviewError = ref('')
+const diffReviewTrigger = ref<HTMLElement | null>(null)
 const isMarkdownArtifactDrawerOpen = ref(false)
 const markdownArtifact = ref<MarkdownArtifact | null>(null)
 const markdownArtifactTrigger = ref<HTMLElement | null>(null)
@@ -1416,20 +1417,57 @@ function handleSessionBlockAction(
   }
 }
 
-function openMarkdownArtifact(artifact: MarkdownArtifact): void {
+function captureDrawerTrigger(): HTMLElement | null {
   const activeElement = document.activeElement
-  markdownArtifactTrigger.value =
-    activeElement instanceof HTMLElement ? activeElement : null
-  markdownArtifactTrigger.value?.blur()
+  const trigger =
+    activeElement instanceof HTMLElement && activeElement !== document.body
+      ? activeElement
+      : null
+  trigger?.blur()
+  return trigger
+}
+
+function openDrawerAfterClick(
+  trigger: HTMLElement | null,
+  open: () => void,
+): void {
+  window.requestAnimationFrame(() => {
+    if (trigger && document.activeElement === trigger) trigger.blur()
+    open()
+  })
+}
+
+function restoreDrawerTriggerFocus(trigger: HTMLElement | null): void {
+  if (!trigger) return
+
+  // Wait for UDrawer to remove its aria-hidden isolation before restoring focus.
+  window.requestAnimationFrame(() => {
+    if (
+      trigger.isConnected &&
+      !trigger.closest('[aria-hidden="true"], [inert], [hidden]')
+    ) {
+      trigger.focus()
+    }
+  })
+}
+
+function openMarkdownArtifact(artifact: MarkdownArtifact): void {
+  const trigger = captureDrawerTrigger()
+  markdownArtifactTrigger.value = trigger
   markdownArtifact.value = artifact
-  isMarkdownArtifactDrawerOpen.value = true
+
+  // The browser may restore pointer focus to the clicked button after its
+  // click handler. Blur it again after that default action, before UDrawer
+  // applies aria-hidden to the background.
+  openDrawerAfterClick(trigger, () => {
+    isMarkdownArtifactDrawerOpen.value = true
+  })
 }
 
 function restoreMarkdownArtifactFocus(): void {
   const trigger = markdownArtifactTrigger.value
   markdownArtifactTrigger.value = null
-
-  if (trigger?.isConnected) trigger.focus()
+  restoreDrawerTriggerFocus(trigger)
 }
 
 function openDiffReview(
@@ -1437,6 +1475,9 @@ function openDiffReview(
   sourcePart?: AgentMessage['parts'][number],
 ): void {
   if (typeof block.before !== 'string' || typeof block.after !== 'string') return
+
+  const trigger = captureDrawerTrigger()
+  diffReviewTrigger.value = trigger
 
   const actions = Array.isArray(block.actions) ? block.actions : []
   diffReview.value = {
@@ -1452,7 +1493,16 @@ function openDiffReview(
     sourcePart,
   }
   diffReviewError.value = ''
-  isDiffReviewDrawerOpen.value = true
+
+  openDrawerAfterClick(trigger, () => {
+    isDiffReviewDrawerOpen.value = true
+  })
+}
+
+function restoreDiffReviewFocus(): void {
+  const trigger = diffReviewTrigger.value
+  diffReviewTrigger.value = null
+  restoreDrawerTriggerFocus(trigger)
 }
 
 function applyDiffReview(): void {
@@ -1913,6 +1963,7 @@ function getProgressStageLabel(stage: string): string {
       :error="diffReviewError"
       @apply="applyDiffReview"
       @download="downloadDiffReview"
+      @after-leave="restoreDiffReviewFocus"
     />
 
     <MarkdownArtifactDrawer

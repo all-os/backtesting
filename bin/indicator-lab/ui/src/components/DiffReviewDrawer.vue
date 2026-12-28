@@ -16,7 +16,18 @@ const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{
   apply: []
   download: []
+  afterLeave: []
 }>()
+
+function focusDrawerControl(event: Event): void {
+  const drawer = event.target
+  if (!(drawer instanceof HTMLElement)) return
+
+  const closeButton =
+    drawer.querySelector<HTMLElement>('[data-slot="close"]') ??
+    drawer.querySelector<HTMLElement>('button:not([disabled])')
+  closeButton?.focus()
+}
 
 const diffRows = computed(() =>
   diffLines(props.before, props.after).map(({ type, value }) => ({
@@ -46,7 +57,9 @@ const canApplyChanges = computed(
     close
     title="Review code changes"
     description="Inspect the proposed code changes before applying them to the editor."
+    :content="{ onOpenAutoFocus: focusDrawerControl }"
     :ui="{ content: 'diff-review-drawer-content' }"
+    @after:leave="emit('afterLeave')"
   >
     <template #body>
       <div class="diff-review-drawer-body">

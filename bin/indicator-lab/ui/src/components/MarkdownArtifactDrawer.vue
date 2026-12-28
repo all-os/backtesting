@@ -14,6 +14,16 @@ const emit = defineEmits<{
   afterLeave: []
 }>()
 
+function focusDrawerControl(event: Event): void {
+  const drawer = event.target
+  if (!(drawer instanceof HTMLElement)) return
+
+  const closeButton =
+    drawer.querySelector<HTMLElement>('[data-slot="close"]') ??
+    drawer.querySelector<HTMLElement>('button:not([disabled])')
+  closeButton?.focus()
+}
+
 const renderedMarkdown = computed(() =>
   DOMPurify.sanitize(marked.parse(props.content, { async: false }), {
     USE_PROFILES: { html: true },
@@ -31,6 +41,7 @@ const renderedMarkdown = computed(() =>
     close
     :title="title"
     description="Rendered Markdown artifact."
+    :content="{ onOpenAutoFocus: focusDrawerControl }"
     :ui="{ content: 'markdown-artifact-drawer-content' }"
     @after:leave="emit('afterLeave')"
   >
