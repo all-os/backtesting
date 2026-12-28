@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { ChartDocument } from 'open-charts/generator'
 import {
   UserServiceError,
@@ -27,6 +27,9 @@ type CompileResponse =
 
 type SaveState = 'empty' | 'saved' | 'unsaved' | 'saving' | 'error' | 'conflict'
 type ScriptDialogMode = 'create' | 'rename'
+type PendingDiscardAction =
+  | { type: 'select-script'; scriptId: string }
+  | { type: 'create-script'; copyCurrentSource: boolean }
 
 const source = ref('')
 const quickEditApply = ref<{ source: string; id: number } | null>(null)
@@ -42,6 +45,8 @@ const isScriptBusy = ref(false)
 const scriptError = ref('')
 const isScriptDialogOpen = ref(false)
 const isDeleteDialogOpen = ref(false)
+const isDiscardChangesDialogOpen = ref(false)
+const pendingDiscardAction = ref<PendingDiscardAction | null>(null)
 const scriptDialogMode = ref<ScriptDialogMode>('create')
 const scriptNameInput = ref('')
 const scriptNameError = ref('')
@@ -69,11 +74,9 @@ const isNameValid = computed(
 
 let savedSource: string | null = null
 let selectedRevision = 0
-let saveTimeout: ReturnType<typeof setTimeout> | undefined
 let savePromise: Promise<boolean> | undefined
 let ignoreNextSourceChange = false
 let pendingCreateSource = ''
-let preserveUnsavedOnCreate = false
 
 onMounted(() => {
   void loadScripts()
@@ -84,18 +87,8 @@ watch(source, (value) => {
     ignoreNextSourceChange = false
     return
   }
-  if (!selectedScriptId.value || value === savedSource) return
-
-  saveState.value = 'unsaved'
-  if (saveTimeout) clearTimeout(saveTimeout)
-  saveTimeout = setTimeout(() => {
-    void persistSource()
-  }, 700)
-})
-
-onBeforeUnmount(() => {
-  if (saveTimeout) clearTimeout(saveTimeout)
-  if (source.value !== savedSource && selectedScriptId.value) void persistSource()
+  if (!selectedScriptId.value) return
+  saveState.value = value === savedSource ? 'saved' : 'unsaved'
 })
 
 async function loadScripts(): Promise<void> {
@@ -156,18 +149,50 @@ function setActiveScript(script: ScriptRecord | null): void {
 
 async function handleScriptSelection(id: string | undefined): Promise<void> {
   if (!id || id === selectedScriptId.value || isScriptBusy.value) return
-  if (!(await flushPendingSave())) return
+  if (source.value !== savedSource) {
+    pendingDiscardAction.value = { type: 'select-script', scriptId: id }
+    isDiscardChangesDialogOpen.value = true
+    return
+  }
   await loadScript(id)
 }
 
-function openCreateScript(copyCurrentSource = false, preserveUnsaved = false): void {
+function openCreateScript(copyCurrentSource = false): void {
+  if (
+    selectedScriptId.value &&
+    source.value !== savedSource &&
+    !copyCurrentSource
+  ) {
+    pendingDiscardAction.value = {
+      type: 'create-script',
+      copyCurrentSource,
+    }
+    isDiscardChangesDialogOpen.value = true
+    return
+  }
+  configureCreateScript(copyCurrentSource)
+}
+
+function configureCreateScript(copyCurrentSource: boolean): void {
   scriptDialogMode.value = 'create'
   scriptNameInput.value = ''
   scriptNameError.value = ''
   scriptError.value = ''
   pendingCreateSource = copyCurrentSource || !selectedScriptId.value ? source.value : ''
-  preserveUnsavedOnCreate = preserveUnsaved
   isScriptDialogOpen.value = true
+}
+
+async function confirmDiscardChanges(): Promise<void> {
+  const action = pendingDiscardAction.value
+  pendingDiscardAction.value = null
+  isDiscardChangesDialogOpen.value = false
+  if (!action) return
+
+  if (action.type === 'select-script') {
+    await loadScript(action.scriptId)
+    return
+  }
+  configureCreateScript(action.copyCurrentSource)
 }
 
 function openRenameScript(): void {
@@ -191,13 +216,6 @@ async function submitScriptDialog(): Promise<void> {
   scriptError.value = ''
   try {
     if (scriptDialogMode.value === 'create') {
-      if (
-        selectedScriptId.value &&
-        !preserveUnsavedOnCreate &&
-        !(await flushPendingSave())
-      ) {
-        return
-      }
       const created = await userService.createScript({ name, source: pendingCreateSource })
       upsertScript(created)
       setActiveScript(created)
@@ -205,13 +223,12 @@ async function submitScriptDialog(): Promise<void> {
     } else {
       const current = selectedScript.value
       if (!current) return
-      if (!(await flushPendingSave())) return
       const renamed = await userService.updateScript(current.id, {
         expectedRevision: selectedRevision,
         name,
       })
       upsertScript(renamed)
-      setActiveScript(renamed)
+      selectedRevision = renamed.revision
       status.value = `Renamed script to “${renamed.name}”.`
     }
     isScriptDialogOpen.value = false
@@ -232,7 +249,6 @@ async function deleteSelectedScript(): Promise<void> {
   isScriptBusy.value = true
   scriptError.value = ''
   try {
-    if (!(await flushPendingSave())) return
     await userService.deleteScript(current.id)
     scripts.value = scripts.value.filter((script) => script.id !== current.id)
     isDeleteDialogOpen.value = false
@@ -260,16 +276,7 @@ function saveSource(): void {
   void persistSource()
 }
 
-async function flushPendingSave(): Promise<boolean> {
-  if (saveTimeout) clearTimeout(saveTimeout)
-  saveTimeout = undefined
-  if (!selectedScriptId.value || source.value === savedSource) return true
-  return persistSource()
-}
-
 async function persistSource(): Promise<boolean> {
-  if (saveTimeout) clearTimeout(saveTimeout)
-  saveTimeout = undefined
   if (!selectedScriptId.value) {
     saveState.value = 'empty'
     return true
@@ -318,11 +325,7 @@ async function persistSource(): Promise<boolean> {
 
   const succeeded = await savePromise
   savePromise = undefined
-  if (!succeeded) return false
-  if (selectedScriptId.value === id && source.value !== savedSource) {
-    return persistSource()
-  }
-  return true
+  return succeeded
 }
 
 async function reloadSelectedScript(): Promise<void> {
@@ -331,7 +334,7 @@ async function reloadSelectedScript(): Promise<void> {
 }
 
 function saveAsNewScript(): void {
-  openCreateScript(true, true)
+  openCreateScript(true)
   scriptNameInput.value = selectedScript.value
     ? `${selectedScript.value.name} copy`
     : 'Script copy'
@@ -658,6 +661,32 @@ function errorMessage(error: unknown): string {
             @click="void deleteSelectedScript()"
           >
             Delete script
+          </UButton>
+        </div>
+      </template>
+    </UModal>
+
+    <UModal
+      v-model:open="isDiscardChangesDialogOpen"
+      title="Discard unsaved changes?"
+      description="Your edits have not been saved to the server."
+    >
+      <template #body>
+        <p class="delete-script-copy">
+          Continue without saving these changes?
+        </p>
+      </template>
+      <template #footer>
+        <div class="script-dialog-actions">
+          <UButton
+            color="neutral"
+            variant="outline"
+            @click="isDiscardChangesDialogOpen = false"
+          >
+            Keep editing
+          </UButton>
+          <UButton color="error" @click="void confirmDiscardChanges()">
+            Discard changes
           </UButton>
         </div>
       </template>
