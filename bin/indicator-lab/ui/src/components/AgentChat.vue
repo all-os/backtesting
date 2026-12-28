@@ -253,8 +253,10 @@ async function loadAgentManifest(): Promise<void> {
     }
     agentManifest.value = manifest
     if (!manifest.composer.modes.some((item) => item.id === mode.value)) {
-      const firstMode = manifest.composer.modes[0]
-      if (firstMode) mode.value = firstMode.id
+      const defaultMode =
+        manifest.composer.modes.find((item) => item.id === 'prototype') ??
+        manifest.composer.modes[0]
+      if (defaultMode) mode.value = defaultMode.id
     }
   } catch (error) {
     chatError.value = errorMessage(error)
