@@ -363,6 +363,13 @@ function requestMarkdownPreview(): void {
   column-gap: 6px;
 }
 
+.session-progress-icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+
 .session-progress-step strong {
   color: var(--text-muted);
   font-size: 10px;
