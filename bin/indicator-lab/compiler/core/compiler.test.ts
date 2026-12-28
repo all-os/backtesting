@@ -5,6 +5,7 @@ import {
   validateCalculationModule,
 } from "./compiler.js";
 import { createCompilerServer } from "../server.js";
+import { exampleContractSource } from "../examples.js";
 
 test("runs a contract and returns calculation outputs with a visual document", async () => {
   const logs: string[] = [];
@@ -43,6 +44,20 @@ test("runs a contract and returns calculation outputs with a visual document", a
   assert.equal(result.result.visual?.charts[0]?.series[0]?.type, "candles");
   assert.ok(logs.some((message) => message.includes("Executing run(context)")));
   assert.ok(logs.some((message) => message.includes("Validation succeeded")));
+});
+
+test("the compiler example is valid and returns the composite result", async () => {
+  const result = await compileContract(exampleContractSource);
+
+  assert.equal(result.ok, true, result.ok ? undefined : result.errors.join("\n"));
+  if (!result.ok) return;
+
+  assert.equal(result.result.schemaVersion, 1);
+  assert.equal(result.result.outputs.sma20?.values.length, 1_000);
+  assert.equal(result.result.outputs.sma20?.values[0], null);
+  assert.notEqual(result.result.outputs.sma20?.values[19], null);
+  assert.equal(result.result.visual?.charts[0]?.series[0]?.type, "line");
+  assert.equal(result.result.visual?.charts[0]?.series[0]?.data.length, 1_000);
 });
 
 test("compiles and validates every public ChartBuilder primitive", async () => {
