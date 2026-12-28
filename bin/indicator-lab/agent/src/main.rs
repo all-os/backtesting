@@ -5,6 +5,7 @@ mod contract_validation;
 mod prototype;
 mod quick;
 mod session;
+mod session_view;
 mod tools;
 mod workflow;
 
@@ -52,7 +53,12 @@ async fn main() -> Result<()> {
     let prompt = current_message.content.clone();
     let conversation_context = request.messages[..request.messages.len() - 1].to_vec();
     let request_mode = request.mode;
-    let contract_source = request.contract_source;
+    let contract_source = request
+        .inputs
+        .get("contract_source")
+        .cloned()
+        .or(request.contract_source);
+    let original_contract_source = contract_source.clone();
 
     let (stop_sender, mut stop_receiver) = watch::channel(false);
     tokio::spawn(async move {
@@ -230,6 +236,7 @@ async fn main() -> Result<()> {
                 session_id: session.id().to_owned(),
                 operation: api::RequestMode::Prototype,
                 source,
+                original_source: None,
                 contract_path: contract_path.to_string_lossy().replace('\\', "/"),
             }
         }
@@ -253,6 +260,7 @@ async fn main() -> Result<()> {
                 session_id: session.id().to_owned(),
                 operation: api::RequestMode::QuickEdit,
                 source,
+                original_source: original_contract_source,
                 contract_path: contract_path.to_string_lossy().replace('\\', "/"),
             }
         }

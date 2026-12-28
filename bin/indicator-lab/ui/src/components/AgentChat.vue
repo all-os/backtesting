@@ -1,24 +1,30 @@
 <script setup lang="ts">
 import { useClipboard } from '@vueuse/core'
-import { diffLines } from 'open-diff'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import {
+  agentService,
+  type AgentMode,
+  type AgentUiManifest,
+  type SessionSnapshot,
+  type SessionUpdate,
+} from '../services/agent'
 import {
   UserServiceError,
   userService,
   type AgentMessage,
   type ChatRecord,
   type ChatSummary,
-  type ProgressStage,
-  type ProgressStatus,
-  type WorkflowProgress,
+  type SessionViewBlock,
 } from '../services/user'
+import SessionBlockRenderer from './SessionBlockRenderer.vue'
 
 const PROMPT_HISTORY_STORAGE_KEY = 'indicator-agent.prompt-history.v1'
 const PENDING_CHAT_MESSAGE_STORAGE_KEY = 'indicator-agent.pending-chat-message.v1'
 const MAX_PROMPT_HISTORY = 50
+const allowedSessionActions = ['load_source', 'apply_edit', 'download']
 
 type ChatSaveState = 'saved' | 'unsaved' | 'saving' | 'error' | 'conflict'
-type ChatRetryAction = 'list' | 'more' | 'create' | 'open' | 'save' | 'send' | 'delete' | 'reload'
+type ChatRetryAction = 'list' | 'more' | 'create' | 'open' | 'save' | 'send' | 'delete' | 'reload' | 'resume'
 
 interface PendingChatMessage {
   chatId: string
@@ -28,40 +34,24 @@ interface PendingChatMessage {
 interface PendingAgentSend {
   chatId: string
   messageId: string
-  mode: 'prototype' | 'quick_edit'
-  contractSource?: string
+  mode: string
+  inputs: Record<string, string>
 }
-
-type AgentStreamEvent =
-  | ({ type: 'progress' } & WorkflowProgress)
-  | {
-      type: 'completed'
-      message: string
-      session_id: string
-      operation: 'prototype' | 'quick_edit'
-      source: string | null
-      contract_path: string
-    }
-  | {
-      type: 'specification_created'
-      message: string
-      session_id: string
-      path: string
-      specification: string
-    }
-  | { type: 'blocked'; message: string; session_id: string }
-  | { type: 'rejected'; message: string; session_id: string }
-  | { type: 'cancelled'; message: string; session_id: string }
-  | { type: 'error'; message: string; session_id: string | null }
 
 interface ApiError {
   message?: string
 }
 
+interface SessionBlockAction {
+  id: string
+  label: string
+}
+
 type AgentHealthStatus = 'checking' | 'healthy' | 'unavailable'
 
 const input = ref('')
-const mode = ref<'prototype' | 'quick_edit'>('prototype')
+const mode = ref('')
+const agentManifest = ref<AgentUiManifest | null>(null)
 const promptHistory = ref<string[]>([])
 const promptHistoryIndex = ref(-1)
 const messages = ref<AgentMessage[]>([])
@@ -82,7 +72,6 @@ const isStreaming = ref(false)
 const isStopping = ref(false)
 const isStopAvailable = ref(false)
 const streamStatus = ref('')
-const progressSteps = ref<WorkflowProgress[]>([])
 const streamingMessageId = ref('')
 const agentHealthStatus = ref<AgentHealthStatus>('checking')
 const agentHealthLastCheckedAt = ref<number | null>(null)
@@ -108,27 +97,21 @@ let pendingAgentSend: PendingAgentSend | undefined
 const HEALTH_CHECK_INTERVAL_MS = 30_000
 const HEALTH_CHECK_TIMEOUT_MS = 5_000
 
-const progressStageLabels: Record<ProgressStage, string> = {
-  preparing: 'Preparation',
-  request_review: 'Request review',
-  source_translation: 'Source translation',
-  specification: 'Technical specification',
-  memory_lookup: 'Prior implementation lookup',
-  implementation: 'Indicator implementation',
-  contract_composition: 'Contract composition',
-  contract_validation: 'Contract validation',
-  memory_storage: 'Implementation memory',
-  quick_edit: 'Quick Edit',
-}
+const selectedMode = computed(
+  () => agentManifest.value?.composer.modes.find((item) => item.id === mode.value),
+)
 
-const workflowModeItems = computed(() => [
-  { label: 'Prototype', value: 'prototype' },
-  {
-    label: 'Quick Edit',
-    value: 'quick_edit',
-    disabled: props.contractSource.trim().length === 0,
-  },
-])
+const modeItems = computed(() =>
+  (agentManifest.value?.composer.modes ?? []).map((item) => ({
+    label: item.label,
+    value: item.id,
+    disabled: !canResolveModeInputs(item),
+  })),
+)
+
+const progressStageLabels = computed(
+  () => new Map((agentManifest.value?.progressStages ?? []).map(({ id, label }) => [id, label])),
+)
 
 const agentHealthLabel = computed(() => {
   switch (agentHealthStatus.value) {
@@ -189,6 +172,7 @@ const emit = defineEmits<{
 }>()
 
 onMounted(() => {
+  void loadAgentManifest()
   void loadChatHistory()
   restorePromptHistory()
   void checkAgentHealth()
@@ -199,6 +183,22 @@ onMounted(() => {
     void checkAgentHealth()
   }, HEALTH_CHECK_INTERVAL_MS)
 })
+
+async function loadAgentManifest(): Promise<void> {
+  try {
+    const manifest = await agentService.getUiManifest()
+    if (manifest.schemaVersion !== 1 || manifest.composer.modes.length === 0) {
+      throw new Error('The agent returned an unsupported UI manifest.')
+    }
+    agentManifest.value = manifest
+    if (!manifest.composer.modes.some((item) => item.id === mode.value)) {
+      const firstMode = manifest.composer.modes[0]
+      if (firstMode) mode.value = firstMode.id
+    }
+  } catch (error) {
+    chatError.value = errorMessage(error)
+  }
+}
 
 onBeforeUnmount(() => {
   if (!isStopping.value) activeRequest?.abort()
@@ -378,6 +378,8 @@ function activateChat(chat: ChatRecord): void {
   )) {
     chatRetryAction.value = 'send'
     chatError.value = 'The message is ready. Retry to save it and start the agent.'
+  } else {
+    void resumeActiveRun()
   }
 }
 
@@ -635,7 +637,7 @@ async function retryChatAction(): Promise<void> {
           break
         }
         pendingAgentSend = undefined
-        await runAgentRequest(pendingSend.mode, pendingSend.contractSource)
+        await runAgentRequest(pendingSend.mode, pendingSend.inputs)
       } finally {
         isChatActionBusy.value = false
       }
@@ -646,6 +648,9 @@ async function retryChatAction(): Promise<void> {
       break
     case 'reload':
       await reloadActiveChat()
+      break
+    case 'resume':
+      await resumeActiveRun()
       break
     default:
       await loadChatHistory()
@@ -782,69 +787,138 @@ function setPromptCaret(textarea: HTMLTextAreaElement, position: number): void {
 
 function getAgentConversation(): Array<{ role: AgentMessage['role']; content: string }> {
   return messages.value
-    .filter(
-      (message) =>
-        !(
-          message.role === 'assistant' &&
-          message.parts.length > 0 &&
-          message.parts.every((part) => part.type === 'activity')
-        ),
-    )
-    .map((message) => ({
-      role: message.role,
-      content: message.parts
-        .map((part) => {
-          if (part.type === 'text') return part.text
-          if (part.type === 'indicator') return `Generated indicator source:\n${part.source}`
-          if (part.type === 'specification') return `Indicator specification saved to ${part.path}.`
-          if (part.type === 'quick_edit') return 'Compiler-validated Quick Edit result.'
-          if (part.type === 'activity') return ''
-          return ''
-        })
-        .join('\n\n'),
-    }))
+    .map((message) => {
+      const content = message.parts
+        .filter(
+          (part) =>
+            part.type !== 'activity' &&
+            !(part.type === 'view' && part.block.kind === 'progress'),
+        )
+        .map((part) => partToPlainText(part))
+        .join('\n\n')
+      return { role: message.role, content }
+    })
+    .filter((message) => message.role !== 'assistant' || message.content.trim().length > 0)
 }
 
 function getMessageContent(message: AgentMessage): string {
-  return message.parts
-    .map((part) =>
-      part.type === 'text'
-        ? part.text
-        : part.type === 'indicator'
-          ? `Generated indicator source:\n${part.source}`
-            : part.type === 'specification'
-              ? `Specification saved to ${part.path}\n\n${part.markdown}`
-              : part.type === 'quick_edit'
-                ? `Quick Edit result\n\n${part.source}`
-              : part.type === 'timeline'
-              ? `Session timeline: ${timelineUrl(part.sessionId)}`
-              : [
-                  part.message,
-                  ...part.steps.map(
-                    (step) => `${progressStageLabels[step.stage]}: ${step.message}`,
-                  ),
-                ].join('\n'),
-    )
-    .join('\n\n')
+  return message.parts.map((part) => partToPlainText(part)).join('\n\n')
+}
+
+function partToPlainText(part: AgentMessage['parts'][number]): string {
+  if (part.type === 'text') return part.text
+  if (part.type === 'activity') {
+    return [
+      part.message,
+      ...part.steps.map((step) => `${step.label ?? getProgressStageLabel(step.stage)}: ${step.message}`),
+    ].join('\n')
+  }
+  return sessionBlockToText(partToViewBlock(part))
+}
+
+function sessionBlockToText(block: SessionViewBlock): string {
+  const knownKinds = new Set(['progress', 'notice', 'document', 'artifact', 'diff', 'link'])
+  if (!knownKinds.has(block.kind)) return JSON.stringify(block, null, 2)
+
+  const fields = ['title', 'message', 'text', 'content', 'after', 'path', 'url']
+  const values = fields.flatMap((field) => {
+    const value = block[field]
+    return typeof value === 'string' && value.trim() ? [value] : []
+  })
+  if (block.kind === 'progress' && Array.isArray(block.steps)) {
+    for (const value of block.steps) {
+      if (!value || typeof value !== 'object') continue
+      const step = value as Record<string, unknown>
+      const label =
+        typeof step.label === 'string'
+          ? step.label
+          : typeof step.id === 'string'
+            ? step.id
+            : 'Progress'
+      const message = typeof step.message === 'string' ? step.message : ''
+      values.push(`${label}: ${message}`.trim())
+    }
+  }
+  return values.join('\n')
+}
+
+function partToViewBlock(part: Exclude<AgentMessage['parts'][number], { type: 'text' | 'activity' }>): SessionViewBlock {
+  if (part.type === 'view') {
+    if (part.block.kind !== 'diff') return part.block
+    const before = typeof part.block.before === 'string' ? part.block.before : ''
+    return {
+      ...part.block,
+      stale: part.block.applied !== true && props.contractSource !== before,
+    }
+  }
+  if (part.type === 'indicator') {
+    return {
+      kind: 'artifact',
+      title: 'Generated indicator',
+      mediaType: 'text/typescript',
+      content: part.source,
+      actions: [{ id: 'load_source', label: 'Load into editor' }, { id: 'download', label: 'Download .ts' }],
+    }
+  }
+  if (part.type === 'specification') {
+    return {
+      kind: 'document',
+      title: 'Technical specification',
+      format: 'markdown',
+      content: part.markdown,
+      path: part.path,
+    }
+  }
+  if (part.type === 'timeline') {
+    return {
+      kind: 'link',
+      label: 'Open session timeline',
+      url: timelineUrl(part.sessionId),
+    }
+  }
+  return {
+    kind: 'diff',
+    title: 'Quick Edit result',
+    before: part.originalSource,
+    after: part.source,
+    applied: part.applied,
+    stale: !part.applied && props.contractSource !== part.originalSource,
+    actions: [
+      { id: 'apply_edit', label: 'Apply edit' },
+      { id: 'download', label: 'Download .ts' },
+    ],
+  }
+}
+
+function activityProgressBlock(
+  activity: Extract<AgentMessage['parts'][number], { type: 'activity' }>,
+): SessionViewBlock {
+  return {
+    kind: 'progress',
+    title: 'Session progress',
+    steps: activity.steps.map((step) => ({
+      id: step.stage,
+      label: step.label ?? getProgressStageLabel(step.stage),
+      status: step.status,
+      message: step.message,
+      ...(step.attempt !== undefined ? { attempt: step.attempt } : {}),
+      ...(step.max_attempts !== undefined ? { maxAttempts: step.max_attempts } : {}),
+    })),
+  }
 }
 
 async function submitMessage(): Promise<void> {
   const text = input.value.trim()
-  if (
-    !text ||
-    isStreaming.value ||
-    pendingAgentSend ||
-    (mode.value === 'quick_edit' && !props.contractSource.trim())
-  ) {
+  const submittedMode = selectedMode.value
+  if (!text || isStreaming.value || pendingAgentSend || !submittedMode || !canResolveModeInputs(submittedMode)) {
     return
   }
 
   if (!activeChatId.value) await createNewChat()
   if (!activeChatId.value || !(await flushChatSave())) return
 
-  const submittedMode = mode.value
-  const submittedContractSource =
-    submittedMode === 'quick_edit' ? props.contractSource : undefined
+  const submittedInputs = resolveModeInputs(submittedMode)
+  if (!submittedInputs) return
   const userMessage: AgentMessage = {
     id: crypto.randomUUID(),
     role: 'user',
@@ -858,10 +932,8 @@ async function submitMessage(): Promise<void> {
   pendingAgentSend = {
     chatId: activeChatId.value,
     messageId: userMessage.id,
-    mode: submittedMode,
-    ...(submittedContractSource !== undefined
-      ? { contractSource: submittedContractSource }
-      : {}),
+    mode: submittedMode.id,
+    inputs: submittedInputs,
   }
   isChatActionBusy.value = true
   saveActiveChat()
@@ -879,50 +951,198 @@ async function submitMessage(): Promise<void> {
   }
 
   pendingAgentSend = undefined
-  await runAgentRequest(submittedMode, submittedContractSource)
+  await runAgentRequest(submittedMode.id, submittedInputs)
+}
+
+function canResolveModeInputs(agentMode: AgentMode): boolean {
+  return agentMode.inputs.every((item) => resolveAgentInput(item.source) !== undefined)
+}
+
+function resolveAgentInput(source: string): string | undefined {
+  if (source === 'editor_source') {
+    return props.contractSource.trim() ? props.contractSource : undefined
+  }
+  return undefined
+}
+
+function resolveModeInputs(agentMode: AgentMode): Record<string, string> | undefined {
+  const inputs: Record<string, string> = {}
+  for (const item of agentMode.inputs) {
+    const value = resolveAgentInput(item.source)
+    if (value === undefined) return undefined
+    inputs[item.key] = value
+  }
+  return inputs
 }
 
 async function runAgentRequest(
-  submittedMode: 'prototype' | 'quick_edit',
-  submittedContractSource?: string,
+  submittedMode: string,
+  submittedInputs: Record<string, string>,
 ): Promise<void> {
   isStreaming.value = true
   isStopping.value = false
   isStopAvailable.value = false
-  streamStatus.value = 'Starting the agent…'
-  progressSteps.value = []
+  streamStatus.value = agentManifest.value?.composer.modes.find((item) => item.id === submittedMode)?.description
+    ?? 'Starting the session…'
   streamingMessageId.value = crypto.randomUUID()
+  const requestId = crypto.randomUUID()
   messages.value.push({
     id: streamingMessageId.value,
     role: 'assistant',
-    parts: [{ type: 'activity', message: streamStatus.value, steps: [] }],
+    parts: [{
+      type: 'activity',
+      message: streamStatus.value,
+      steps: [],
+      runId: requestId,
+      lastSequence: 0,
+      mode: submittedMode,
+      inputs: submittedInputs,
+    }],
   })
   saveActiveChat()
-  const request = new AbortController()
-  const requestId = crypto.randomUUID()
-  activeRequest = request
   activeRequestId = requestId
-  let terminalEventReceived = false
+  if (!(await flushChatSave())) {
+    chatError.value = 'The active session could not be saved before it started.'
+    finishAgentTurn()
+    return
+  }
+
+  await observeSessionRun(requestId, submittedMode, submittedInputs, true, 0)
+}
+
+async function resumeActiveRun(): Promise<void> {
+  if (isStreaming.value || !activeChatId.value) return
+  const activeMessage = [...messages.value].reverse().find(
+    (message) =>
+      message.role === 'assistant' &&
+      message.parts.some((part) => part.type === 'activity' && Boolean(part.runId)),
+  )
+  const activity = activeMessage?.parts.find(
+    (part): part is Extract<AgentMessage['parts'][number], { type: 'activity' }> =>
+      part.type === 'activity' && Boolean(part.runId),
+  )
+  if (!activeMessage || !activity?.runId) return
+
+  const runId = activity.runId
+  streamingMessageId.value = activeMessage.id
+  activeRequestId = runId
+  isStreaming.value = true
+  isStopAvailable.value = false
+  streamStatus.value = activity.message
+  try {
+    const snapshot: SessionSnapshot | null = await agentService.getSession(runId)
+    if (!snapshot) {
+      activity.runId = undefined
+      activity.mode = undefined
+      activity.inputs = undefined
+      appendAssistantMessage(
+        'This session is no longer available. Start a new request to continue.',
+      )
+      finishAgentTurn()
+      saveActiveChat()
+      return
+    }
+    if (snapshot.schemaVersion !== 1 || snapshot.runId !== runId) {
+      throw new Error('The agent returned an unsupported session snapshot.')
+    }
+
+    for (const event of snapshot.events) {
+      if (event.sequence > (activity.lastSequence ?? 0)) applySessionUpdate(event)
+    }
+
+    const latestActivity = activeMessage.parts.find(
+      (part): part is Extract<AgentMessage['parts'][number], { type: 'activity' }> =>
+        part.type === 'activity',
+    )
+    if (!latestActivity?.runId || snapshot.status !== 'running') {
+      if (latestActivity?.runId) {
+        latestActivity.runId = undefined
+        latestActivity.mode = undefined
+        latestActivity.inputs = undefined
+      }
+      finishAgentTurn()
+      saveActiveChat()
+      return
+    }
+
+    await observeSessionRun(
+      runId,
+      undefined,
+      {},
+      false,
+      latestActivity.lastSequence ?? snapshot.lastSequence,
+    )
+  } catch (error) {
+    isStreaming.value = false
+    isStopAvailable.value = false
+    chatError.value = errorMessage(error)
+    chatRetryAction.value = 'resume'
+  }
+}
+
+async function observeSessionRun(
+  runId: string,
+  submittedMode: string | undefined,
+  submittedInputs: Record<string, string>,
+  start: boolean,
+  afterSequence: number,
+): Promise<void> {
+  const request = new AbortController()
+  activeRequest = request
+  activeRequestId = runId
+  isStreaming.value = true
+  isStopping.value = false
+  isStopAvailable.value = false
 
   try {
-    const response = await fetch('/api/chat', {
-      method: 'POST',
-      headers: {
-        accept: 'text/event-stream',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({
-        request_id: requestId,
-        messages: getAgentConversation(),
-        mode: submittedMode,
-        ...(submittedContractSource !== undefined
-          ? { contract_source: submittedContractSource }
+    const response = await fetch(
+      start ? '/api/chat' : agentService.eventsUrl(runId, afterSequence),
+      {
+        method: start ? 'POST' : 'GET',
+        headers: start
+          ? {
+              accept: 'text/event-stream',
+              'content-type': 'application/json',
+            }
+          : { accept: 'text/event-stream' },
+        ...(start
+          ? {
+              body: JSON.stringify({
+                request_id: runId,
+                messages: getAgentConversation(),
+                mode: submittedMode,
+                inputs: submittedInputs,
+              }),
+            }
           : {}),
-      }),
-      signal: request.signal,
-    })
+        signal: request.signal,
+      },
+    )
 
     if (!response.ok) {
+      if (start && response.status === 409) {
+        const existing = await agentService.getSession(runId)
+        if (existing) {
+          for (const event of existing.events) applySessionUpdate(event)
+          const activity = findActivity(runId)
+          if (existing.status === 'running' && activity?.runId) {
+            await observeSessionRun(
+              runId,
+              activity.mode,
+              activity.inputs ?? {},
+              false,
+              activity.lastSequence ?? existing.lastSequence,
+            )
+          } else if (activity?.runId) {
+            activity.runId = undefined
+            activity.mode = undefined
+            activity.inputs = undefined
+            saveActiveChat()
+            finishAgentTurn()
+          }
+          return
+        }
+      }
       let message = `Agent returned HTTP ${response.status}.`
       try {
         const error = (await response.json()) as ApiError
@@ -930,88 +1150,137 @@ async function runAgentRequest(
       } catch {
         // Keep the HTTP status message when the response is not JSON.
       }
+      if (start) {
+        const activity = findActivity(runId)
+        if (activity) {
+          activity.runId = undefined
+          activity.mode = undefined
+          activity.inputs = undefined
+        }
+        const latestUserMessage = [...messages.value]
+          .reverse()
+          .find((message) => message.role === 'user')
+        if (latestUserMessage && submittedMode) {
+          pendingAgentSend = {
+            chatId: activeChatId.value,
+            messageId: latestUserMessage.id,
+            mode: submittedMode,
+            inputs: submittedInputs,
+          }
+        }
+        saveActiveChat()
+      }
       throw new Error(message)
     }
-    if (!response.body) throw new Error('Agent response did not include a stream.')
+    if (!response.body) throw new Error('Agent response did not include a session stream.')
     isStopAvailable.value = true
 
-    await readServerSentEvents(response.body, (event) => {
-      if (terminalEventReceived) return
+    await readServerSentEvents(response.body, applySessionUpdate)
 
-      switch (event.type) {
-        case 'progress':
-          applyProgressEvent(event)
-          break
-        case 'completed':
-          terminalEventReceived = true
-          if (
-            event.operation === 'quick_edit' &&
-            submittedContractSource !== undefined &&
-            event.source !== null
-          ) {
-            appendAssistantQuickEdit(
-              event.message,
-              event.source,
-              submittedContractSource,
-              event.session_id,
-              event.contract_path,
-            )
-          } else {
-            appendAssistantMessage(
-              `${event.message}\n${event.operation === 'quick_edit' ? 'Edited contract' : 'Contract'}: ${event.contract_path}`,
-              event.source ?? undefined,
-              event.session_id,
-            )
-          }
-          finishAgentTurn()
-          break
-        case 'specification_created':
-          appendAssistantSpecification(
-            event.message,
-            event.path,
-            event.specification,
-          )
-          break
-        case 'blocked':
-          terminalEventReceived = true
-          appendAssistantMessage(`BLOCKED: ${event.message}`, undefined, event.session_id)
-          finishAgentTurn()
-          break
-        case 'rejected':
-          terminalEventReceived = true
-          appendAssistantMessage(event.message, undefined, event.session_id)
-          finishAgentTurn()
-          break
-        case 'cancelled':
-          terminalEventReceived = true
-          appendAssistantMessage(event.message, undefined, event.session_id)
-          finishAgentTurn()
-          break
-        case 'error':
-          terminalEventReceived = true
-          appendAssistantMessage(event.message, undefined, event.session_id ?? undefined)
-          finishAgentTurn()
-          break
-      }
-    })
-    if (!terminalEventReceived) {
-      appendAssistantMessage(
-        'The connection closed before the agent sent a final result. Check the session timeline if one is available.',
-      )
+    const stillActive = findActivity(runId)
+    if (stillActive && !request.signal.aborted) {
+      isStreaming.value = false
+      isStopAvailable.value = false
+      chatError.value = 'The session stream disconnected. Reconnect to continue watching it.'
+      chatRetryAction.value = 'resume'
     }
   } catch (error) {
-    if (
-      !terminalEventReceived &&
-      !(error instanceof DOMException && error.name === 'AbortError')
-    ) {
-      appendAssistantMessage(`Could not complete the request: ${errorMessage(error)}`)
+    if (request.signal.aborted) return
+    isStreaming.value = false
+    isStopAvailable.value = false
+    chatError.value = errorMessage(error)
+    if (pendingAgentSend) {
+      finishAgentTurn()
+      chatRetryAction.value = 'send'
+    } else {
+      chatRetryAction.value = findActivity(runId) ? 'resume' : 'send'
     }
   } finally {
-    if (activeRequest === request) {
-      finishAgentTurn()
-      activeRequest = undefined
+    if (activeRequest === request) activeRequest = undefined
+    if (request.signal.aborted) {
+      isStreaming.value = false
+      isStopAvailable.value = false
     }
     await flushChatSave()
+  }
+}
+
+function findActivity(runId: string) {
+  for (const message of messages.value) {
+    const activity = message.parts.find(
+      (part): part is Extract<AgentMessage['parts'][number], { type: 'activity' }> =>
+        part.type === 'activity' && part.runId === runId,
+    )
+    if (activity) return activity
+  }
+  return undefined
+}
+
+function applySessionUpdate(update: SessionUpdate): void {
+  if (
+    update.schemaVersion !== 1 ||
+    update.runId !== activeRequestId ||
+    !Number.isInteger(update.sequence)
+  ) {
+    return
+  }
+  const activity = findActivity(update.runId)
+  if (!activity || update.sequence <= (activity.lastSequence ?? 0)) return
+
+  const message = messages.value.find((item) =>
+    item.parts.some((part) => part.type === 'activity' && part.runId === update.runId),
+  )
+  for (const block of update.blocks) {
+    if (block.kind === 'progress') {
+      const steps = Array.isArray(block.steps) ? block.steps : []
+      const latestStep = steps.at(-1)
+      if (latestStep && typeof latestStep === 'object') {
+        const latestMessage = (latestStep as Record<string, unknown>).message
+        if (typeof latestMessage === 'string') {
+          activity.message = latestMessage
+          streamStatus.value = latestMessage
+        }
+      }
+      if (message) {
+        const existingProgress = message.parts.find(
+          (part): part is Extract<AgentMessage['parts'][number], { type: 'view' }> =>
+            part.type === 'view' && part.block.kind === 'progress',
+        )
+        const currentSteps = Array.isArray(existingProgress?.block.steps)
+          ? existingProgress.block.steps.filter(
+              (step): step is Record<string, unknown> =>
+                Boolean(step) && typeof step === 'object',
+            )
+          : []
+        const mergedSteps = [...currentSteps]
+        for (const value of steps) {
+          if (!value || typeof value !== 'object') continue
+          const step = value as Record<string, unknown>
+          if (typeof step.id !== 'string') continue
+          const index = mergedSteps.findIndex((current) => current.id === step.id)
+          if (index < 0) mergedSteps.push(step)
+          else mergedSteps[index] = step
+        }
+        const progressBlock: SessionViewBlock = {
+          ...block,
+          steps: mergedSteps,
+        }
+        if (existingProgress) existingProgress.block = progressBlock
+        else message.parts.push({ type: 'view', block: progressBlock })
+      }
+    } else {
+      message?.parts.push({ type: 'view', block })
+    }
+  }
+
+  activity.lastSequence = update.sequence
+  saveActiveChat()
+  if (update.terminal) {
+    activity.runId = undefined
+    activity.mode = undefined
+    activity.inputs = undefined
+    saveActiveChat()
+    finishAgentTurn()
   }
 }
 
@@ -1038,44 +1307,19 @@ async function stopAgent(): Promise<void> {
 }
 
 function finishAgentTurn(): void {
+  const activity = activeRequestId ? findActivity(activeRequestId) : undefined
+  if (activity?.runId) {
+    activity.runId = undefined
+    activity.mode = undefined
+    activity.inputs = undefined
+    saveActiveChat()
+  }
   isStreaming.value = false
   isStopping.value = false
   isStopAvailable.value = false
   activeRequestId = ''
   streamStatus.value = ''
   streamingMessageId.value = ''
-}
-
-function applyProgressEvent(event: Extract<AgentStreamEvent, { type: 'progress' }>): void {
-  const attemptText =
-    event.attempt && event.max_attempts
-      ? ` (Attempt ${event.attempt} of ${event.max_attempts})`
-      : ''
-  const message = `${event.message}${attemptText}`
-  if (!isStopping.value) streamStatus.value = message
-
-  const progress: WorkflowProgress = {
-    stage: event.stage,
-    status: event.status,
-    message,
-    ...(event.attempt !== undefined ? { attempt: event.attempt } : {}),
-    ...(event.max_attempts !== undefined ? { max_attempts: event.max_attempts } : {}),
-  }
-  const existingIndex = progressSteps.value.findIndex((step) => step.stage === event.stage)
-  if (existingIndex === -1) {
-    progressSteps.value.push(progress)
-  } else {
-    progressSteps.value[existingIndex] = progress
-  }
-
-  const activity = messages.value
-    .find((message) => message.id === streamingMessageId.value)
-    ?.parts.find((part) => part.type === 'activity')
-  if (activity?.type === 'activity') {
-    activity.message = streamStatus.value
-    activity.steps = [...progressSteps.value]
-    saveActiveChat()
-  }
 }
 
 function appendAssistantMessage(
@@ -1095,112 +1339,51 @@ function appendAssistantMessage(
   saveActiveChat()
 }
 
-function appendAssistantQuickEdit(
-  message: string,
-  source: string,
-  originalSource: string,
-  sessionId: string,
-  contractPath: string,
-): void {
-  const parts: AgentMessage['parts'] = [
-    { type: 'text', text: `${message}\nEdited contract: ${contractPath}` },
-    {
-      type: 'quick_edit',
-      source,
-      originalSource,
-      applied: false,
-    },
-    { type: 'timeline', sessionId },
-  ]
-  messages.value.push({
-    id: crypto.randomUUID(),
-    role: 'assistant',
-    parts,
-  })
-  saveActiveChat()
-}
-
-function isQuickEditStale(part: Extract<AgentMessage['parts'][number], { type: 'quick_edit' }>): boolean {
-  return !part.applied && props.contractSource !== part.originalSource
-}
-
-interface QuickEditDiffRow {
-  type: 'unchanged' | 'removed' | 'added'
-  text: string
-}
-
-interface QuickEditDiff {
-  rows: QuickEditDiffRow[]
-  added: number
-  removed: number
-}
-
-const quickEditDiffType = {
-  equal: 'unchanged',
-  delete: 'removed',
-  insert: 'added',
-} as const
-
-const quickEditDiffCache = new WeakMap<object, QuickEditDiff>()
-
-function getQuickEditDiff(
-  part: Extract<AgentMessage['parts'][number], { type: 'quick_edit' }>,
-): QuickEditDiff {
-  const cachedDiff = quickEditDiffCache.get(part)
-  if (cachedDiff) return cachedDiff
-
-  let added = 0
-  let removed = 0
-  const rows = diffLines(part.originalSource, part.source).map(({ type, value }) => {
-    if (type === 'insert') added += 1
-    if (type === 'delete') removed += 1
-    return {
-      type: quickEditDiffType[type],
-      text: value,
-    }
-  })
-  const diff = { rows, added, removed }
-  quickEditDiffCache.set(part, diff)
-  return diff
-}
-
-function applyQuickEdit(
-  part: Extract<AgentMessage['parts'][number], { type: 'quick_edit' }>,
-): void {
-  if (isQuickEditStale(part)) return
-  emit('apply-edit', part.source)
-  part.applied = true
-  saveActiveChat()
-}
-
-function downloadQuickEdit(
-  part: Extract<AgentMessage['parts'][number], { type: 'quick_edit' }>,
-): void {
-  const url = URL.createObjectURL(
-    new Blob([part.source], { type: 'text/typescript;charset=utf-8' }),
-  )
+function downloadTextFile(source: string, filename: string): void {
+  const url = URL.createObjectURL(new Blob([source], { type: 'text/plain;charset=utf-8' }))
   const link = window.document.createElement('a')
   link.href = url
-  link.download = 'contract-quick-edit.ts'
+  link.download = filename
   link.click()
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function appendAssistantSpecification(message: string, path: string, markdown: string): void {
-  messages.value.push({
-    id: crypto.randomUUID(),
-    role: 'assistant',
-    parts: [
-      { type: 'text', text: `${message}\nSaved to: ${path}` },
-      { type: 'specification', markdown, path },
-    ],
-  })
-  saveActiveChat()
+function handleSessionBlockAction(
+  action: SessionBlockAction,
+  block: SessionViewBlock,
+  sourcePart?: AgentMessage['parts'][number],
+): void {
+  const content = typeof block.content === 'string' ? block.content : ''
+  const after = typeof block.after === 'string' ? block.after : ''
+  const before = typeof block.before === 'string' ? block.before : ''
+
+  switch (action.id) {
+    case 'load_source':
+      if (content) emit('generated-source', content)
+      break
+    case 'apply_edit':
+      if (!after) return
+      if (block.stale === true || props.contractSource !== before) {
+        chatError.value = 'The editor changed after this request. This result is stale and cannot be applied.'
+        return
+      }
+      emit('apply-edit', after)
+      if (sourcePart?.type === 'quick_edit') sourcePart.applied = true
+      else if (sourcePart?.type === 'view') sourcePart.block.applied = true
+      else block.applied = true
+      saveActiveChat()
+      break
+    case 'download':
+      if (after || content) downloadTextFile(after || content, 'agent-session-result.ts')
+      break
+    default:
+      break
+  }
 }
 
 async function readServerSentEvents(
   body: ReadableStream<Uint8Array>,
-  onEvent: (event: AgentStreamEvent) => void,
+  onEvent: (event: SessionUpdate) => void,
 ): Promise<void> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
@@ -1237,7 +1420,7 @@ async function readServerSentEvents(
   }
 }
 
-function parseServerSentEvent(frame: string): AgentStreamEvent | null {
+function parseServerSentEvent(frame: string): SessionUpdate | null {
   const data = frame
     .split(/\r\n|\n|\r/)
     .filter((line) => line.startsWith('data:'))
@@ -1246,74 +1429,28 @@ function parseServerSentEvent(frame: string): AgentStreamEvent | null {
   if (!data) return null
 
   const event: unknown = JSON.parse(data)
-  if (!isAgentStreamEvent(event)) throw new Error('Agent sent an invalid stream event.')
+  if (!isSessionUpdate(event)) throw new Error('Agent sent an invalid session update.')
   return event
 }
 
-function isAgentStreamEvent(value: unknown): value is AgentStreamEvent {
+function isSessionUpdate(value: unknown): value is SessionUpdate {
   if (!value || typeof value !== 'object') return false
   const event = value as Record<string, unknown>
-  switch (event.type) {
-    case 'progress':
-      return (
-        isProgressStage(event.stage) &&
-        isProgressStatus(event.status) &&
-        typeof event.message === 'string' &&
-        (event.attempt === undefined ||
-          (typeof event.attempt === 'number' && Number.isInteger(event.attempt))) &&
-        (event.max_attempts === undefined ||
-          (typeof event.max_attempts === 'number' && Number.isInteger(event.max_attempts)))
-      )
-    case 'completed':
-      return (
-        typeof event.message === 'string' &&
-        typeof event.session_id === 'string' &&
-        (event.operation === 'prototype' || event.operation === 'quick_edit') &&
-        (typeof event.source === 'string' || event.source === null) &&
-        typeof event.contract_path === 'string'
-      )
-    case 'specification_created':
-      return (
-        typeof event.message === 'string' &&
-        typeof event.session_id === 'string' &&
-        typeof event.path === 'string' &&
-        typeof event.specification === 'string'
-      )
-    case 'blocked':
-    case 'rejected':
-    case 'cancelled':
-      return typeof event.message === 'string' && typeof event.session_id === 'string'
-    case 'error':
-      return (
-        typeof event.message === 'string' &&
-        (typeof event.session_id === 'string' || event.session_id === null)
-      )
-    default:
-      return false
-  }
-}
-
-function isProgressStage(value: unknown): value is ProgressStage {
   return (
-    value === 'preparing' ||
-    value === 'request_review' ||
-    value === 'source_translation' ||
-    value === 'specification' ||
-    value === 'memory_lookup' ||
-    value === 'implementation' ||
-    value === 'contract_composition' ||
-    value === 'contract_validation' ||
-    value === 'memory_storage' ||
-    value === 'quick_edit'
-  )
-}
-
-function isProgressStatus(value: unknown): value is ProgressStatus {
-  return (
-    value === 'started' ||
-    value === 'updated' ||
-    value === 'completed' ||
-    value === 'failed'
+    event.schemaVersion === 1 &&
+    typeof event.runId === 'string' &&
+    typeof event.sequence === 'number' &&
+    Number.isInteger(event.sequence) &&
+    (typeof event.sessionId === 'string' || event.sessionId === null) &&
+    typeof event.status === 'string' &&
+    typeof event.terminal === 'boolean' &&
+    Array.isArray(event.blocks) &&
+    event.blocks.every(
+      (block) =>
+        Boolean(block) &&
+        typeof block === 'object' &&
+        typeof (block as Record<string, unknown>).kind === 'string',
+    )
   )
 }
 
@@ -1325,16 +1462,19 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-function getProgressStageLabel(stage: ProgressStage): string {
-  return progressStageLabels[stage]
+function getProgressStageLabel(stage: string): string {
+  return progressStageLabels.value.get(stage) ?? stage
 }
 </script>
 
 <template>
-  <section class="agent-chat" aria-label="AI agent chat">
+  <section
+    class="agent-chat"
+    :aria-label="`${agentManifest?.title ?? 'Agent'} chat`"
+  >
     <header class="agent-chat-header">
       <div class="agent-chat-header-title">
-        <h3>AI agent</h3>
+        <h3>{{ agentManifest?.title ?? 'Agent' }}</h3>
         <span
           class="chat-save-status"
           :class="`chat-save-status--${chatSaveState}`"
@@ -1521,14 +1661,16 @@ function getProgressStageLabel(stage: ProgressStage): string {
         Reload chat
       </UButton>
       <UButton
-        v-else-if="activeChatId && chatSaveState === 'error'"
+        v-else-if="
+          activeChatId && (chatSaveState === 'error' || Boolean(pendingAgentSend))
+        "
         size="xs"
         color="neutral"
         variant="outline"
         :disabled="isChatActionBusy"
         @click="void retryChatAction()"
       >
-        {{ chatRetryAction === 'send' ? 'Retry save and send' : 'Retry save' }}
+        {{ pendingAgentSend ? 'Retry save and send' : 'Retry save' }}
       </UButton>
       <UButton
         v-else
@@ -1547,11 +1689,9 @@ function getProgressStageLabel(stage: ProgressStage): string {
         <p>Loading saved chats…</p>
       </div>
       <div v-else-if="displayMessages.length === 0" class="agent-chat-empty">
-        <p v-if="mode === 'prototype'">Describe an indicator to specify.</p>
-        <p v-else>Describe the focused change to make to the editor contract.</p>
-        <span v-if="!activeChatId">Create a new chat to save this conversation.</span>
-        <span v-if="mode === 'prototype'">The technical specification will be saved with the session.</span>
-        <span v-else>The current editor source is the authoritative input.</span>
+        <strong>{{ agentManifest?.emptyState.title }}</strong>
+        <p>{{ selectedMode?.description ?? agentManifest?.emptyState.description }}</p>
+        <span v-if="!activeChatId">{{ agentManifest?.emptyState.savedChatHint }}</span>
       </div>
       <UChatMessages
         v-else
@@ -1576,7 +1716,7 @@ function getProgressStageLabel(stage: ProgressStage): string {
             {{ part.text }}
           </span>
           <div
-            v-if="part.type === 'activity'"
+            v-else-if="part.type === 'activity'"
             class="agent-chat-activity"
             role="status"
             aria-live="polite"
@@ -1588,132 +1728,19 @@ function getProgressStageLabel(stage: ProgressStage): string {
               />
               <p v-else>{{ part.message }}</p>
             </div>
-            <div v-if="part.steps.length > 0" class="agent-chat-progress">
-              <ol class="agent-chat-progress-list" aria-label="Workflow progress">
-                <li
-                  v-for="step in part.steps"
-                  :key="step.stage"
-                  class="agent-chat-progress-step"
-                  :class="`agent-chat-progress-step--${step.status}`"
-                  :aria-current="
-                    step.status === 'started' || step.status === 'updated' ? 'step' : undefined
-                  "
-                >
-                  <UIcon
-                    class="agent-chat-progress-icon"
-                    :name="
-                      step.status === 'completed'
-                        ? 'i-lucide-circle-check'
-                        : step.status === 'failed'
-                          ? 'i-lucide-circle-x'
-                          : 'i-lucide-loader-circle'
-                    "
-                    aria-hidden="true"
-                  />
-                  <span class="agent-chat-progress-copy">
-                    <span class="agent-chat-progress-title">
-                      {{ getProgressStageLabel(step.stage) }}
-                    </span>
-                    <span class="agent-chat-progress-message">{{ step.message }}</span>
-                  </span>
-                </li>
-              </ol>
-            </div>
+            <SessionBlockRenderer
+              v-if="part.steps.length > 0"
+              :block="activityProgressBlock(part)"
+              :allowed-actions="allowedSessionActions"
+            />
           </div>
-          <pre
-            v-if="part.type === 'specification'"
-            class="agent-chat-specification"
-          >{{ part.markdown }}</pre>
-          <UButton
-            v-if="part.type === 'indicator'"
-            class="indicator-card"
-            color="neutral"
-            variant="subtle"
-            size="xs"
-            aria-label="Load generated indicator code into editor"
-            @click="emit('generated-source', part.source)"
-          >
-            <span class="indicator-card-content">
-              <UIcon
-                class="indicator-card-icon"
-                name="i-lucide-code-xml"
-                aria-hidden="true"
-              />
-              <span class="indicator-card-copy">
-                <span class="indicator-card-title">Generated indicator</span>
-                <span class="indicator-card-hint">Click to load code</span>
-              </span>
-            </span>
-          </UButton>
-          <section
-            v-if="part.type === 'quick_edit'"
-            class="quick-edit-card"
-            aria-label="Quick Edit result"
-          >
-            <p v-if="part.applied" class="quick-edit-state" role="status">
-              This edit has been applied to the editor.
-            </p>
-            <p v-else-if="isQuickEditStale(part)" class="quick-edit-state quick-edit-state--stale" role="alert">
-              The editor changed after this request. This result is stale and cannot be applied.
-            </p>
-            <p v-else class="quick-edit-state">
-              Compiler-validated edit. Review the diff before applying it.
-            </p>
-            <div class="quick-edit-diff-summary" aria-live="polite">
-              <span v-if="getQuickEditDiff(part).added === 0 && getQuickEditDiff(part).removed === 0">
-                No line changes detected.
-              </span>
-              <template v-else>
-                <span class="quick-edit-diff-summary--added">
-                  +{{ getQuickEditDiff(part).added }} lines added
-                </span>
-                <span class="quick-edit-diff-summary--removed">
-                  −{{ getQuickEditDiff(part).removed }} lines removed
-                </span>
-              </template>
-            </div>
-            <ol class="quick-edit-diff" aria-label="Before and after diff">
-              <li
-                v-for="(row, index) in getQuickEditDiff(part).rows"
-                :key="`${index}-${row.type}`"
-                :class="`quick-edit-diff-row--${row.type}`"
-              >
-                <span class="quick-edit-diff-sign" aria-hidden="true">
-                  {{ row.type === 'added' ? '+' : row.type === 'removed' ? '−' : ' ' }}
-                </span>
-                <code>{{ row.text || ' ' }}</code>
-              </li>
-            </ol>
-            <div class="quick-edit-actions">
-              <UButton
-                v-if="!part.applied"
-                size="xs"
-                color="neutral"
-                variant="solid"
-                :disabled="isQuickEditStale(part)"
-                @click="applyQuickEdit(part)"
-              >
-                Apply edit
-              </UButton>
-              <UButton
-                size="xs"
-                color="neutral"
-                variant="outline"
-                @click="downloadQuickEdit(part)"
-              >
-                Download .ts
-              </UButton>
-            </div>
-          </section>
-          <a
-            v-if="part.type === 'timeline'"
-            class="agent-chat-timeline-link"
-            :href="timelineUrl(part.sessionId)"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Open session timeline
-          </a>
+          <SessionBlockRenderer
+            v-else
+            :block="partToViewBlock(part)"
+            :allowed-actions="allowedSessionActions"
+            :active="false"
+            @action="(action, block) => handleSessionBlockAction(action, block, part)"
+          />
         </template>
       </UChatMessages>
 
@@ -1726,7 +1753,7 @@ function getProgressStageLabel(stage: ProgressStage): string {
         "
         color="neutral"
         variant="naked"
-        placeholder="Message..."
+        :placeholder="agentManifest?.composer.placeholder ?? 'Message…'"
         :autofocus="false"
         :rows="1"
         :maxrows="4"
@@ -1744,9 +1771,9 @@ function getProgressStageLabel(stage: ProgressStage): string {
             variant="outline"
             active-variant="subtle"
             attached
-            aria-label="Workflow mode"
-            :items="workflowModeItems"
-            :disabled="isStreaming"
+            :aria-label="`${agentManifest?.title ?? 'Agent'} mode`"
+            :items="modeItems"
+            :disabled="isStreaming || !agentManifest"
           />
         </template>
         <template #footer>
@@ -1762,14 +1789,15 @@ function getProgressStageLabel(stage: ProgressStage): string {
                   isChatActionBusy ||
                   Boolean(pendingAgentSend) ||
                   !input.trim() ||
-                  (mode === 'quick_edit' && !contractSource.trim())
+                   !selectedMode ||
+                   !canResolveModeInputs(selectedMode)
             "
             :aria-label="
               isStreaming
                 ? isStopping
                   ? 'Stopping the agent'
-                  : 'Stop the agent'
-                : 'Send message'
+                  : agentManifest?.composer.stopLabel ?? 'Stop the agent'
+                : agentManifest?.composer.submitLabel ?? 'Send message'
             "
             @stop="void stopAgent()"
           />

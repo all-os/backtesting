@@ -208,13 +208,23 @@ Terminal 2:
 npm --prefix ../ui run dev
 ```
 
-Open `http://127.0.0.1:5173`. Chat requests run through the agent API on port
-`3001`; requests stream structured workflow progress and save the specification
-and generated implementation in that session. The specification appears in chat
-when it is saved; after the contract compiles, the chat reports completion and
-offers the contract source for loading into the editor. Final results link to the
-session timeline. The API serves session timelines but does not expose session
-JSON.
+Open `http://127.0.0.1:5173`. The UI loads its versioned presentation manifest
+from `GET /api/agent/ui`; the JSON Schema bundle is available from
+`GET /api/agent/ui/schema`. Workflow modes, empty-state copy, composer labels,
+and progress-stage labels come from that manifest. Session updates use versioned
+generic view blocks rather than workflow-specific UI event types.
+
+`POST /api/chat` starts a run and streams its updates. `GET /api/chat/{request_id}`
+returns the current session snapshot, and
+`GET /api/chat/{request_id}/events?after={sequence}` replays later updates and
+continues streaming. The UI stores the request ID with its chat and reconnects
+after a page reload. Closing the SSE connection does not stop the run; stopping
+the run requires the explicit stop endpoint.
+
+Run snapshots and replay events are held in the agent API process. They survive
+UI reloads while that process remains running, but are not recovered after the
+agent API itself restarts. Session timelines are served separately; the raw
+`session.json` log is not exposed by the API.
 
 ### Quick Edit
 

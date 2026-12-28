@@ -1,9 +1,10 @@
 use crate::config::Config;
+use crate::session_view::{self, SessionSnapshot, SessionUpdate};
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Query, State},
     http::{StatusCode, header},
     response::{
         IntoResponse, Response,
@@ -22,7 +23,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     process::Command,
-    sync::{Mutex, mpsc, oneshot},
+    sync::{Mutex, mpsc, oneshot, watch},
 };
 
 const API_ADDRESS: &str = "127.0.0.1:3001";
@@ -30,6 +31,7 @@ const INTERNAL_CHAT_MODE: &str = "__run_chat";
 const MAX_PROMPT_CHARACTERS: usize = 12_000;
 const MAX_CONVERSATION_CHARACTERS: usize = 60_000;
 const MAX_CONVERSATION_MESSAGES: usize = 100;
+const MAX_RETAINED_SESSIONS: usize = 100;
 pub(crate) const MAX_QUICK_EDIT_SOURCE_CHARACTERS: usize = 100_000;
 
 type StopAcknowledgement = oneshot::Sender<std::result::Result<(), String>>;
@@ -38,6 +40,7 @@ type StopAcknowledgement = oneshot::Sender<std::result::Result<(), String>>;
 struct ApiState {
     sessions_dir: PathBuf,
     active_requests: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<StopAcknowledgement>>>>,
+    sessions: Arc<Mutex<HashMap<String, watch::Sender<SessionSnapshot>>>>,
 }
 
 #[derive(Clone, Copy, Deserialize, JsonSchema, Serialize, PartialEq, Eq)]
@@ -77,6 +80,8 @@ pub(crate) struct GenerateRequest {
     pub(crate) messages: Vec<ConversationMessage>,
     #[serde(default)]
     pub(crate) mode: RequestMode,
+    #[serde(default)]
+    pub(crate) inputs: HashMap<String, String>,
     #[serde(default)]
     pub(crate) contract_source: Option<String>,
 }
@@ -120,6 +125,7 @@ pub(crate) enum UiEvent {
         session_id: String,
         operation: RequestMode,
         source: Option<String>,
+        original_source: Option<String>,
         contract_path: String,
     },
     SpecificationCreated {
@@ -227,7 +233,11 @@ pub(crate) async fn serve() -> Result<()> {
 
     let app = Router::new()
         .route("/api/health", get(|| async { StatusCode::NO_CONTENT }))
+        .route("/api/agent/ui", get(agent_ui_manifest))
+        .route("/api/agent/ui/schema", get(agent_ui_schema))
         .route("/api/chat", post(generate_indicator))
+        .route("/api/chat/{request_id}", get(get_session))
+        .route("/api/chat/{request_id}/events", get(session_events))
         .route("/api/chat/{request_id}/stop", post(stop_indicator))
         .route(
             "/sessions/{session_id}/timeline.html",
@@ -236,6 +246,7 @@ pub(crate) async fn serve() -> Result<()> {
         .with_state(ApiState {
             sessions_dir: repo_root.join("sessions"),
             active_requests: Arc::new(Mutex::new(HashMap::new())),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
         });
 
     let listener = TcpListener::bind(API_ADDRESS)
@@ -247,6 +258,59 @@ pub(crate) async fn serve() -> Result<()> {
         .context("agent API server stopped unexpectedly")
 }
 
+async fn agent_ui_manifest() -> Json<session_view::AgentUiManifest> {
+    Json(session_view::manifest())
+}
+
+async fn agent_ui_schema() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "schemaVersion": 1,
+        "manifest": schemars::schema_for!(session_view::AgentUiManifest),
+        "sessionUpdate": schemars::schema_for!(SessionUpdate),
+        "sessionSnapshot": schemars::schema_for!(SessionSnapshot),
+    }))
+}
+
+async fn get_session(
+    State(state): State<ApiState>,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Result<Json<SessionSnapshot>, StatusCode> {
+    if !valid_request_id(&raw_id) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let sessions = state.sessions.lock().await;
+    let snapshot = sessions
+        .get(&raw_id)
+        .map(|sender| sender.borrow().clone())
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Json(snapshot))
+}
+
+#[derive(Deserialize)]
+struct SessionEventsQuery {
+    after: Option<u64>,
+}
+
+async fn session_events(
+    State(state): State<ApiState>,
+    AxumPath(raw_id): AxumPath<String>,
+    Query(query): Query<SessionEventsQuery>,
+) -> Result<Response, StatusCode> {
+    if !valid_request_id(&raw_id) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
+    let receiver = state
+        .sessions
+        .lock()
+        .await
+        .get(&raw_id)
+        .map(watch::Sender::subscribe)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(session_sse_response(receiver, query.after.unwrap_or(0)))
+}
+
 async fn generate_indicator(
     State(state): State<ApiState>,
     Json(request): Json<GenerateRequest>,
@@ -256,6 +320,15 @@ async fn generate_indicator(
             StatusCode::BAD_REQUEST,
             "The chat request identifier is invalid.",
         ));
+    }
+    let existing_session = state
+        .sessions
+        .lock()
+        .await
+        .get(&request.request_id)
+        .map(watch::Sender::subscribe);
+    if let Some(receiver) = existing_session {
+        return Ok(session_sse_response(receiver, 0));
     }
 
     let conversation_characters = validate_generate_request(&request)
@@ -314,6 +387,15 @@ async fn generate_indicator(
         ));
     }
     let (stop_sender, mut stop_receiver) = mpsc::unbounded_channel::<StopAcknowledgement>();
+    let snapshot = SessionSnapshot {
+        schema_version: 1,
+        run_id: request_id.clone(),
+        session_id: None,
+        status: "running".to_owned(),
+        last_sequence: 0,
+        events: Vec::new(),
+    };
+    let (snapshot_sender, snapshot_receiver) = watch::channel(snapshot);
     {
         let mut active_requests = state.active_requests.lock().await;
         if active_requests.contains_key(&request_id) {
@@ -325,6 +407,20 @@ async fn generate_indicator(
         }
         active_requests.insert(request_id.clone(), stop_sender);
     }
+    {
+        let mut sessions = state.sessions.lock().await;
+        while sessions.len() >= MAX_RETAINED_SESSIONS {
+            let completed_id = sessions.iter().find_map(|(id, sender)| {
+                (sender.subscribe().borrow().status != "running").then(|| id.clone())
+            });
+            let Some(completed_id) = completed_id else {
+                break;
+            };
+            sessions.remove(&completed_id);
+        }
+        sessions.insert(request_id.clone(), snapshot_sender.clone());
+    }
+
     let input_task = tokio::spawn(async move {
         if let Some(acknowledgement) = stop_receiver.recv().await {
             let stop_command = match serde_json::to_vec(&InternalAgentCommand::Stop) {
@@ -352,8 +448,8 @@ async fn generate_indicator(
 
     let stdout = child.stdout.take().expect("child stdout is piped");
     let mut stderr = BufReader::new(child.stderr.take().expect("child stderr is piped"));
-    let (sender, receiver) = mpsc::channel::<Event>(32);
-    let stdout_sender = sender.clone();
+    let event_sender = snapshot_sender.clone();
+    let event_run_id = request_id.clone();
     let stdout_task = tokio::spawn(async move {
         let mut stdout = BufReader::new(stdout);
         let mut line = String::new();
@@ -372,16 +468,7 @@ async fn generate_indicator(
             match serde_json::from_str::<UiEvent>(line.trim()) {
                 Ok(agent_event) => {
                     terminal_seen |= agent_event.is_terminal();
-                    match Event::default().json_data(agent_event) {
-                        Ok(event) => {
-                            if stdout_sender.send(event).await.is_err() {
-                                break;
-                            }
-                        }
-                        Err(error) => {
-                            eprintln!("[indicator-agent] could not encode SSE event: {error}");
-                        }
-                    }
+                    append_ui_event(&event_sender, &event_run_id, agent_event);
                 }
                 Err(error) => {
                     eprintln!(
@@ -402,19 +489,11 @@ async fn generate_indicator(
         Ok::<(), std::io::Error>(())
     });
 
-    let task_sender = sender.clone();
     let task_state = state.clone();
     let task_request_id = request_id.clone();
+    let task_snapshot = snapshot_sender.clone();
     tokio::spawn(async move {
-        let status = tokio::select! {
-            status = child.wait() => status,
-            _ = task_sender.closed() => {
-                task_state.active_requests.lock().await.remove(&task_request_id);
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                return;
-            }
-        };
+        let status = child.wait().await;
         task_state
             .active_requests
             .lock()
@@ -442,28 +521,283 @@ async fn generate_indicator(
                 }
                 Err(error) => format!("The indicator agent stopped unexpectedly: {error}"),
             };
-            if let Ok(event) = Event::default().json_data(UiEvent::Error {
-                message,
-                session_id: None,
-            }) {
-                let _ = task_sender.send(event).await;
-            }
+            append_ui_event(
+                &task_snapshot,
+                &task_request_id,
+                UiEvent::Error {
+                    message,
+                    session_id: None,
+                },
+            );
         }
     });
 
-    let event_stream = stream::unfold(receiver, |mut receiver| async move {
-        receiver
-            .recv()
-            .await
-            .map(|event| (Ok::<Event, Infallible>(event), receiver))
+    Ok(session_sse_response(snapshot_receiver, 0))
+}
+
+fn append_ui_event(sender: &watch::Sender<SessionSnapshot>, run_id: &str, event: UiEvent) -> bool {
+    let (session_id, status, terminal, blocks) = session_view_for_event(event);
+    let mut appended_terminal = false;
+    sender.send_modify(|snapshot| {
+        let sequence = snapshot.last_sequence + 1;
+        snapshot.last_sequence = sequence;
+        if session_id.is_some() {
+            snapshot.session_id.clone_from(&session_id);
+        }
+        snapshot.status.clone_from(&status);
+        appended_terminal = terminal;
+        snapshot.events.push(SessionUpdate {
+            schema_version: 1,
+            run_id: run_id.to_owned(),
+            sequence,
+            session_id: session_id.clone().or_else(|| snapshot.session_id.clone()),
+            status: status.clone(),
+            terminal,
+            blocks: blocks.clone(),
+        });
     });
-    Ok(Sse::new(event_stream)
+    appended_terminal
+}
+
+fn session_view_for_event(
+    event: UiEvent,
+) -> (Option<String>, String, bool, Vec<serde_json::Value>) {
+    use serde_json::json;
+
+    match event {
+        UiEvent::Progress {
+            stage,
+            status,
+            message,
+            attempt,
+            max_attempts,
+        } => {
+            let (stage_id, label) = progress_stage_presentation(stage);
+            let mut step = json!({
+                "id": stage_id,
+                "label": label,
+                "status": progress_status_id(status),
+                "message": message,
+            });
+            if let Some(attempt) = attempt {
+                step["attempt"] = json!(attempt);
+            }
+            if let Some(max_attempts) = max_attempts {
+                step["maxAttempts"] = json!(max_attempts);
+            }
+            (
+                None,
+                "running".to_owned(),
+                false,
+                vec![json!({
+                    "kind": "progress",
+                    "title": "Session progress",
+                    "steps": [step],
+                })],
+            )
+        }
+        UiEvent::SpecificationCreated {
+            message,
+            session_id,
+            path,
+            specification,
+        } => (
+            Some(session_id),
+            "running".to_owned(),
+            false,
+            vec![json!({
+                "kind": "document",
+                "title": "Technical specification",
+                "message": message,
+                "format": "markdown",
+                "content": specification,
+                "path": path,
+            })],
+        ),
+        UiEvent::Completed {
+            message,
+            session_id,
+            operation,
+            source,
+            original_source,
+            contract_path,
+        } => {
+            let operation_id = operation.as_str();
+            let has_output = source.is_some();
+            let source = source.unwrap_or_default();
+            let result_block = if operation == RequestMode::QuickEdit {
+                let actions = if has_output {
+                    json!([
+                        { "id": "apply_edit", "label": "Apply edit" },
+                        { "id": "download", "label": "Download .ts" }
+                    ])
+                } else {
+                    json!([])
+                };
+                json!({
+                    "kind": "diff",
+                    "title": "Quick Edit result",
+                    "message": message,
+                    "before": original_source.unwrap_or_default(),
+                    "after": source,
+                    "path": contract_path,
+                    "actions": actions,
+                })
+            } else {
+                let actions = if has_output {
+                    json!([
+                        { "id": "load_source", "label": "Load into editor" },
+                        { "id": "download", "label": "Download .ts" }
+                    ])
+                } else {
+                    json!([])
+                };
+                json!({
+                    "kind": "artifact",
+                    "title": "Generated indicator",
+                    "message": message,
+                    "mediaType": "text/typescript",
+                    "content": source,
+                    "path": contract_path,
+                    "actions": actions,
+                })
+            };
+            (
+                Some(session_id.clone()),
+                "succeeded".to_owned(),
+                true,
+                vec![
+                    json!({
+                        "kind": "notice",
+                        "status": "succeeded",
+                        "text": message,
+                        "operation": operation_id,
+                    }),
+                    result_block,
+                    json!({
+                        "kind": "link",
+                        "label": "Open session timeline",
+                        "url": format!("/sessions/{session_id}/timeline.html"),
+                    }),
+                ],
+            )
+        }
+        UiEvent::Blocked {
+            message,
+            session_id,
+        } => (
+            Some(session_id),
+            "blocked".to_owned(),
+            true,
+            vec![json!({
+                "kind": "notice",
+                "status": "blocked",
+                "text": message,
+            })],
+        ),
+        UiEvent::Rejected {
+            message,
+            session_id,
+        } => (
+            Some(session_id),
+            "rejected".to_owned(),
+            true,
+            vec![json!({
+                "kind": "notice",
+                "status": "rejected",
+                "text": message,
+            })],
+        ),
+        UiEvent::Cancelled {
+            message,
+            session_id,
+        } => (
+            Some(session_id),
+            "cancelled".to_owned(),
+            true,
+            vec![json!({
+                "kind": "notice",
+                "status": "cancelled",
+                "text": message,
+            })],
+        ),
+        UiEvent::Error {
+            message,
+            session_id,
+        } => (
+            session_id,
+            "failed".to_owned(),
+            true,
+            vec![json!({
+                "kind": "notice",
+                "status": "failed",
+                "text": message,
+            })],
+        ),
+    }
+}
+
+fn progress_stage_presentation(stage: UiProgressStage) -> (&'static str, &'static str) {
+    let id = match stage {
+        UiProgressStage::Preparing => "preparing",
+        UiProgressStage::RequestReview => "request_review",
+        UiProgressStage::SourceTranslation => "source_translation",
+        UiProgressStage::Specification => "specification",
+        UiProgressStage::MemoryLookup => "memory_lookup",
+        UiProgressStage::Implementation => "implementation",
+        UiProgressStage::ContractComposition => "contract_composition",
+        UiProgressStage::ContractValidation => "contract_validation",
+        UiProgressStage::MemoryStorage => "memory_storage",
+        UiProgressStage::QuickEdit => "quick_edit",
+    };
+    (id, session_view::progress_stage_label(id))
+}
+
+fn progress_status_id(status: UiProgressStatus) -> &'static str {
+    match status {
+        UiProgressStatus::Started => "started",
+        UiProgressStatus::Updated => "updated",
+        UiProgressStatus::Completed => "completed",
+        UiProgressStatus::Failed => "failed",
+    }
+}
+
+fn session_sse_response(
+    receiver: watch::Receiver<SessionSnapshot>,
+    after_sequence: u64,
+) -> Response {
+    let event_stream = stream::unfold(
+        (receiver, after_sequence),
+        |(mut receiver, mut cursor)| async move {
+            loop {
+                let snapshot = receiver.borrow().clone();
+                if let Some(update) = snapshot
+                    .events
+                    .iter()
+                    .find(|update| update.sequence > cursor)
+                    .cloned()
+                {
+                    cursor = update.sequence;
+                    let event = Event::default()
+                        .id(cursor.to_string())
+                        .json_data(update)
+                        .ok()?;
+                    return Some((Ok::<Event, Infallible>(event), (receiver, cursor)));
+                }
+
+                if snapshot.status != "running" || receiver.changed().await.is_err() {
+                    return None;
+                }
+            }
+        },
+    );
+    Sse::new(event_stream)
         .keep_alive(
             KeepAlive::new()
                 .interval(Duration::from_secs(15))
                 .text("working"),
         )
-        .into_response())
+        .into_response()
 }
 
 fn validate_generate_request(
@@ -515,7 +849,12 @@ fn validate_generate_request(
         ));
     }
 
-    match (request.mode, request.contract_source.as_deref()) {
+    let contract_source = request
+        .inputs
+        .get("contract_source")
+        .map(String::as_str)
+        .or(request.contract_source.as_deref());
+    match (request.mode, contract_source) {
         (RequestMode::Prototype, Some(_)) => {
             return Err((
                 StatusCode::BAD_REQUEST,
@@ -651,6 +990,7 @@ mod tests {
                     content: "Create an indicator".to_owned(),
                 }],
                 mode: RequestMode::default(),
+                inputs: HashMap::new(),
                 contract_source: None,
             },
         };
@@ -674,6 +1014,7 @@ mod tests {
         let state = ApiState {
             sessions_dir: PathBuf::new(),
             active_requests: Arc::new(Mutex::new(HashMap::new())),
+            sessions: Arc::new(Mutex::new(HashMap::new())),
         };
         let (stop_sender, mut stop_receiver) = mpsc::unbounded_channel::<StopAcknowledgement>();
         state
@@ -700,6 +1041,7 @@ mod tests {
             session_id: "test-session".to_owned(),
             operation: RequestMode::Prototype,
             source: Some("export function calculate() {}".to_owned()),
+            original_source: None,
             contract_path: "sessions/test-session/indicator/contract.ts".to_owned(),
         };
         let encoded = serde_json::to_string(&event).unwrap();
@@ -749,6 +1091,139 @@ mod tests {
     }
 
     #[test]
+    fn ui_manifest_is_versioned_and_supplies_modes_and_progress_labels() {
+        let manifest = session_view::manifest();
+        assert_eq!(manifest.schema_version, 1);
+        assert_eq!(manifest.title, "AI agent");
+        assert_eq!(manifest.composer.modes[0].id, "prototype");
+        assert_eq!(manifest.composer.modes[1].id, "quick_edit");
+        assert_eq!(
+            manifest
+                .composer
+                .modes
+                .iter()
+                .find(|mode| mode.id == "quick_edit")
+                .and_then(|mode| mode.inputs.first())
+                .map(|input| input.source.as_str()),
+            Some("editor_source")
+        );
+        assert!(manifest.progress_stages.iter().any(|stage| {
+            stage.id == "contract_validation" && stage.label == "Contract validation"
+        }));
+    }
+
+    #[test]
+    fn session_updates_use_generic_blocks_and_server_supplied_labels() {
+        let (_, status, terminal, blocks) = session_view_for_event(UiEvent::Progress {
+            stage: UiProgressStage::ContractValidation,
+            status: UiProgressStatus::Started,
+            message: "Checking the generated contract.".to_owned(),
+            attempt: Some(1),
+            max_attempts: Some(2),
+        });
+        assert_eq!(status, "running");
+        assert!(!terminal);
+        assert_eq!(blocks[0]["kind"], "progress");
+        assert_eq!(blocks[0]["steps"][0]["id"], "contract_validation");
+        assert_eq!(blocks[0]["steps"][0]["label"], "Contract validation");
+
+        let (_, status, terminal, blocks) = session_view_for_event(UiEvent::Completed {
+            message: "Validated.".to_owned(),
+            session_id: "session-1".to_owned(),
+            operation: RequestMode::QuickEdit,
+            source: Some("new source".to_owned()),
+            original_source: Some("old source".to_owned()),
+            contract_path: "sessions/session-1/indicator/contract.ts".to_owned(),
+        });
+        assert_eq!(status, "succeeded");
+        assert!(terminal);
+        assert_eq!(blocks[1]["kind"], "diff");
+        assert_eq!(blocks[1]["before"], "old source");
+        assert_eq!(blocks[1]["after"], "new source");
+    }
+
+    #[tokio::test]
+    async fn session_snapshots_retain_updates_for_reconnecting_clients() {
+        let snapshot = SessionSnapshot {
+            schema_version: 1,
+            run_id: "run-1".to_owned(),
+            session_id: None,
+            status: "running".to_owned(),
+            last_sequence: 0,
+            events: Vec::new(),
+        };
+        let (sender, receiver) = watch::channel(snapshot);
+        append_ui_event(
+            &sender,
+            "run-1",
+            UiEvent::Progress {
+                stage: UiProgressStage::Preparing,
+                status: UiProgressStatus::Started,
+                message: "Starting.".to_owned(),
+                attempt: None,
+                max_attempts: None,
+            },
+        );
+        append_ui_event(
+            &sender,
+            "run-1",
+            UiEvent::Cancelled {
+                message: "Stopped.".to_owned(),
+                session_id: "session-1".to_owned(),
+            },
+        );
+
+        let snapshot = receiver.borrow().clone();
+        assert_eq!(snapshot.last_sequence, 2);
+        assert_eq!(snapshot.status, "cancelled");
+        assert_eq!(snapshot.events[0].sequence, 1);
+        assert_eq!(snapshot.events[1].sequence, 2);
+        assert!(snapshot.events[1].terminal);
+    }
+
+    #[tokio::test]
+    async fn session_event_stream_replays_only_updates_after_the_saved_cursor() {
+        let snapshot = SessionSnapshot {
+            schema_version: 1,
+            run_id: "run-1".to_owned(),
+            session_id: Some("session-1".to_owned()),
+            status: "succeeded".to_owned(),
+            last_sequence: 2,
+            events: vec![
+                SessionUpdate {
+                    schema_version: 1,
+                    run_id: "run-1".to_owned(),
+                    sequence: 1,
+                    session_id: Some("session-1".to_owned()),
+                    status: "running".to_owned(),
+                    terminal: false,
+                    blocks: vec![serde_json::json!({"kind": "progress"})],
+                },
+                SessionUpdate {
+                    schema_version: 1,
+                    run_id: "run-1".to_owned(),
+                    sequence: 2,
+                    session_id: Some("session-1".to_owned()),
+                    status: "succeeded".to_owned(),
+                    terminal: true,
+                    blocks: vec![serde_json::json!({"kind": "notice"})],
+                },
+            ],
+        };
+        let (_sender, receiver) = watch::channel(snapshot);
+        let response = session_sse_response(receiver, 1);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+
+        assert!(!body.contains("id: 1"));
+        assert!(body.contains("id: 2"));
+        assert!(body.contains(r#""sequence":2"#));
+        assert!(body.contains(r#""terminal":true"#));
+    }
+
+    #[test]
     fn request_modes_default_and_validate_contract_source_without_normalizing_it() {
         let legacy: GenerateRequest = serde_json::from_str(
             r#"{"request_id":"legacy","messages":[{"role":"user","content":"Create an indicator"}]}"#,
@@ -766,13 +1241,17 @@ mod tests {
                 content: "Add a title".to_owned(),
             }],
             mode: RequestMode::QuickEdit,
-            contract_source: Some(source.to_owned()),
+            inputs: HashMap::from([("contract_source".to_owned(), source.to_owned())]),
+            contract_source: None,
         };
         assert!(validate_generate_request(&quick).is_ok());
-        assert_eq!(quick.contract_source.as_deref(), Some(source));
+        assert_eq!(
+            quick.inputs.get("contract_source").map(String::as_str),
+            Some(source)
+        );
 
         let mut missing_source = quick.clone();
-        missing_source.contract_source = None;
+        missing_source.inputs.clear();
         assert_eq!(
             validate_generate_request(&missing_source).unwrap_err().0,
             StatusCode::BAD_REQUEST
@@ -788,14 +1267,19 @@ mod tests {
         );
 
         let mut blank_source = quick.clone();
-        blank_source.contract_source = Some(" \n\t".to_owned());
+        blank_source
+            .inputs
+            .insert("contract_source".to_owned(), " \n\t".to_owned());
         assert_eq!(
             validate_generate_request(&blank_source).unwrap_err().0,
             StatusCode::BAD_REQUEST
         );
 
         let mut oversized = quick;
-        oversized.contract_source = Some("é".repeat(MAX_QUICK_EDIT_SOURCE_CHARACTERS + 1));
+        oversized.inputs.insert(
+            "contract_source".to_owned(),
+            "é".repeat(MAX_QUICK_EDIT_SOURCE_CHARACTERS + 1),
+        );
         assert_eq!(
             validate_generate_request(&oversized).unwrap_err().0,
             StatusCode::PAYLOAD_TOO_LARGE

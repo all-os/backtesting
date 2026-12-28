@@ -15,6 +15,7 @@ declare module 'vue' {
     EditorWorkspace: typeof import('./src/components/EditorWorkspace.vue')['default']
     MonacoEditor: typeof import('./src/components/MonacoEditor.vue')['default']
     PreviewPane: typeof import('./src/components/PreviewPane.vue')['default']
+    SessionBlockRenderer: typeof import('./src/components/SessionBlockRenderer.vue')['default']
     UApp: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/App.vue')['default']
     UButton: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Button.vue')['default']
     UChatMessages: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/ChatMessages.vue')['default']

@@ -10,26 +10,20 @@ export interface ScriptRecord extends ScriptSummary {
   source: string
 }
 
-export type ProgressStage =
-  | 'preparing'
-  | 'request_review'
-  | 'source_translation'
-  | 'specification'
-  | 'memory_lookup'
-  | 'implementation'
-  | 'contract_composition'
-  | 'contract_validation'
-  | 'memory_storage'
-  | 'quick_edit'
-
 export type ProgressStatus = 'started' | 'updated' | 'completed' | 'failed'
 
 export interface WorkflowProgress {
-  stage: ProgressStage
+  stage: string
+  label?: string
   status: ProgressStatus
   message: string
   attempt?: number
   max_attempts?: number
+}
+
+export interface SessionViewBlock {
+  kind: string
+  [key: string]: unknown
 }
 
 export type AgentPart =
@@ -37,7 +31,16 @@ export type AgentPart =
   | { type: 'indicator'; source: string }
   | { type: 'specification'; markdown: string; path: string }
   | { type: 'timeline'; sessionId: string }
-  | { type: 'activity'; message: string; steps: WorkflowProgress[] }
+  | {
+      type: 'activity'
+      message: string
+      steps: WorkflowProgress[]
+      runId?: string
+      lastSequence?: number
+      mode?: string
+      inputs?: Record<string, string>
+    }
+  | { type: 'view'; block: SessionViewBlock }
   | {
       type: 'quick_edit'
       source: string

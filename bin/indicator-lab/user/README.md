@@ -81,7 +81,11 @@ Revision mismatches and duplicate names return `409 Conflict`; invalid input
 returns `400`, missing records return `404`, and oversized requests return
 `413`. Script source is limited to 300,000 characters; JSON request bodies are
 limited to 5 MB. Chat content and structured parts are validated before
-persistence.
+persistence. Generic session view blocks are stored as JSON values so new
+agent-provided block kinds do not require a user-service model change. Their
+containing session updates use the agent API's versioned protocol.
+Activity parts may also carry a run ID and event cursor so the UI can reconnect
+to a run owned by the agent API.
 
 ## Production routing
 
@@ -89,8 +93,8 @@ Keep the Rust service bound to loopback or a private network. Configure the
 same-origin production reverse proxy to send `/api/user/*` to port `3002` before
 the general `/api/` compiler route. An Nginx location fragment is provided in
 [`deploy/nginx-user-api.conf`](deploy/nginx-user-api.conf). Keep the existing
-`/api/chat` and `/api/health` routes pointed at the agent API, and `/api/compile`
-pointed at the compiler.
+`/api/chat`, `/api/agent/*`, and `/api/health` routes pointed at the agent API,
+and `/api/compile` pointed at the compiler.
 
 This initial deployment is single-user and does not add authentication. Do not
 expose the user service directly to an untrusted network; add authentication and
