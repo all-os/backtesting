@@ -13,7 +13,7 @@ const props = defineProps<{
   canCompile: boolean
   status: string
   errors: string[]
-  saveState: 'empty' | 'saved' | 'unsaved' | 'saving' | 'error'
+  saveState: 'empty' | 'saved' | 'unsaved' | 'saving' | 'error' | 'conflict'
 }>()
 
 const emit = defineEmits<{
@@ -32,11 +32,12 @@ let contentSubscription: monaco.IDisposable | undefined
 let saveAction: monaco.IDisposable | undefined
 
 const saveStatus = {
-  empty: 'No saved code',
-  saved: 'Saved locally',
+  empty: 'No script selected',
+  saved: 'Saved to server',
   unsaved: 'Unsaved changes',
   saving: 'Saving…',
   error: 'Could not save',
+  conflict: 'Save conflict',
 }
 
 async function importFile(event: Event): Promise<void> {
@@ -122,7 +123,7 @@ onMounted(() => {
 
   saveAction = editor.addAction({
     id: 'indicator-agent.save-source',
-    label: 'Save code locally',
+    label: 'Save script to server',
     keybindings: [monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS],
     run: () => emit('save'),
   })
@@ -210,8 +211,13 @@ onBeforeUnmount(() => {
           size="xs"
           color="neutral"
           variant="outline"
-          aria-label="Save code locally (Ctrl or Command + S)"
-          :disabled="saveState === 'empty' || saveState === 'saved' || saveState === 'saving'"
+          aria-label="Save script to server (Ctrl or Command + S)"
+          :disabled="
+            saveState === 'empty' ||
+            saveState === 'saved' ||
+            saveState === 'saving' ||
+            saveState === 'conflict'
+          "
           @click="emit('save')"
         >
           <span class="save-button-label">Save</span>
@@ -294,6 +300,10 @@ onBeforeUnmount(() => {
 
 .save-status--error {
   color: #ff929b;
+}
+
+.save-status--conflict {
+  color: #e6bf77;
 }
 
 .file-indicator {

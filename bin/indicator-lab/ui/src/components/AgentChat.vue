@@ -2,57 +2,22 @@
 import { useClipboard } from '@vueuse/core'
 import { diffLines } from 'open-diff'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import {
+  UserServiceError,
+  userService,
+  type AgentMessage,
+  type ChatRecord,
+  type ChatSummary,
+  type ProgressStage,
+  type ProgressStatus,
+  type WorkflowProgress,
+} from '../services/user'
 
-const CHAT_STORAGE_KEY = 'indicator-agent.chat-sessions.v1'
 const PROMPT_HISTORY_STORAGE_KEY = 'indicator-agent.prompt-history.v1'
 const MAX_PROMPT_HISTORY = 50
 
-interface AgentMessage {
-  id: string
-  role: 'user' | 'assistant'
-  parts: Array<
-    | { type: 'text'; text: string }
-    | { type: 'indicator'; source: string }
-    | { type: 'specification'; markdown: string; path: string }
-    | { type: 'timeline'; sessionId: string }
-    | { type: 'activity'; message: string; steps: WorkflowProgress[] }
-    | {
-        type: 'quick_edit'
-        source: string
-        originalSource: string
-        applied: boolean
-      }
-  >
-}
-
-interface StoredChat {
-  id: string
-  title: string
-  updatedAt: string
-  messages: AgentMessage[]
-}
-
-type ProgressStage =
-  | 'preparing'
-  | 'request_review'
-  | 'source_translation'
-  | 'specification'
-  | 'memory_lookup'
-  | 'implementation'
-  | 'contract_composition'
-  | 'contract_validation'
-  | 'memory_storage'
-  | 'quick_edit'
-
-type ProgressStatus = 'started' | 'updated' | 'completed' | 'failed'
-
-interface WorkflowProgress {
-  stage: ProgressStage
-  status: ProgressStatus
-  message: string
-  attempt?: number
-  max_attempts?: number
-}
+type ChatSaveState = 'saved' | 'unsaved' | 'saving' | 'error' | 'conflict'
+type ChatRetryAction = 'list' | 'more' | 'create' | 'open' | 'save' | 'delete' | 'reload'
 
 type AgentStreamEvent =
   | ({ type: 'progress' } & WorkflowProgress)
@@ -87,8 +52,17 @@ const mode = ref<'prototype' | 'quick_edit'>('prototype')
 const promptHistory = ref<string[]>([])
 const promptHistoryIndex = ref(-1)
 const messages = ref<AgentMessage[]>([])
-const chats = ref<StoredChat[]>([])
+const chats = ref<ChatSummary[]>([])
 const activeChatId = ref('')
+const chatsNextOffset = ref<number | null>(null)
+const isLoadingChats = ref(true)
+const isLoadingMoreChats = ref(false)
+const isChatActionBusy = ref(false)
+const chatSaveState = ref<ChatSaveState>('saved')
+const chatError = ref('')
+const chatRetryAction = ref<ChatRetryAction>('list')
+const deleteChatTarget = ref<ChatSummary | null>(null)
+const isDeleteChatModalOpen = ref(false)
 const isHistoryOpen = ref(false)
 const isHealthModalOpen = ref(false)
 const isStreaming = ref(false)
@@ -110,6 +84,12 @@ let healthPollInterval: number | undefined
 let healthRequest: AbortController | undefined
 let promptHistorySaveTimer: number | undefined
 let promptHistoryDraft = ''
+let chatSaveTimer: number | undefined
+let chatSavePromise: Promise<boolean> | undefined
+let chatRevision = 0
+let chatChangeVersion = 0
+let savedChatVersion = 0
+let failedChatId = ''
 
 const HEALTH_CHECK_INTERVAL_MS = 30_000
 const HEALTH_CHECK_TIMEOUT_MS = 5_000
@@ -162,23 +142,20 @@ const sortedChats = computed(() =>
   ),
 )
 
-const displayMessages = computed<AgentMessage[]>(() => {
-  if (!isStreaming.value) return messages.value
+const displayMessages = computed<AgentMessage[]>(() => messages.value)
+const currentActivityPart = computed(() =>
+  messages.value
+    .find((message) => message.id === streamingMessageId.value)
+    ?.parts.find((part) => part.type === 'activity'),
+)
 
-  return [
-    ...messages.value,
-    {
-      id: streamingMessageId.value,
-      role: 'assistant',
-      parts: [
-        {
-          type: 'activity',
-          message: streamStatus.value,
-          steps: progressSteps.value,
-        },
-      ],
-    },
-  ]
+const chatSaveLabel = computed(() => {
+  if (isLoadingChats.value) return 'Loading chats…'
+  if (chatSaveState.value === 'saving') return 'Saving…'
+  if (chatSaveState.value === 'unsaved') return 'Unsaved changes'
+  if (chatSaveState.value === 'error') return 'Save failed'
+  if (chatSaveState.value === 'conflict') return 'Save conflict'
+  return activeChatId.value ? 'Saved to server' : 'No chat selected'
 })
 
 const messageActions = computed(() => [
@@ -198,11 +175,12 @@ const emit = defineEmits<{
 }>()
 
 onMounted(() => {
-  restoreChats()
+  void loadChatHistory()
   restorePromptHistory()
   void checkAgentHealth()
   window.addEventListener('keydown', handleGlobalKeydown)
   window.addEventListener('pagehide', flushPromptHistorySave)
+  window.addEventListener('pagehide', flushChatHistorySave)
   healthPollInterval = window.setInterval(() => {
     void checkAgentHealth()
   }, HEALTH_CHECK_INTERVAL_MS)
@@ -215,7 +193,10 @@ onBeforeUnmount(() => {
   healthRequest = undefined
   window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('pagehide', flushPromptHistorySave)
+  window.removeEventListener('pagehide', flushChatHistorySave)
   flushPromptHistorySave()
+  if (chatSaveTimer !== undefined) window.clearTimeout(chatSaveTimer)
+  if (activeChatId.value && chatChangeVersion !== savedChatVersion) void flushChatSave()
 })
 
 async function checkAgentHealth(): Promise<void> {
@@ -254,111 +235,98 @@ async function checkAgentHealth(): Promise<void> {
   }
 }
 
-function restoreChats(): void {
+async function loadChatHistory(): Promise<void> {
+  isLoadingChats.value = true
+  chatError.value = ''
   try {
-    const stored = localStorage.getItem(CHAT_STORAGE_KEY)
-    if (stored) {
-      const state: unknown = JSON.parse(stored)
-      if (isStoredChatState(state)) {
-        chats.value = state.chats
-        const restoredChat =
-          chats.value.find((chat) => chat.id === state.activeChatId) ?? sortedChats.value[0]
-        if (restoredChat) {
-          activeChatId.value = restoredChat.id
-          messages.value = restoredChat.messages
-          persistChats()
-          return
-        }
-      }
+    const page = await userService.listChats()
+    chats.value = page.items
+    chatsNextOffset.value = page.nextOffset
+    const latestChat = sortedChats.value[0]
+    if (latestChat) await restoreChat(latestChat)
+    else {
+      activeChatId.value = ''
+      messages.value = []
+      chatSaveState.value = 'saved'
     }
   } catch (error) {
-    console.warn('Could not restore chat history from local storage.', error)
+    setChatError(error, 'list')
+  } finally {
+    isLoadingChats.value = false
   }
-
-  createNewChat()
 }
 
-function isStoredChatState(
-  value: unknown,
-): value is { activeChatId: string; chats: StoredChat[] } {
-  if (!value || typeof value !== 'object') return false
-  const state = value as { activeChatId?: unknown; chats?: unknown }
-  return (
-    typeof state.activeChatId === 'string' &&
-    Array.isArray(state.chats) &&
-    state.chats.every(isStoredChat)
-  )
-}
-
-function isStoredChat(value: unknown): value is StoredChat {
-  if (!value || typeof value !== 'object') return false
-  const chat = value as Partial<StoredChat>
-  return (
-    typeof chat.id === 'string' &&
-    typeof chat.title === 'string' &&
-    typeof chat.updatedAt === 'string' &&
-    Array.isArray(chat.messages) &&
-    chat.messages.every(isAgentMessage)
-  )
-}
-
-function isAgentMessage(value: unknown): value is AgentMessage {
-  if (!value || typeof value !== 'object') return false
-  const message = value as Partial<AgentMessage>
-  return (
-    typeof message.id === 'string' &&
-    (message.role === 'user' || message.role === 'assistant') &&
-    Array.isArray(message.parts) &&
-    message.parts.every(
-      (part) =>
-        !!part &&
-        typeof part === 'object' &&
-        ((part.type === 'text' && typeof part.text === 'string') ||
-          (part.type === 'indicator' && typeof part.source === 'string') ||
-          (part.type === 'specification' &&
-            typeof part.markdown === 'string' &&
-            typeof part.path === 'string') ||
-          (part.type === 'timeline' && typeof part.sessionId === 'string') ||
-          (part.type === 'quick_edit' &&
-            typeof part.source === 'string' &&
-            typeof part.originalSource === 'string' &&
-            typeof part.applied === 'boolean')),
-    )
-  )
-}
-
-function createNewChat(): void {
-  if (isStreaming.value) return
-
-  const chat: StoredChat = {
-    id: crypto.randomUUID(),
-    title: 'New chat',
-    updatedAt: new Date().toISOString(),
-    messages: [],
+async function loadMoreChats(): Promise<void> {
+  if (chatsNextOffset.value === null || isLoadingMoreChats.value) return
+  isLoadingMoreChats.value = true
+  chatError.value = ''
+  try {
+    const page = await userService.listChats(chatsNextOffset.value)
+    chats.value = [...chats.value, ...page.items.filter(
+      (item) => !chats.value.some((chat) => chat.id === item.id),
+    )]
+    chatsNextOffset.value = page.nextOffset
+  } catch (error) {
+    setChatError(error, 'more')
+  } finally {
+    isLoadingMoreChats.value = false
   }
-  chats.value.unshift(chat)
-  activeChatId.value = chat.id
-  messages.value = []
-  input.value = ''
-  isHistoryOpen.value = false
-  persistChats()
 }
 
-function restoreChat(chat: StoredChat): void {
-  if (isStreaming.value) return
+async function createNewChat(): Promise<void> {
+  if (isStreaming.value || isChatActionBusy.value) return
+  if (!(await flushChatSave())) return
 
+  isChatActionBusy.value = true
+  chatError.value = ''
+  try {
+    const chat = await userService.createChat()
+    activateChat(chat)
+    input.value = ''
+    isHistoryOpen.value = false
+  } catch (error) {
+    setChatError(error, 'create')
+  } finally {
+    isChatActionBusy.value = false
+  }
+}
+
+async function restoreChat(chat: ChatSummary): Promise<void> {
+  if (isStreaming.value || isChatActionBusy.value || chat.id === activeChatId.value) {
+    isHistoryOpen.value = false
+    return
+  }
+  if (!(await flushChatSave())) return
+
+  isChatActionBusy.value = true
+  chatError.value = ''
+  try {
+    activateChat(await userService.getChat(chat.id))
+    input.value = ''
+    isHistoryOpen.value = false
+  } catch (error) {
+    setChatError(error, 'open', chat.id)
+  } finally {
+    isChatActionBusy.value = false
+  }
+}
+
+function activateChat(chat: ChatRecord): void {
   activeChatId.value = chat.id
+  chatRevision = chat.revision
   messages.value = chat.messages
-  input.value = ''
-  isHistoryOpen.value = false
-  persistChats()
+  chatChangeVersion = 0
+  savedChatVersion = 0
+  chatSaveState.value = 'saved'
+  chatError.value = ''
+  chatRetryAction.value = 'list'
+  upsertChat(chat)
 }
 
 function saveActiveChat(): void {
   const chat = chats.value.find((savedChat) => savedChat.id === activeChatId.value)
   if (!chat) return
 
-  chat.messages = messages.value
   chat.updatedAt = new Date().toISOString()
   const firstUserMessage = messages.value.find((message) => message.role === 'user')
   if (firstUserMessage) {
@@ -374,17 +342,164 @@ function saveActiveChat(): void {
       chat.title = firstText.length > 48 ? `${firstText.slice(0, 48).trimEnd()}…` : firstText
     }
   }
-  persistChats()
+  chatChangeVersion += 1
+  chatSaveState.value = 'unsaved'
+  chatError.value = ''
+  scheduleChatSave()
 }
 
-function persistChats(): void {
+function upsertChat(chat: ChatSummary): void {
+  chats.value = [chat, ...chats.value.filter((savedChat) => savedChat.id !== chat.id)].sort(
+    (first, second) => Date.parse(second.updatedAt) - Date.parse(first.updatedAt),
+  )
+}
+
+function scheduleChatSave(): void {
+  if (chatSaveTimer !== undefined) window.clearTimeout(chatSaveTimer)
+  chatSaveTimer = window.setTimeout(() => {
+    chatSaveTimer = undefined
+    void flushChatSave()
+  }, 600)
+}
+
+async function flushChatSave(): Promise<boolean> {
+  if (chatSaveTimer !== undefined) window.clearTimeout(chatSaveTimer)
+  chatSaveTimer = undefined
+  if (!activeChatId.value || chatChangeVersion === savedChatVersion) return true
+
+  if (chatSavePromise) {
+    const succeeded = await chatSavePromise
+    if (!succeeded) return false
+    return chatChangeVersion === savedChatVersion ? true : flushChatSave()
+  }
+
+  const id = activeChatId.value
+  const revision = chatRevision
+  const version = chatChangeVersion
+  const chat = chats.value.find((item) => item.id === id)
+  if (!chat) return false
+  const title = chat.title
+  const snapshot = structuredClone(messages.value)
+  chatError.value = ''
+  chatSaveState.value = 'saving'
+
+  chatSavePromise = (async () => {
+    try {
+      const saved = await userService.updateChat(id, {
+        expectedRevision: revision,
+        title,
+        messages: snapshot,
+      })
+      if (activeChatId.value === id) {
+        chatRevision = saved.revision
+        savedChatVersion = version
+        upsertChat(saved)
+        chatSaveState.value = chatChangeVersion === version ? 'saved' : 'unsaved'
+      }
+      return true
+    } catch (error) {
+      if (activeChatId.value === id) {
+        chatSaveState.value =
+          error instanceof UserServiceError && error.status === 409 ? 'conflict' : 'error'
+        setChatError(error, 'save')
+      }
+      return false
+    }
+  })()
+
+  const succeeded = await chatSavePromise
+  chatSavePromise = undefined
+  if (!succeeded) return false
+  if (activeChatId.value === id && chatChangeVersion !== savedChatVersion) {
+    return flushChatSave()
+  }
+  return true
+}
+
+function flushChatHistorySave(): void {
+  if (chatSaveTimer !== undefined) window.clearTimeout(chatSaveTimer)
+  chatSaveTimer = undefined
+  if (activeChatId.value && chatChangeVersion !== savedChatVersion) void flushChatSave()
+}
+
+function requestDeleteChat(chat: ChatSummary): void {
+  deleteChatTarget.value = chat
+  chatError.value = ''
+  isDeleteChatModalOpen.value = true
+}
+
+async function confirmDeleteChat(): Promise<void> {
+  const target = deleteChatTarget.value
+  if (!target || isChatActionBusy.value) return
+  if (target.id === activeChatId.value && !(await flushChatSave())) return
+
+  isChatActionBusy.value = true
+  chatError.value = ''
   try {
-    localStorage.setItem(
-      CHAT_STORAGE_KEY,
-      JSON.stringify({ activeChatId: activeChatId.value, chats: chats.value }),
-    )
+    await userService.deleteChat(target.id)
+    chats.value = chats.value.filter((chat) => chat.id !== target.id)
+    isDeleteChatModalOpen.value = false
+    isHistoryOpen.value = false
+    if (activeChatId.value === target.id) {
+      activeChatId.value = ''
+      messages.value = []
+      chatRevision = 0
+      chatChangeVersion = 0
+      savedChatVersion = 0
+      const nextChat = sortedChats.value[0]
+      if (nextChat) activateChat(await userService.getChat(nextChat.id))
+      else chatSaveState.value = 'saved'
+    }
   } catch (error) {
-    console.warn('Could not save chat history to local storage.', error)
+    setChatError(error, 'delete')
+  } finally {
+    isChatActionBusy.value = false
+  }
+}
+
+async function reloadActiveChat(): Promise<void> {
+  if (!activeChatId.value || isChatActionBusy.value) return
+  isChatActionBusy.value = true
+  try {
+    activateChat(await userService.getChat(activeChatId.value))
+  } catch (error) {
+    setChatError(error, 'reload')
+  } finally {
+    isChatActionBusy.value = false
+  }
+}
+
+function setChatError(error: unknown, action: ChatRetryAction, chatId = ''): void {
+  chatError.value = errorMessage(error)
+  chatRetryAction.value = action
+  if (action === 'open') failedChatId = chatId
+}
+
+async function retryChatAction(): Promise<void> {
+  switch (chatRetryAction.value) {
+    case 'more':
+      await loadMoreChats()
+      break
+    case 'create':
+      await createNewChat()
+      break
+    case 'open': {
+      const failedChat = chats.value.find((chat) => chat.id === failedChatId)
+      if (failedChat) await restoreChat(failedChat)
+      break
+    }
+    case 'save':
+      await flushChatSave()
+      break
+    case 'delete':
+      await confirmDeleteChat()
+      break
+    case 'reload':
+      await reloadActiveChat()
+      break
+    default:
+      await loadChatHistory()
+      break
   }
 }
 
@@ -516,19 +631,28 @@ function setPromptCaret(textarea: HTMLTextAreaElement, position: number): void {
 }
 
 function getAgentConversation(): Array<{ role: AgentMessage['role']; content: string }> {
-  return messages.value.map((message) => ({
-    role: message.role,
-    content: message.parts
-      .map((part) => {
-        if (part.type === 'text') return part.text
-        if (part.type === 'indicator') return `Generated indicator source:\n${part.source}`
-        if (part.type === 'specification') return `Indicator specification saved to ${part.path}.`
-        if (part.type === 'quick_edit') return 'Compiler-validated Quick Edit result.'
-        if (part.type === 'activity') return ''
-        return ''
-      })
-      .join('\n\n'),
-  }))
+  return messages.value
+    .filter(
+      (message) =>
+        !(
+          message.role === 'assistant' &&
+          message.parts.length > 0 &&
+          message.parts.every((part) => part.type === 'activity')
+        ),
+    )
+    .map((message) => ({
+      role: message.role,
+      content: message.parts
+        .map((part) => {
+          if (part.type === 'text') return part.text
+          if (part.type === 'indicator') return `Generated indicator source:\n${part.source}`
+          if (part.type === 'specification') return `Indicator specification saved to ${part.path}.`
+          if (part.type === 'quick_edit') return 'Compiler-validated Quick Edit result.'
+          if (part.type === 'activity') return ''
+          return ''
+        })
+        .join('\n\n'),
+    }))
 }
 
 function getMessageContent(message: AgentMessage): string {
@@ -564,6 +688,9 @@ async function submitMessage(): Promise<void> {
     return
   }
 
+  if (!activeChatId.value) await createNewChat()
+  if (!activeChatId.value || !(await flushChatSave())) return
+
   const submittedMode = mode.value
   const submittedContractSource =
     submittedMode === 'quick_edit' ? props.contractSource : undefined
@@ -573,7 +700,6 @@ async function submitMessage(): Promise<void> {
     parts: [{ type: 'text', text }],
   })
   recordPromptHistory(text)
-  saveActiveChat()
   input.value = ''
   isStreaming.value = true
   isStopping.value = false
@@ -581,6 +707,12 @@ async function submitMessage(): Promise<void> {
   streamStatus.value = 'Starting the agent…'
   progressSteps.value = []
   streamingMessageId.value = crypto.randomUUID()
+  messages.value.push({
+    id: streamingMessageId.value,
+    role: 'assistant',
+    parts: [{ type: 'activity', message: streamStatus.value, steps: [] }],
+  })
+  saveActiveChat()
   const request = new AbortController()
   const requestId = crypto.randomUUID()
   activeRequest = request
@@ -694,6 +826,7 @@ async function submitMessage(): Promise<void> {
       finishAgentTurn()
       activeRequest = undefined
     }
+    void flushChatSave()
   }
 }
 
@@ -742,6 +875,15 @@ function applyProgressEvent(event: Extract<AgentStreamEvent, { type: 'progress' 
     progressSteps.value.push(progress)
   } else {
     progressSteps.value[existingIndex] = progress
+  }
+
+  const activity = messages.value
+    .find((message) => message.id === streamingMessageId.value)
+    ?.parts.find((part) => part.type === 'activity')
+  if (activity?.type === 'activity') {
+    activity.message = streamStatus.value
+    activity.steps = [...progressSteps.value]
+    saveActiveChat()
   }
 }
 
@@ -1002,6 +1144,14 @@ function getProgressStageLabel(stage: ProgressStage): string {
     <header class="agent-chat-header">
       <div class="agent-chat-header-title">
         <h3>AI agent</h3>
+        <span
+          class="chat-save-status"
+          :class="`chat-save-status--${chatSaveState}`"
+          role="status"
+          aria-live="polite"
+        >
+          {{ chatSaveLabel }}
+        </span>
         <UModal
           v-model:open="isHealthModalOpen"
           title="Agent health"
@@ -1092,8 +1242,8 @@ function getProgressStageLabel(stage: ProgressStage): string {
           variant="ghost"
           aria-label="Create a new chat"
           title="Create a new chat"
-          :disabled="isStreaming"
-          @click="createNewChat"
+          :disabled="isStreaming || isChatActionBusy || isLoadingChats"
+          @click="void createNewChat()"
         />
         <UPopover
           v-model:open="isHistoryOpen"
@@ -1107,28 +1257,55 @@ function getProgressStageLabel(stage: ProgressStage): string {
             variant="ghost"
             aria-label="Restore a previous chat"
             title="Restore a previous chat"
-            :disabled="isStreaming"
+            :disabled="isStreaming || isChatActionBusy || isLoadingChats"
           />
 
           <template #content>
             <div class="chat-history">
               <h4>Previous chats</h4>
-              <p v-if="sortedChats.length === 0" class="chat-history-empty">
+              <p v-if="isLoadingChats" class="chat-history-empty">Loading chats…</p>
+              <p v-else-if="sortedChats.length === 0" class="chat-history-empty">
                 No saved chats yet.
               </p>
-              <UButton
+              <div
                 v-for="chat in sortedChats"
                 :key="chat.id"
-                class="chat-history-item"
+                class="chat-history-row"
+              >
+                <UButton
+                  class="chat-history-item"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  block
+                  :aria-current="chat.id === activeChatId ? 'page' : undefined"
+                  :disabled="isStreaming || isChatActionBusy"
+                  @click="void restoreChat(chat)"
+                >
+                  <span class="chat-history-title">{{ chat.title }}</span>
+                </UButton>
+                <UButton
+                  icon="i-lucide-trash-2"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  :aria-label="`Delete chat ${chat.title}`"
+                  title="Delete chat"
+                  :disabled="isStreaming || isChatActionBusy"
+                  @click="requestDeleteChat(chat)"
+                />
+              </div>
+              <UButton
+                v-if="chatsNextOffset !== null"
                 size="xs"
                 color="neutral"
-                variant="ghost"
+                variant="outline"
                 block
-                :aria-current="chat.id === activeChatId ? 'page' : undefined"
-                @click="restoreChat(chat)"
+                :loading="isLoadingMoreChats"
+                :disabled="isLoadingMoreChats"
+                @click="void loadMoreChats()"
               >
-                <span class="chat-history-title">{{ chat.title }}</span>
-                <span class="chat-history-count">{{ chat.messages.length }}</span>
+                Load older chats
               </UButton>
             </div>
           </template>
@@ -1136,10 +1313,47 @@ function getProgressStageLabel(stage: ProgressStage): string {
       </div>
     </header>
 
+    <div v-if="chatError" class="chat-save-error" role="alert">
+      <span>{{ chatError }}</span>
+      <UButton
+        v-if="chatSaveState === 'conflict' && activeChatId"
+        size="xs"
+        color="neutral"
+        variant="outline"
+        :disabled="isChatActionBusy"
+        @click="void reloadActiveChat()"
+      >
+        Reload chat
+      </UButton>
+      <UButton
+        v-else-if="activeChatId && chatSaveState === 'error'"
+        size="xs"
+        color="neutral"
+        variant="outline"
+        @click="void flushChatSave()"
+      >
+        Retry save
+      </UButton>
+      <UButton
+        v-else
+        size="xs"
+        color="neutral"
+        variant="outline"
+        :disabled="isLoadingChats"
+        @click="void retryChatAction()"
+      >
+        Retry
+      </UButton>
+    </div>
+
     <div class="agent-chat-content">
-      <div v-if="displayMessages.length === 0" class="agent-chat-empty">
+      <div v-if="isLoadingChats && displayMessages.length === 0" class="agent-chat-empty">
+        <p>Loading saved chats…</p>
+      </div>
+      <div v-else-if="displayMessages.length === 0" class="agent-chat-empty">
         <p v-if="mode === 'prototype'">Describe an indicator to specify.</p>
         <p v-else>Describe the focused change to make to the editor contract.</p>
+        <span v-if="!activeChatId">Create a new chat to save this conversation.</span>
         <span v-if="mode === 'prototype'">The technical specification will be saved with the session.</span>
         <span v-else>The current editor source is the authoritative input.</span>
       </div>
@@ -1172,7 +1386,11 @@ function getProgressStageLabel(stage: ProgressStage): string {
             aria-live="polite"
           >
             <div class="agent-chat-streaming">
-              <UChatShimmer :text="part.message" />
+              <UChatShimmer
+                v-if="part === currentActivityPart"
+                :text="part.message"
+              />
+              <p v-else>{{ part.message }}</p>
             </div>
             <div v-if="part.steps.length > 0" class="agent-chat-progress">
               <ol class="agent-chat-progress-list" aria-label="Workflow progress">
@@ -1307,7 +1525,7 @@ function getProgressStageLabel(stage: ProgressStage): string {
         v-model="input"
         class="agent-chat-prompt"
         :status="isStreaming ? 'streaming' : 'ready'"
-        :disabled="isStreaming"
+        :disabled="isStreaming || isLoadingChats || isChatActionBusy"
         color="neutral"
         variant="naked"
         placeholder="Message..."
@@ -1342,7 +1560,10 @@ function getProgressStageLabel(stage: ProgressStage): string {
             :disabled="
               isStreaming
                 ? isStopping || !isStopAvailable
-                : !input.trim() || (mode === 'quick_edit' && !contractSource.trim())
+                : isLoadingChats ||
+                  isChatActionBusy ||
+                  !input.trim() ||
+                  (mode === 'quick_edit' && !contractSource.trim())
             "
             :aria-label="
               isStreaming
@@ -1356,6 +1577,39 @@ function getProgressStageLabel(stage: ProgressStage): string {
         </template>
       </UChatPrompt>
     </div>
+
+    <UModal
+      v-model:open="isDeleteChatModalOpen"
+      title="Delete chat?"
+      description="This permanently removes the chat history from the server."
+    >
+      <template #body>
+        <p class="delete-chat-copy">
+          Delete <strong>{{ deleteChatTarget?.title }}</strong>? This action cannot be undone.
+        </p>
+        <p v-if="chatError" class="chat-delete-error" role="alert">{{ chatError }}</p>
+      </template>
+      <template #footer>
+        <div class="chat-delete-actions">
+          <UButton
+            color="neutral"
+            variant="outline"
+            :disabled="isChatActionBusy"
+            @click="isDeleteChatModalOpen = false"
+          >
+            Cancel
+          </UButton>
+          <UButton
+            color="error"
+            :loading="isChatActionBusy"
+            :disabled="!deleteChatTarget"
+            @click="void confirmDeleteChat()"
+          >
+            Delete chat
+          </UButton>
+        </div>
+      </template>
+    </UModal>
   </section>
 </template>
 
@@ -1391,6 +1645,21 @@ function getProgressStageLabel(stage: ProgressStage): string {
   min-width: 0;
   align-items: center;
   gap: 8px;
+}
+
+.chat-save-status {
+  color: var(--text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.chat-save-status--unsaved,
+.chat-save-status--conflict {
+  color: #e6bf77;
+}
+
+.chat-save-status--error {
+  color: #ff929b;
 }
 
 .agent-health-trigger {
@@ -1510,6 +1779,24 @@ function getProgressStageLabel(stage: ProgressStage): string {
   gap: 4px;
 }
 
+.chat-save-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: #281c1e;
+  color: #ffb6bc;
+  font-size: 11px;
+}
+
+.chat-save-error > span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
 .chat-history {
   display: flex;
   max-height: 320px;
@@ -1531,7 +1818,16 @@ function getProgressStageLabel(stage: ProgressStage): string {
   font-size: 12px;
 }
 
+.chat-history-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+}
+
 .chat-history-item {
+  min-width: 0;
+  flex: 1;
   justify-content: flex-start;
   text-align: left;
 }
@@ -1542,12 +1838,6 @@ function getProgressStageLabel(stage: ProgressStage): string {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.chat-history-count {
-  flex: 0 0 auto;
-  color: var(--text-muted);
-  font-size: 10px;
 }
 
 .agent-chat-content {
@@ -1664,6 +1954,35 @@ function getProgressStageLabel(stage: ProgressStage): string {
   padding: 2px 0 4px;
   color: var(--text-muted);
   font-size: 12px;
+}
+
+.agent-chat-streaming p {
+  margin: 0;
+}
+
+.chat-delete-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.delete-chat-copy,
+.chat-delete-error {
+  margin: 0;
+  font-size: 12px;
+}
+
+.delete-chat-copy {
+  color: var(--text-muted);
+}
+
+.delete-chat-copy strong {
+  color: var(--text-primary);
+}
+
+.chat-delete-error {
+  margin-top: 8px;
+  color: #ff929b;
 }
 
 .agent-chat-activity {

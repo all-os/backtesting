@@ -5,6 +5,8 @@ import vue from '@vitejs/plugin-vue'
 import ui from '@nuxt/ui/vite'
 import vueDevTools from 'vite-plugin-vue-devtools'
 
+const userServiceUrl = process.env.INDICATOR_USER_URL ?? 'http://127.0.0.1:3002'
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
@@ -15,6 +17,7 @@ export default defineConfig({
     proxy: {
       '/api/chat': 'http://127.0.0.1:3001',
       '/api/health': 'http://127.0.0.1:3001',
+      '/api/user': userServiceUrl,
       '/api': 'http://127.0.0.1:4174',
     },
   },

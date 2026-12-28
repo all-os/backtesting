@@ -1,0 +1,202 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentMessage {
+    pub id: String,
+    pub role: MessageRole,
+    pub parts: Vec<MessagePart>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageRole {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MessagePart {
+    Text {
+        text: String,
+    },
+    Indicator {
+        source: String,
+    },
+    Specification {
+        markdown: String,
+        path: String,
+    },
+    Timeline {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+    },
+    Activity {
+        message: String,
+        steps: Vec<WorkflowProgress>,
+    },
+    QuickEdit {
+        source: String,
+        #[serde(rename = "originalSource")]
+        original_source: String,
+        applied: bool,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowProgress {
+    pub stage: ProgressStage,
+    pub status: ProgressStatus,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_attempts: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressStage {
+    Preparing,
+    RequestReview,
+    SourceTranslation,
+    Specification,
+    MemoryLookup,
+    Implementation,
+    ContractComposition,
+    ContractValidation,
+    MemoryStorage,
+    QuickEdit,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressStatus {
+    Started,
+    Updated,
+    Completed,
+    Failed,
+}
+
+impl MessagePart {
+    fn character_count(&self) -> usize {
+        match self {
+            Self::Text { text } => text.chars().count(),
+            Self::Indicator { source } => source.chars().count(),
+            Self::Specification { markdown, path } => {
+                markdown.chars().count() + path.chars().count()
+            }
+            Self::Timeline { session_id } => session_id.chars().count(),
+            Self::Activity { message, steps } => {
+                message.chars().count()
+                    + steps
+                        .iter()
+                        .map(|step| step.message.chars().count())
+                        .sum::<usize>()
+            }
+            Self::QuickEdit {
+                source,
+                original_source,
+                ..
+            } => source.chars().count() + original_source.chars().count(),
+        }
+    }
+}
+
+pub fn validate_messages(messages: &[AgentMessage]) -> Result<(), &'static str> {
+    if messages.len() > 1_000 {
+        return Err("A chat cannot contain more than 1,000 messages.");
+    }
+
+    let mut total_parts = 0usize;
+    let mut total_characters = 0usize;
+    for message in messages {
+        if message.id.is_empty() || message.id.chars().count() > 128 {
+            return Err("Each chat message must have a valid identifier.");
+        }
+        if message.parts.len() > 128 {
+            return Err("A chat message cannot contain more than 128 parts.");
+        }
+        total_parts += message.parts.len();
+        for part in &message.parts {
+            if let MessagePart::Activity { steps, .. } = part
+                && steps.len() > 32
+            {
+                return Err("An activity part cannot contain more than 32 progress steps.");
+            }
+            total_characters += part.character_count();
+        }
+    }
+
+    if total_parts > 10_000 {
+        return Err("A chat cannot contain more than 10,000 message parts.");
+    }
+    if total_characters > 750_000 {
+        return Err("Chat message content exceeds the 750,000 character limit.");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn structured_messages_round_trip_every_ui_part_type() {
+        let json = serde_json::json!([{
+            "id": "assistant-1",
+            "role": "assistant",
+            "parts": [
+                {"type": "text", "text": "Done"},
+                {"type": "indicator", "source": "export const x = 1"},
+                {"type": "specification", "markdown": "# RSI", "path": "sessions/a/spec.md"},
+                {"type": "timeline", "sessionId": "session-a"},
+                {
+                    "type": "activity",
+                    "message": "Validating",
+                    "steps": [{
+                        "stage": "contract_validation",
+                        "status": "completed",
+                        "message": "Passed",
+                        "attempt": 1,
+                        "max_attempts": 2
+                    }]
+                },
+                {
+                    "type": "quick_edit",
+                    "source": "edited",
+                    "originalSource": "original",
+                    "applied": false
+                }
+            ]
+        }]);
+
+        let messages: Vec<AgentMessage> = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(messages[0].parts.len(), 6);
+        assert_eq!(serde_json::to_value(messages).unwrap(), json);
+    }
+
+    #[test]
+    fn unknown_message_parts_are_rejected() {
+        let value = serde_json::json!([{
+            "id": "message-1",
+            "role": "assistant",
+            "parts": [{"type": "unrecognized", "payload": "ignored"}]
+        }]);
+        assert!(serde_json::from_value::<Vec<AgentMessage>>(value).is_err());
+    }
+
+    #[test]
+    fn message_size_limits_are_checked() {
+        let large_message = AgentMessage {
+            id: "message-1".to_owned(),
+            role: MessageRole::User,
+            parts: vec![MessagePart::Text {
+                text: "x".repeat(750_001),
+            }],
+        };
+        assert!(validate_messages(&[large_message]).is_err());
+    }
+}

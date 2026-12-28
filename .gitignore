@@ -7,3 +7,5 @@ bin/agent/memory/data/*.db*
 target
 open-charts
 __pycache__
+bin/indicator-lab/user/.env
+.secret

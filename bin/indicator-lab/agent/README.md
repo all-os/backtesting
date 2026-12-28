@@ -186,7 +186,9 @@ with an embedded copy of the `session.json` data, without a server or file picke
 
 ## UI chat
 
-Install the UI dependencies, then run the agent API and web interface in
+Install the UI dependencies. For server-backed script and chat persistence,
+start PostgreSQL and the user service as described in
+[`../user/README.md`](../user/README.md), then run the agent API and UI in
 separate terminals from the agent directory (`bin/indicator-lab/agent`):
 
 ```sh
@@ -217,8 +219,10 @@ JSON.
 
 The editor supports pasting or importing a UTF-8 `.ts` contract and downloading
 the current editor contents or an edited result as a new `.ts` file. Importing
-never changes the original file, and the editor's local save continues to use
-this browser's `localStorage`.
+never changes the original file. Named scripts are loaded and saved through the
+Indicator Lab user service; the editor source is not stored in browser
+`localStorage`. Chat history and structured message parts are also stored by the
+user service, while prompt input history remains local to this browser.
 
 Choose **Quick Edit** in the UI to request a focused change. Quick Edit sends the
 exact current editor snapshot and the latest edit instruction to the configured

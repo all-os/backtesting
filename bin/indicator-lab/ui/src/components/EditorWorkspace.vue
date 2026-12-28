@@ -1,95 +1,326 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { ChartDocument } from 'open-charts/generator'
+import {
+  UserServiceError,
+  userService,
+  type ScriptRecord,
+  type ScriptSummary,
+} from '../services/user'
 import MonacoEditor from './MonacoEditor.vue'
 import PreviewPane from './PreviewPane.vue'
-
-const SOURCE_STORAGE_KEY = 'indicator-agent:editor-source:v1'
 
 type CompileResponse =
   | { ok: true; document: ChartDocument }
   | { ok: false; errors: string[] }
 
-type SaveState = 'empty' | 'saved' | 'unsaved' | 'saving' | 'error'
+type SaveState = 'empty' | 'saved' | 'unsaved' | 'saving' | 'error' | 'conflict'
+type ScriptDialogMode = 'create' | 'rename'
 
 const source = ref('')
 const quickEditApply = ref<{ source: string; id: number } | null>(null)
 const document = ref<ChartDocument | null>(null)
 const isCompiling = ref(false)
-const status = ref('Checking for locally saved code…')
+const status = ref('Create a script to save source code to the server.')
 const errors = ref<string[]>([])
 const saveState = ref<SaveState>('empty')
+const scripts = ref<ScriptSummary[]>([])
+const selectedScriptId = ref('')
+const isLoadingScripts = ref(true)
+const isScriptBusy = ref(false)
+const scriptError = ref('')
+const isScriptDialogOpen = ref(false)
+const isDeleteDialogOpen = ref(false)
+const scriptDialogMode = ref<ScriptDialogMode>('create')
+const scriptNameInput = ref('')
+const scriptNameError = ref('')
 
 const canCompile = computed(() => source.value.trim().length > 0)
+const selectedScript = computed(() =>
+  scripts.value.find((script) => script.id === selectedScriptId.value),
+)
+const scriptOptions = computed(() =>
+  scripts.value.map((script) => ({ label: script.name, value: script.id })),
+)
+const isNameValid = computed(
+  () => scriptNameInput.value.trim().length > 0 && scriptNameInput.value.trim().length <= 120,
+)
+
 let savedSource: string | null = null
+let selectedRevision = 0
 let saveTimeout: ReturnType<typeof setTimeout> | undefined
-let quickEditApplyId = 0
+let savePromise: Promise<boolean> | undefined
+let ignoreNextSourceChange = false
+let pendingCreateSource = ''
+let preserveUnsavedOnCreate = false
 
 onMounted(() => {
-  window.addEventListener('beforeunload', flushPendingSave)
-
-  try {
-    const storedSource = localStorage.getItem(SOURCE_STORAGE_KEY)
-    if (storedSource !== null) {
-      source.value = storedSource
-      savedSource = storedSource
-      status.value = 'Restored code saved in this browser.'
-      return
-    }
-
-    status.value = 'No saved code found. Write code or generate it with the assistant.'
-    saveState.value = 'empty'
-  } catch (error) {
-    saveState.value = 'error'
-    status.value = 'Could not access locally saved code.'
-    console.warn('Could not restore editor source from local storage.', error)
-  }
+  void loadScripts()
 })
 
 watch(source, (value) => {
-  if (value === savedSource) return
+  if (ignoreNextSourceChange) {
+    ignoreNextSourceChange = false
+    return
+  }
+  if (!selectedScriptId.value || value === savedSource) return
 
   saveState.value = 'unsaved'
   if (saveTimeout) clearTimeout(saveTimeout)
-  saveTimeout = setTimeout(() => persistSource(value), 500)
+  saveTimeout = setTimeout(() => {
+    void persistSource()
+  }, 700)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('beforeunload', flushPendingSave)
-  flushPendingSave()
+  if (saveTimeout) clearTimeout(saveTimeout)
+  if (source.value !== savedSource && selectedScriptId.value) void persistSource()
 })
 
-function saveSource(): void {
-  if (saveTimeout) clearTimeout(saveTimeout)
-  saveTimeout = undefined
-  persistSource(source.value)
-}
-
-function persistSource(value: string): void {
-  saveState.value = 'saving'
-
+async function loadScripts(): Promise<void> {
+  isLoadingScripts.value = true
+  scriptError.value = ''
   try {
-    localStorage.setItem(SOURCE_STORAGE_KEY, value)
-    savedSource = value
-    saveState.value = 'saved'
+    scripts.value = await userService.listScripts()
+    if (scripts.value.length === 0) {
+      setActiveScript(null)
+      status.value = 'No scripts are saved yet. Create a script to save your source code.'
+      return
+    }
+
+    const mostRecent = scripts.value[0]
+    if (mostRecent) await loadScript(mostRecent.id)
   } catch (error) {
+    scriptError.value = errorMessage(error)
+    status.value = 'Could not load scripts from the user service.'
     saveState.value = 'error'
-    console.warn('Could not save editor source to local storage.', error)
+  } finally {
+    isLoadingScripts.value = false
   }
 }
 
-function flushPendingSave(): void {
+async function loadScript(id: string): Promise<boolean> {
+  isScriptBusy.value = true
+  scriptError.value = ''
+  try {
+    const script = await userService.getScript(id)
+    setActiveScript(script)
+    status.value = `Loaded “${script.name}” from the server.`
+    errors.value = []
+    return true
+  } catch (error) {
+    scriptError.value = errorMessage(error)
+    if (!selectedScriptId.value) {
+      saveState.value = 'error'
+    }
+    return false
+  } finally {
+    isScriptBusy.value = false
+  }
+}
+
+function setActiveScript(script: ScriptRecord | null): void {
+  selectedScriptId.value = script?.id ?? ''
+  selectedRevision = script?.revision ?? 0
+  savedSource = script?.source ?? null
+  if (source.value !== (script?.source ?? '')) {
+    ignoreNextSourceChange = true
+    source.value = script?.source ?? ''
+    void nextTick(() => {
+      ignoreNextSourceChange = false
+    })
+  }
+  saveState.value = script ? 'saved' : 'empty'
+}
+
+async function handleScriptSelection(id: string | undefined): Promise<void> {
+  if (!id || id === selectedScriptId.value || isScriptBusy.value) return
+  if (!(await flushPendingSave())) return
+  await loadScript(id)
+}
+
+function openCreateScript(copyCurrentSource = false, preserveUnsaved = false): void {
+  scriptDialogMode.value = 'create'
+  scriptNameInput.value = ''
+  scriptNameError.value = ''
+  scriptError.value = ''
+  pendingCreateSource = copyCurrentSource || !selectedScriptId.value ? source.value : ''
+  preserveUnsavedOnCreate = preserveUnsaved
+  isScriptDialogOpen.value = true
+}
+
+function openRenameScript(): void {
+  if (!selectedScript.value) return
+  scriptDialogMode.value = 'rename'
+  scriptNameInput.value = selectedScript.value.name
+  scriptNameError.value = ''
+  scriptError.value = ''
+  isScriptDialogOpen.value = true
+}
+
+async function submitScriptDialog(): Promise<void> {
+  const name = scriptNameInput.value.trim()
+  if (!name || name.length > 120) {
+    scriptNameError.value = 'Enter a script name between 1 and 120 characters.'
+    return
+  }
+
+  isScriptBusy.value = true
+  scriptNameError.value = ''
+  scriptError.value = ''
+  try {
+    if (scriptDialogMode.value === 'create') {
+      if (
+        selectedScriptId.value &&
+        !preserveUnsavedOnCreate &&
+        !(await flushPendingSave())
+      ) {
+        return
+      }
+      const created = await userService.createScript({ name, source: pendingCreateSource })
+      upsertScript(created)
+      setActiveScript(created)
+      status.value = `Created “${created.name}”.`
+    } else {
+      const current = selectedScript.value
+      if (!current) return
+      if (!(await flushPendingSave())) return
+      const renamed = await userService.updateScript(current.id, {
+        expectedRevision: selectedRevision,
+        name,
+      })
+      upsertScript(renamed)
+      setActiveScript(renamed)
+      status.value = `Renamed script to “${renamed.name}”.`
+    }
+    isScriptDialogOpen.value = false
+  } catch (error) {
+    if (error instanceof UserServiceError && error.status === 409) {
+      saveState.value = 'conflict'
+    }
+    scriptError.value = errorMessage(error)
+  } finally {
+    isScriptBusy.value = false
+  }
+}
+
+async function deleteSelectedScript(): Promise<void> {
+  const current = selectedScript.value
+  if (!current || isScriptBusy.value) return
+
+  isScriptBusy.value = true
+  scriptError.value = ''
+  try {
+    if (!(await flushPendingSave())) return
+    await userService.deleteScript(current.id)
+    scripts.value = scripts.value.filter((script) => script.id !== current.id)
+    isDeleteDialogOpen.value = false
+    if (scripts.value.length > 0) {
+      const next = scripts.value[0]
+      if (next) await loadScript(next.id)
+    } else {
+      setActiveScript(null)
+      status.value = 'No scripts are saved yet. Create a script to save your source code.'
+    }
+  } catch (error) {
+    scriptError.value = errorMessage(error)
+  } finally {
+    isScriptBusy.value = false
+  }
+}
+
+function upsertScript(script: ScriptSummary): void {
+  scripts.value = [script, ...scripts.value.filter((item) => item.id !== script.id)].sort(
+    (first, second) => Date.parse(second.updatedAt) - Date.parse(first.updatedAt),
+  )
+}
+
+function saveSource(): void {
+  void persistSource()
+}
+
+async function flushPendingSave(): Promise<boolean> {
   if (saveTimeout) clearTimeout(saveTimeout)
   saveTimeout = undefined
+  if (!selectedScriptId.value || source.value === savedSource) return true
+  return persistSource()
+}
 
-  if (source.value !== savedSource && !(savedSource === null && source.value === '')) {
-    persistSource(source.value)
+async function persistSource(): Promise<boolean> {
+  if (saveTimeout) clearTimeout(saveTimeout)
+  saveTimeout = undefined
+  if (!selectedScriptId.value) {
+    saveState.value = 'empty'
+    return true
   }
+
+  if (savePromise) {
+    const succeeded = await savePromise
+    if (!succeeded) return false
+    return source.value === savedSource ? true : persistSource()
+  }
+  if (source.value === savedSource && saveState.value === 'saved') return true
+
+  const id = selectedScriptId.value
+  const revision = selectedRevision
+  const snapshot = source.value
+  saveState.value = 'saving'
+  scriptError.value = ''
+  savePromise = (async () => {
+    try {
+      const updated = await userService.updateScript(id, {
+        expectedRevision: revision,
+        source: snapshot,
+      })
+      if (selectedScriptId.value === id) {
+        selectedRevision = updated.revision
+        savedSource = snapshot
+        upsertScript(updated)
+        if (source.value === snapshot) {
+          saveState.value = 'saved'
+          status.value = `Saved “${updated.name}” to the server.`
+        } else {
+          saveState.value = 'unsaved'
+        }
+      }
+      return true
+    } catch (error) {
+      if (selectedScriptId.value === id) {
+        saveState.value = error instanceof UserServiceError && error.status === 409
+          ? 'conflict'
+          : 'error'
+        scriptError.value = errorMessage(error)
+      }
+      return false
+    }
+  })()
+
+  const succeeded = await savePromise
+  savePromise = undefined
+  if (!succeeded) return false
+  if (selectedScriptId.value === id && source.value !== savedSource) {
+    return persistSource()
+  }
+  return true
+}
+
+async function reloadSelectedScript(): Promise<void> {
+  if (!selectedScriptId.value) return
+  await loadScript(selectedScriptId.value)
+}
+
+function saveAsNewScript(): void {
+  openCreateScript(true, true)
+  scriptNameInput.value = selectedScript.value
+    ? `${selectedScript.value.name} copy`
+    : 'Script copy'
 }
 
 function importSource(importedSource: string): void {
   source.value = importedSource
-  status.value = 'Imported contract into the editor. The original file was not changed.'
+  status.value = selectedScriptId.value
+    ? 'Imported contract into the editor. The original file was not changed.'
+    : 'Imported source is not saved yet. Create a named script to persist it.'
   errors.value = []
 }
 
@@ -100,7 +331,7 @@ function downloadSource(): void {
 function applyQuickEditSource(editedSource: string): void {
   quickEditApply.value = {
     source: editedSource,
-    id: ++quickEditApplyId,
+    id: (quickEditApply.value?.id ?? 0) + 1,
   }
 }
 
@@ -156,25 +387,205 @@ function errorMessage(error: unknown): string {
 
 <template>
   <section class="workspace" aria-label="Code workspace">
-    <MonacoEditor
-      v-model="source"
-      :quick-edit-apply="quickEditApply"
-      :is-compiling="isCompiling"
-      :can-compile="canCompile"
-      :status="status"
-      :errors="errors"
-      :save-state="saveState"
-      @compile="compile"
-      @save="saveSource"
-      @import="importSource"
-      @download="downloadSource"
-    />
+    <div class="editor-column">
+      <div class="script-manager" aria-label="Saved scripts">
+        <template v-if="scripts.length > 0">
+          <USelect
+            :model-value="selectedScriptId"
+            :items="scriptOptions"
+            value-key="value"
+            size="xs"
+            color="neutral"
+            :disabled="isLoadingScripts || isScriptBusy || saveState === 'saving'"
+            aria-label="Select a saved script"
+            class="script-select"
+            @update:model-value="handleScriptSelection"
+          />
+          <div class="script-manager-actions">
+            <UButton
+              icon="i-lucide-plus"
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              aria-label="Create a new script"
+              title="Create a new script"
+              :disabled="isScriptBusy || saveState === 'saving'"
+              @click="openCreateScript()"
+            />
+            <UButton
+              icon="i-lucide-pencil"
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              aria-label="Rename selected script"
+              title="Rename selected script"
+              :disabled="!selectedScript || isScriptBusy || saveState === 'saving'"
+              @click="openRenameScript"
+            />
+            <UButton
+              icon="i-lucide-trash-2"
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              aria-label="Delete selected script"
+              title="Delete selected script"
+              :disabled="!selectedScript || isScriptBusy || saveState === 'saving'"
+              @click="isDeleteDialogOpen = true"
+            />
+          </div>
+        </template>
+        <template v-else>
+          <p v-if="isLoadingScripts" class="script-manager-message" role="status">
+            Loading saved scripts…
+          </p>
+          <p v-else class="script-manager-message">
+            No saved scripts yet.
+          </p>
+          <UButton
+            v-if="!isLoadingScripts"
+            size="xs"
+            color="neutral"
+            variant="outline"
+            :disabled="isScriptBusy"
+            @click="openCreateScript()"
+          >
+            New Script
+          </UButton>
+          <UButton
+            v-if="scriptError && !selectedScriptId"
+            size="xs"
+            color="neutral"
+            variant="ghost"
+            @click="void loadScripts()"
+          >
+            Retry
+          </UButton>
+        </template>
+      </div>
+      <div v-if="scriptError" class="script-error" role="alert">
+        <span>{{ scriptError }}</span>
+        <template v-if="saveState === 'conflict' && selectedScriptId">
+          <UButton size="xs" color="neutral" variant="outline" @click="void reloadSelectedScript()">
+            Reload
+          </UButton>
+          <UButton size="xs" color="neutral" variant="outline" @click="saveAsNewScript">
+            Save as new
+          </UButton>
+        </template>
+        <UButton
+          v-else-if="saveState === 'error' && selectedScriptId"
+          size="xs"
+          color="neutral"
+          variant="outline"
+          @click="saveSource"
+        >
+          Retry save
+        </UButton>
+      </div>
+      <MonacoEditor
+        v-model="source"
+        :quick-edit-apply="quickEditApply"
+        :is-compiling="isCompiling"
+        :can-compile="canCompile"
+        :status="status"
+        :errors="errors"
+        :save-state="saveState"
+        @compile="compile"
+        @save="saveSource"
+        @import="importSource"
+        @download="downloadSource"
+      />
+    </div>
     <PreviewPane
       :document="document"
       :source="source"
       @generated-source="source = $event"
       @apply-edit="applyQuickEditSource"
     />
+
+    <UModal
+      v-model:open="isScriptDialogOpen"
+      :title="scriptDialogMode === 'create' ? 'Create a script' : 'Rename script'"
+      :description="
+        scriptDialogMode === 'create'
+          ? 'Choose a unique name for this saved script.'
+          : 'Choose a new name for this script.'
+      "
+    >
+      <template #body>
+        <div class="script-dialog-body">
+          <label for="script-name">Script name</label>
+          <UInput
+            id="script-name"
+            v-model="scriptNameInput"
+            autofocus
+            maxlength="120"
+            placeholder="For example, RSI"
+            color="neutral"
+            @keydown.enter="void submitScriptDialog()"
+          />
+          <p v-if="scriptNameError" class="script-error-copy" role="alert">
+            {{ scriptNameError }}
+          </p>
+          <p v-else-if="scriptError" class="script-error-copy" role="alert">
+            {{ scriptError }}
+          </p>
+        </div>
+      </template>
+      <template #footer>
+        <div class="script-dialog-actions">
+          <UButton
+            color="neutral"
+            variant="outline"
+            :disabled="isScriptBusy"
+            @click="isScriptDialogOpen = false"
+          >
+            Cancel
+          </UButton>
+          <UButton
+            color="neutral"
+            :loading="isScriptBusy"
+            :disabled="!isNameValid"
+            @click="void submitScriptDialog()"
+          >
+            {{ scriptDialogMode === 'create' ? 'Create script' : 'Save name' }}
+          </UButton>
+        </div>
+      </template>
+    </UModal>
+
+    <UModal
+      v-model:open="isDeleteDialogOpen"
+      title="Delete script?"
+      description="This permanently removes the saved script from the server."
+    >
+      <template #body>
+        <p class="delete-script-copy">
+          Delete <strong>{{ selectedScript?.name }}</strong>? This action cannot be undone.
+        </p>
+        <p v-if="scriptError" class="script-error-copy" role="alert">{{ scriptError }}</p>
+      </template>
+      <template #footer>
+        <div class="script-dialog-actions">
+          <UButton
+            color="neutral"
+            variant="outline"
+            :disabled="isScriptBusy"
+            @click="isDeleteDialogOpen = false"
+          >
+            Cancel
+          </UButton>
+          <UButton
+            color="error"
+            :loading="isScriptBusy"
+            :disabled="!selectedScript"
+            @click="void deleteSelectedScript()"
+          >
+            Delete script
+          </UButton>
+        </div>
+      </template>
+    </UModal>
   </section>
 </template>
 
@@ -194,11 +605,103 @@ function errorMessage(error: unknown): string {
     0 2px 8px rgb(0 0 0 / 16%);
 }
 
+.editor-column {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  border-right: 1px solid var(--border-subtle);
+}
+
+.script-manager {
+  display: flex;
+  min-height: 42px;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-raised);
+}
+
+.script-select {
+  width: min(320px, 55%);
+  min-width: 140px;
+}
+
+.script-manager-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.script-manager-message {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.script-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: #281c1e;
+  color: #ffb6bc;
+  font-size: 11px;
+}
+
+.script-error > span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.script-dialog-body {
+  display: grid;
+  gap: 8px;
+}
+
+.script-dialog-body label {
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.script-error-copy,
+.delete-script-copy {
+  margin: 0;
+  color: #ff929b;
+  font-size: 12px;
+}
+
+.delete-script-copy {
+  color: var(--text-muted);
+}
+
+.delete-script-copy strong {
+  color: var(--text-primary);
+}
+
+.script-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 @media (max-width: 760px) {
   .workspace {
     height: auto;
     min-height: 0;
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .editor-column {
+    min-height: 480px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
   }
 }
 </style>
