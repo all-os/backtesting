@@ -1,8 +1,7 @@
 {
-  "name": "test",
+  "name": "indicator-lab-compiler",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "TypeScript contract compiler for Indicator Lab.",
   "scripts": {
     "prestart": "npm --prefix ../../open-charts run build",
     "pretest": "npm --prefix ../../open-charts run build",
@@ -12,7 +11,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "GPL-3.0-only",
   "type": "module",
   "dependencies": {
     "open-charts": "file:../../open-charts",
