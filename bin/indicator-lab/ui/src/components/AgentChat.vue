@@ -82,6 +82,8 @@ const chatError = ref('')
 const chatRetryAction = ref<ChatRetryAction>('list')
 const deleteChatTarget = ref<ChatSummary | null>(null)
 const isDeleteChatModalOpen = ref(false)
+const isGeneratedCodeModalOpen = ref(false)
+const pendingGeneratedSource = ref('')
 const isHistoryOpen = ref(false)
 const isHealthModalOpen = ref(false)
 const isDiffReviewDrawerOpen = ref(false)
@@ -1420,7 +1422,10 @@ function handleSessionBlockAction(
 
   switch (action.id) {
     case 'load_source':
-      if (content) emit('generated-source', content)
+      if (content) {
+        pendingGeneratedSource.value = content
+        isGeneratedCodeModalOpen.value = true
+      }
       break
     case 'apply_edit':
     case 'review_diff':
@@ -1432,6 +1437,19 @@ function handleSessionBlockAction(
     default:
       break
   }
+}
+
+function updateGeneratedCodeModalOpen(open: boolean): void {
+  isGeneratedCodeModalOpen.value = open
+  if (!open) pendingGeneratedSource.value = ''
+}
+
+function confirmGeneratedCodeReplacement(): void {
+  const source = pendingGeneratedSource.value
+  if (!source) return
+
+  updateGeneratedCodeModalOpen(false)
+  emit('generated-source', source)
 }
 
 function captureDrawerTrigger(): HTMLElement | null {
@@ -2008,6 +2026,32 @@ function getProgressStageLabel(stage: string): string {
     />
 
     <UModal
+      :open="isGeneratedCodeModalOpen"
+      title="Replace editor code?"
+      description="The current code in the editor will be replaced with this generated code."
+      @update:open="updateGeneratedCodeModalOpen"
+    >
+      <template #footer>
+        <div class="generated-code-actions">
+          <UButton
+            color="neutral"
+            variant="outline"
+            @click="updateGeneratedCodeModalOpen(false)"
+          >
+            Cancel
+          </UButton>
+          <UButton
+            color="primary"
+            :disabled="!pendingGeneratedSource"
+            @click="confirmGeneratedCodeReplacement"
+          >
+            Replace code
+          </UButton>
+        </div>
+      </template>
+    </UModal>
+
+    <UModal
       v-model:open="isDeleteChatModalOpen"
       title="Delete chat?"
       description="This permanently removes the chat history from the server."
@@ -2374,7 +2418,8 @@ function getProgressStageLabel(stage: string): string {
   margin: 0;
 }
 
-.chat-delete-actions {
+.chat-delete-actions,
+.generated-code-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
