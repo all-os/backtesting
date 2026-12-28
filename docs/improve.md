@@ -37,9 +37,10 @@ named `indicator-user-service`.
 4. The initial deployment is treated as a single-user Indicator Lab instance.
    Before supporting multiple authenticated users, add authentication and scope
    every record by `owner_id`.
-5. Do not import or recover any existing editor source, chats, or prompt history
-   from `localStorage`. A fresh database starts with an empty script and chat
-   list. Existing browser values are not migrated.
+5. Do not import or recover any existing editor source or chats from
+   `localStorage`. A fresh database starts with an empty script and chat list.
+   Keep prompt input history in browser `localStorage`; it is not migrated to
+   the server.
 
 ## Proposed architecture
 
@@ -98,10 +99,10 @@ text, generated indicators, specifications, timelines, activity/progress, and
 quick-edit results. Validate the incoming structure in Rust; do not accept
 arbitrary unbounded request bodies.
 
-Prompt input history is separate from archived chats. If the existing
-up-arrow/down-arrow prompt-history feature should persist across browsers, add a
-small `indicator_lab.user_settings` record for it. It is not required to load or
-save archived chats, and existing prompt history is not migrated.
+Prompt input history (the up-arrow/down-arrow feature) remains browser-local in
+`localStorage` and is outside the user service. Do not add a
+`indicator_lab.user_settings` record for prompt history or synchronize it across
+browsers.
 
 ## API outline
 
@@ -202,8 +203,9 @@ the new UI controls.
    `EditorWorkspace.vue` and `AgentChat.vue`.
 6. Integrate `AgentChat.vue` into the rendered application if it is not already
    mounted.
-7. Add loading, empty, save, conflict, and failure states; verify no legacy
-   `localStorage` content is read or migrated.
+7. Add loading, empty, save, conflict, and failure states; verify legacy editor
+   source and chat data are not read or migrated from `localStorage`, while the
+   browser-local prompt-history feature continues to work.
 
 ## Acceptance criteria
 
