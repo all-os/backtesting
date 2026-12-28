@@ -85,10 +85,7 @@ function confirmReplace(): void {
   >
     <template #body>
       <div class="diff-review-drawer-body">
-        <p v-if="applied" class="diff-review-drawer-notice" role="status">
-          These changes have already been applied to the editor.
-        </p>
-        <p v-else-if="stale" class="diff-review-drawer-notice diff-review-drawer-notice--stale" role="alert">
+        <p v-if="stale" class="diff-review-drawer-notice diff-review-drawer-notice--stale" role="alert">
           The editor source changed after this result was created. Review is available, but these
           changes can no longer be applied.
         </p>
