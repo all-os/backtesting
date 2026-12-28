@@ -14,10 +14,23 @@ import {
 } from '../services/user'
 
 const PROMPT_HISTORY_STORAGE_KEY = 'indicator-agent.prompt-history.v1'
+const PENDING_CHAT_MESSAGE_STORAGE_KEY = 'indicator-agent.pending-chat-message.v1'
 const MAX_PROMPT_HISTORY = 50
 
 type ChatSaveState = 'saved' | 'unsaved' | 'saving' | 'error' | 'conflict'
-type ChatRetryAction = 'list' | 'more' | 'create' | 'open' | 'save' | 'delete' | 'reload'
+type ChatRetryAction = 'list' | 'more' | 'create' | 'open' | 'save' | 'send' | 'delete' | 'reload'
+
+interface PendingChatMessage {
+  chatId: string
+  message: AgentMessage
+}
+
+interface PendingAgentSend {
+  chatId: string
+  messageId: string
+  mode: 'prototype' | 'quick_edit'
+  contractSource?: string
+}
 
 type AgentStreamEvent =
   | ({ type: 'progress' } & WorkflowProgress)
@@ -90,6 +103,7 @@ let chatRevision = 0
 let chatChangeVersion = 0
 let savedChatVersion = 0
 let failedChatId = ''
+let pendingAgentSend: PendingAgentSend | undefined
 
 const HEALTH_CHECK_INTERVAL_MS = 30_000
 const HEALTH_CHECK_TIMEOUT_MS = 5_000
@@ -242,12 +256,34 @@ async function loadChatHistory(): Promise<void> {
     const page = await userService.listChats()
     chats.value = page.items
     chatsNextOffset.value = page.nextOffset
+    const pendingMessage = readPendingChatMessage()
+    let pendingChatError: unknown
+    if (pendingMessage) {
+      const pendingChatSummary = page.items.find((chat) => chat.id === pendingMessage.chatId)
+      if (pendingChatSummary) {
+        await restoreChat(pendingChatSummary)
+        return
+      }
+
+      try {
+        const pendingChat = await userService.getChat(pendingMessage.chatId)
+        upsertChat(pendingChat)
+        activateChat(pendingChat)
+        return
+      } catch (error) {
+        pendingChatError = error
+      }
+    }
+
     const latestChat = sortedChats.value[0]
     if (latestChat) await restoreChat(latestChat)
     else {
       activeChatId.value = ''
       messages.value = []
       chatSaveState.value = 'saved'
+    }
+    if (pendingChatError && pendingMessage) {
+      setChatError(pendingChatError, 'open', pendingMessage.chatId)
     }
   } catch (error) {
     setChatError(error, 'list')
@@ -274,7 +310,7 @@ async function loadMoreChats(): Promise<void> {
 }
 
 async function createNewChat(): Promise<void> {
-  if (isStreaming.value || isChatActionBusy.value) return
+  if (isStreaming.value || isChatActionBusy.value || pendingAgentSend) return
   if (!(await flushChatSave())) return
 
   isChatActionBusy.value = true
@@ -292,7 +328,12 @@ async function createNewChat(): Promise<void> {
 }
 
 async function restoreChat(chat: ChatSummary): Promise<void> {
-  if (isStreaming.value || isChatActionBusy.value || chat.id === activeChatId.value) {
+  if (
+    isStreaming.value ||
+    isChatActionBusy.value ||
+    pendingAgentSend ||
+    chat.id === activeChatId.value
+  ) {
     isHistoryOpen.value = false
     return
   }
@@ -314,13 +355,30 @@ async function restoreChat(chat: ChatSummary): Promise<void> {
 function activateChat(chat: ChatRecord): void {
   activeChatId.value = chat.id
   chatRevision = chat.revision
-  messages.value = chat.messages
+  messages.value = [...chat.messages]
   chatChangeVersion = 0
   savedChatVersion = 0
   chatSaveState.value = 'saved'
   chatError.value = ''
   chatRetryAction.value = 'list'
   upsertChat(chat)
+
+  const pendingMessage = readPendingChatMessage()
+  if (pendingMessage?.chatId === chat.id) {
+    if (chat.messages.some((message) => message.id === pendingMessage.message.id)) {
+      clearPendingChatMessage(chat.id, chat.messages)
+    } else {
+      messages.value.push(pendingMessage.message)
+      saveActiveChat()
+    }
+  }
+
+  if (pendingAgentSend?.chatId === chat.id && messages.value.some(
+    (message) => message.id === pendingAgentSend?.messageId,
+  )) {
+    chatRetryAction.value = 'send'
+    chatError.value = 'The message is ready. Retry to save it and start the agent.'
+  }
 }
 
 function saveActiveChat(): void {
@@ -346,6 +404,68 @@ function saveActiveChat(): void {
   chatSaveState.value = 'unsaved'
   chatError.value = ''
   scheduleChatSave()
+}
+
+function readPendingChatMessage(): PendingChatMessage | null {
+  try {
+    const stored = localStorage.getItem(PENDING_CHAT_MESSAGE_STORAGE_KEY)
+    if (!stored) return null
+
+    const value: unknown = JSON.parse(stored)
+    if (!value || typeof value !== 'object') return null
+    const pending = value as { chatId?: unknown; message?: unknown }
+    if (typeof pending.chatId !== 'string' || !pending.message || typeof pending.message !== 'object') {
+      return null
+    }
+
+    const message = pending.message as Partial<AgentMessage>
+    if (
+      typeof message.id !== 'string' ||
+      message.role !== 'user' ||
+      !Array.isArray(message.parts) ||
+      !message.parts.every(
+        (part) =>
+          part &&
+          typeof part === 'object' &&
+          part.type === 'text' &&
+          typeof part.text === 'string',
+      )
+    ) {
+      return null
+    }
+
+    return { chatId: pending.chatId, message: message as AgentMessage }
+  } catch (error) {
+    console.warn('Could not restore a pending chat message from local storage.', error)
+    return null
+  }
+}
+
+function persistPendingChatMessage(chatId: string, message: AgentMessage): void {
+  try {
+    localStorage.setItem(
+      PENDING_CHAT_MESSAGE_STORAGE_KEY,
+      JSON.stringify({ chatId, message } satisfies PendingChatMessage),
+    )
+  } catch (error) {
+    console.warn('Could not preserve a pending chat message in local storage.', error)
+  }
+}
+
+function clearPendingChatMessage(chatId: string, savedMessages: AgentMessage[]): void {
+  const pendingMessage = readPendingChatMessage()
+  if (
+    pendingMessage?.chatId !== chatId ||
+    !savedMessages.some((message) => message.id === pendingMessage.message.id)
+  ) {
+    return
+  }
+
+  try {
+    localStorage.removeItem(PENDING_CHAT_MESSAGE_STORAGE_KEY)
+  } catch (error) {
+    console.warn('Could not clear the saved pending chat message from local storage.', error)
+  }
 }
 
 function upsertChat(chat: ChatSummary): void {
@@ -379,7 +499,8 @@ async function flushChatSave(): Promise<boolean> {
   const chat = chats.value.find((item) => item.id === id)
   if (!chat) return false
   const title = chat.title
-  const snapshot = structuredClone(messages.value)
+  // Vue refs expose reactive proxies, which structuredClone cannot clone.
+  const snapshot = JSON.parse(JSON.stringify(messages.value)) as AgentMessage[]
   chatError.value = ''
   chatSaveState.value = 'saving'
 
@@ -396,6 +517,7 @@ async function flushChatSave(): Promise<boolean> {
         upsertChat(saved)
         chatSaveState.value = chatChangeVersion === version ? 'saved' : 'unsaved'
       }
+      clearPendingChatMessage(id, snapshot)
       return true
     } catch (error) {
       if (activeChatId.value === id) {
@@ -430,7 +552,7 @@ function requestDeleteChat(chat: ChatSummary): void {
 
 async function confirmDeleteChat(): Promise<void> {
   const target = deleteChatTarget.value
-  if (!target || isChatActionBusy.value) return
+  if (!target || isChatActionBusy.value || pendingAgentSend) return
   if (target.id === activeChatId.value && !(await flushChatSave())) return
 
   isChatActionBusy.value = true
@@ -485,12 +607,40 @@ async function retryChatAction(): Promise<void> {
       break
     case 'open': {
       const failedChat = chats.value.find((chat) => chat.id === failedChatId)
-      if (failedChat) await restoreChat(failedChat)
+      if (failedChat) {
+        await restoreChat(failedChat)
+      } else if (failedChatId) {
+        isChatActionBusy.value = true
+        try {
+          activateChat(await userService.getChat(failedChatId))
+        } catch (error) {
+          setChatError(error, 'open', failedChatId)
+        } finally {
+          isChatActionBusy.value = false
+        }
+      }
       break
     }
     case 'save':
       await flushChatSave()
       break
+    case 'send': {
+      const pendingSend = pendingAgentSend
+      if (!pendingSend || isChatActionBusy.value) break
+
+      isChatActionBusy.value = true
+      try {
+        if (!(await flushChatSave())) {
+          chatRetryAction.value = 'send'
+          break
+        }
+        pendingAgentSend = undefined
+        await runAgentRequest(pendingSend.mode, pendingSend.contractSource)
+      } finally {
+        isChatActionBusy.value = false
+      }
+      break
+    }
     case 'delete':
       await confirmDeleteChat()
       break
@@ -683,6 +833,7 @@ async function submitMessage(): Promise<void> {
   if (
     !text ||
     isStreaming.value ||
+    pendingAgentSend ||
     (mode.value === 'quick_edit' && !props.contractSource.trim())
   ) {
     return
@@ -694,13 +845,47 @@ async function submitMessage(): Promise<void> {
   const submittedMode = mode.value
   const submittedContractSource =
     submittedMode === 'quick_edit' ? props.contractSource : undefined
-  messages.value.push({
+  const userMessage: AgentMessage = {
     id: crypto.randomUUID(),
     role: 'user',
     parts: [{ type: 'text', text }],
-  })
+  }
+  persistPendingChatMessage(activeChatId.value, userMessage)
+  messages.value.push(userMessage)
   recordPromptHistory(text)
   input.value = ''
+
+  pendingAgentSend = {
+    chatId: activeChatId.value,
+    messageId: userMessage.id,
+    mode: submittedMode,
+    ...(submittedContractSource !== undefined
+      ? { contractSource: submittedContractSource }
+      : {}),
+  }
+  isChatActionBusy.value = true
+  saveActiveChat()
+
+  let userMessageSaved = false
+  try {
+    userMessageSaved = await flushChatSave()
+  } finally {
+    isChatActionBusy.value = false
+  }
+
+  if (!userMessageSaved) {
+    chatRetryAction.value = 'send'
+    return
+  }
+
+  pendingAgentSend = undefined
+  await runAgentRequest(submittedMode, submittedContractSource)
+}
+
+async function runAgentRequest(
+  submittedMode: 'prototype' | 'quick_edit',
+  submittedContractSource?: string,
+): Promise<void> {
   isStreaming.value = true
   isStopping.value = false
   isStopAvailable.value = false
@@ -826,7 +1011,7 @@ async function submitMessage(): Promise<void> {
       finishAgentTurn()
       activeRequest = undefined
     }
-    void flushChatSave()
+    await flushChatSave()
   }
 }
 
@@ -869,7 +1054,13 @@ function applyProgressEvent(event: Extract<AgentStreamEvent, { type: 'progress' 
   const message = `${event.message}${attemptText}`
   if (!isStopping.value) streamStatus.value = message
 
-  const progress: WorkflowProgress = { ...event, message }
+  const progress: WorkflowProgress = {
+    stage: event.stage,
+    status: event.status,
+    message,
+    ...(event.attempt !== undefined ? { attempt: event.attempt } : {}),
+    ...(event.max_attempts !== undefined ? { max_attempts: event.max_attempts } : {}),
+  }
   const existingIndex = progressSteps.value.findIndex((step) => step.stage === event.stage)
   if (existingIndex === -1) {
     progressSteps.value.push(progress)
@@ -1242,7 +1433,9 @@ function getProgressStageLabel(stage: ProgressStage): string {
           variant="ghost"
           aria-label="Create a new chat"
           title="Create a new chat"
-          :disabled="isStreaming || isChatActionBusy || isLoadingChats"
+          :disabled="
+            isStreaming || isChatActionBusy || isLoadingChats || Boolean(pendingAgentSend)
+          "
           @click="void createNewChat()"
         />
         <UPopover
@@ -1257,7 +1450,9 @@ function getProgressStageLabel(stage: ProgressStage): string {
             variant="ghost"
             aria-label="Restore a previous chat"
             title="Restore a previous chat"
-            :disabled="isStreaming || isChatActionBusy || isLoadingChats"
+            :disabled="
+              isStreaming || isChatActionBusy || isLoadingChats || Boolean(pendingAgentSend)
+            "
           />
 
           <template #content>
@@ -1279,7 +1474,7 @@ function getProgressStageLabel(stage: ProgressStage): string {
                   variant="ghost"
                   block
                   :aria-current="chat.id === activeChatId ? 'page' : undefined"
-                  :disabled="isStreaming || isChatActionBusy"
+                  :disabled="isStreaming || isChatActionBusy || Boolean(pendingAgentSend)"
                   @click="void restoreChat(chat)"
                 >
                   <span class="chat-history-title">{{ chat.title }}</span>
@@ -1291,7 +1486,7 @@ function getProgressStageLabel(stage: ProgressStage): string {
                   variant="ghost"
                   :aria-label="`Delete chat ${chat.title}`"
                   title="Delete chat"
-                  :disabled="isStreaming || isChatActionBusy"
+                  :disabled="isStreaming || isChatActionBusy || Boolean(pendingAgentSend)"
                   @click="requestDeleteChat(chat)"
                 />
               </div>
@@ -1330,9 +1525,10 @@ function getProgressStageLabel(stage: ProgressStage): string {
         size="xs"
         color="neutral"
         variant="outline"
-        @click="void flushChatSave()"
+        :disabled="isChatActionBusy"
+        @click="void retryChatAction()"
       >
-        Retry save
+        {{ chatRetryAction === 'send' ? 'Retry save and send' : 'Retry save' }}
       </UButton>
       <UButton
         v-else
@@ -1525,7 +1721,9 @@ function getProgressStageLabel(stage: ProgressStage): string {
         v-model="input"
         class="agent-chat-prompt"
         :status="isStreaming ? 'streaming' : 'ready'"
-        :disabled="isStreaming || isLoadingChats || isChatActionBusy"
+        :disabled="
+          isStreaming || isLoadingChats || isChatActionBusy || Boolean(pendingAgentSend)
+        "
         color="neutral"
         variant="naked"
         placeholder="Message..."
@@ -1562,6 +1760,7 @@ function getProgressStageLabel(stage: ProgressStage): string {
                 ? isStopping || !isStopAvailable
                 : isLoadingChats ||
                   isChatActionBusy ||
+                  Boolean(pendingAgentSend) ||
                   !input.trim() ||
                   (mode === 'quick_edit' && !contractSource.trim())
             "
