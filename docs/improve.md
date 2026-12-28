@@ -31,9 +31,9 @@ named `indicator-user-service`.
    does not generate AI responses or compile scripts.
 2. The existing agent API continues to own chat generation and streaming. The
    UI saves the structured conversation to the `user` service.
-3. Use the existing PostgreSQL server, with an Indicator Lab schema and
-   dedicated application credentials. Do not expose database credentials to the
-   browser.
+3. Use the existing PostgreSQL server and a database named `indicator_lab`, with
+   an `indicator_lab` schema and dedicated application credentials. Do not
+   expose database credentials to the browser.
 4. The initial deployment is treated as a single-user Indicator Lab instance.
    Before supporting multiple authenticated users, add authentication and scope
    every record by `owner_id`.
@@ -59,8 +59,9 @@ or the `postgres` service name when running inside the Compose network.
 
 ## Data model
 
-Use an `indicator_lab` PostgreSQL schema. Manage schema changes through
-versioned SQL migrations owned by the new service.
+Use the PostgreSQL database `indicator_lab` and an `indicator_lab` schema.
+Manage schema changes through versioned SQL migrations owned by the new
+service.
 
 ### Scripts
 
