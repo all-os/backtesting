@@ -34,6 +34,16 @@ const isDeleteDialogOpen = ref(false)
 const scriptDialogMode = ref<ScriptDialogMode>('create')
 const scriptNameInput = ref('')
 const scriptNameError = ref('')
+const monacoEditor = ref<InstanceType<typeof MonacoEditor> | null>(null)
+
+const saveStatus = {
+  empty: 'No script selected',
+  saved: 'Saved to server',
+  unsaved: 'Unsaved changes',
+  saving: 'Saving…',
+  error: 'Could not save',
+  conflict: 'Save conflict',
+}
 
 const canCompile = computed(() => source.value.trim().length > 0)
 const selectedScript = computed(() =>
@@ -389,78 +399,137 @@ function errorMessage(error: unknown): string {
   <section class="workspace" aria-label="Code workspace">
     <div class="editor-column">
       <div class="script-manager" aria-label="Saved scripts">
-        <template v-if="scripts.length > 0">
-          <USelect
-            :model-value="selectedScriptId"
-            :items="scriptOptions"
-            value-key="value"
-            size="xs"
-            color="neutral"
-            :disabled="isLoadingScripts || isScriptBusy || saveState === 'saving'"
-            aria-label="Select a saved script"
-            class="script-select"
-            @update:model-value="handleScriptSelection"
-          />
-          <div class="script-manager-actions">
-            <UButton
-              icon="i-lucide-plus"
+        <div class="script-management">
+          <template v-if="scripts.length > 0">
+            <USelect
+              :model-value="selectedScriptId"
+              :items="scriptOptions"
+              value-key="value"
               size="xs"
               color="neutral"
-              variant="ghost"
-              aria-label="Create a new script"
-              title="Create a new script"
-              :disabled="isScriptBusy || saveState === 'saving'"
+              :disabled="isLoadingScripts || isScriptBusy || saveState === 'saving'"
+              aria-label="Select a saved script"
+              class="script-select"
+              @update:model-value="handleScriptSelection"
+            />
+            <div class="script-manager-actions">
+              <UButton
+                icon="i-lucide-plus"
+                size="xs"
+                color="neutral"
+                variant="ghost"
+                aria-label="Create a new script"
+                title="Create a new script"
+                :disabled="isScriptBusy || saveState === 'saving'"
+                @click="openCreateScript()"
+              />
+              <UButton
+                icon="i-lucide-pencil"
+                size="xs"
+                color="neutral"
+                variant="ghost"
+                aria-label="Rename selected script"
+                title="Rename selected script"
+                :disabled="!selectedScript || isScriptBusy || saveState === 'saving'"
+                @click="openRenameScript"
+              />
+              <UButton
+                icon="i-lucide-trash-2"
+                size="xs"
+                color="neutral"
+                variant="ghost"
+                aria-label="Delete selected script"
+                title="Delete selected script"
+                :disabled="!selectedScript || isScriptBusy || saveState === 'saving'"
+                @click="isDeleteDialogOpen = true"
+              />
+            </div>
+          </template>
+          <template v-else>
+            <p v-if="isLoadingScripts" class="script-manager-message" role="status">
+              Loading saved scripts…
+            </p>
+            <p v-else class="script-manager-message">
+              No saved scripts yet.
+            </p>
+            <UButton
+              v-if="!isLoadingScripts"
+              size="xs"
+              color="neutral"
+              variant="outline"
+              :disabled="isScriptBusy"
               @click="openCreateScript()"
-            />
+            >
+              New Script
+            </UButton>
             <UButton
-              icon="i-lucide-pencil"
+              v-if="scriptError && !selectedScriptId"
               size="xs"
               color="neutral"
               variant="ghost"
-              aria-label="Rename selected script"
-              title="Rename selected script"
-              :disabled="!selectedScript || isScriptBusy || saveState === 'saving'"
-              @click="openRenameScript"
-            />
-            <UButton
-              icon="i-lucide-trash-2"
-              size="xs"
-              color="neutral"
-              variant="ghost"
-              aria-label="Delete selected script"
-              title="Delete selected script"
-              :disabled="!selectedScript || isScriptBusy || saveState === 'saving'"
-              @click="isDeleteDialogOpen = true"
-            />
-          </div>
-        </template>
-        <template v-else>
-          <p v-if="isLoadingScripts" class="script-manager-message" role="status">
-            Loading saved scripts…
-          </p>
-          <p v-else class="script-manager-message">
-            No saved scripts yet.
-          </p>
+              @click="void loadScripts()"
+            >
+              Retry
+            </UButton>
+          </template>
+        </div>
+        <div class="editor-toolbar-actions">
+          <span
+            class="toolbar-save-status"
+            :class="`toolbar-save-status--${saveState}`"
+            role="status"
+            aria-live="polite"
+          >
+            {{ saveStatus[saveState] }}
+          </span>
           <UButton
-            v-if="!isLoadingScripts"
+            icon="i-lucide-upload"
             size="xs"
             color="neutral"
             variant="outline"
-            :disabled="isScriptBusy"
-            @click="openCreateScript()"
+            aria-label="Import a TypeScript contract"
+            @click="monacoEditor?.openImport()"
           >
-            New Script
+            <span class="toolbar-button-label">Import</span>
           </UButton>
           <UButton
-            v-if="scriptError && !selectedScriptId"
+            icon="i-lucide-download"
             size="xs"
             color="neutral"
-            variant="ghost"
-            @click="void loadScripts()"
+            variant="outline"
+            aria-label="Download current contract as a TypeScript file"
+            :disabled="!source"
+            @click="downloadSource"
           >
-            Retry
+            <span class="toolbar-button-label">Download</span>
           </UButton>
-        </template>
+          <UButton
+            icon="i-lucide-save"
+            size="xs"
+            color="neutral"
+            variant="outline"
+            aria-label="Save script to server (Ctrl or Command + S)"
+            :disabled="
+              saveState === 'empty' ||
+              saveState === 'saved' ||
+              saveState === 'saving' ||
+              saveState === 'conflict'
+            "
+            @click="saveSource"
+          >
+            <span class="toolbar-button-label">Save</span>
+          </UButton>
+          <UButton
+            icon="i-lucide-play"
+            size="xs"
+            color="neutral"
+            variant="solid"
+            aria-label="Run contract"
+            :loading="isCompiling"
+            :disabled="!canCompile || isCompiling"
+            @click="compile"
+          />
+        </div>
       </div>
       <div v-if="scriptError" class="script-error" role="alert">
         <span>{{ scriptError }}</span>
@@ -483,17 +552,13 @@ function errorMessage(error: unknown): string {
         </UButton>
       </div>
       <MonacoEditor
+        ref="monacoEditor"
         v-model="source"
         :quick-edit-apply="quickEditApply"
-        :is-compiling="isCompiling"
-        :can-compile="canCompile"
         :status="status"
         :errors="errors"
-        :save-state="saveState"
-        @compile="compile"
         @save="saveSource"
         @import="importSource"
-        @download="downloadSource"
       />
     </div>
     <PreviewPane
@@ -615,6 +680,7 @@ function errorMessage(error: unknown): string {
 
 .script-manager {
   display: flex;
+  flex-wrap: wrap;
   min-height: 42px;
   flex: 0 0 auto;
   align-items: center;
@@ -622,6 +688,14 @@ function errorMessage(error: unknown): string {
   padding: 5px 12px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-raised);
+}
+
+.script-management {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
 }
 
 .script-select {
@@ -633,7 +707,29 @@ function errorMessage(error: unknown): string {
   display: flex;
   align-items: center;
   gap: 2px;
+}
+
+.editor-toolbar-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
   margin-left: auto;
+}
+
+.toolbar-save-status {
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.toolbar-save-status--unsaved,
+.toolbar-save-status--conflict {
+  color: #e6bf77;
+}
+
+.toolbar-save-status--error {
+  color: #ff929b;
 }
 
 .script-manager-message {
@@ -702,6 +798,28 @@ function errorMessage(error: unknown): string {
     min-height: 480px;
     border-right: 0;
     border-bottom: 1px solid var(--border-subtle);
+  }
+}
+
+@media (max-width: 520px) {
+  .script-manager {
+    gap: 4px;
+    padding-inline: 8px;
+  }
+
+  .script-management,
+  .editor-toolbar-actions {
+    gap: 4px;
+  }
+
+  .toolbar-button-label {
+    display: none;
+  }
+}
+
+@media (max-width: 420px) {
+  .toolbar-save-status {
+    display: none;
   }
 }
 </style>

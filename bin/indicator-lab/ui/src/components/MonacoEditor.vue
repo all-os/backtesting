@@ -9,19 +9,14 @@ import TypeScriptWorker from 'monaco-editor/esm/vs/language/typescript/ts.worker
 const props = defineProps<{
   modelValue: string
   quickEditApply: { source: string; id: number } | null
-  isCompiling: boolean
-  canCompile: boolean
   status: string
   errors: string[]
-  saveState: 'empty' | 'saved' | 'unsaved' | 'saving' | 'error' | 'conflict'
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: string]
-  compile: []
   save: []
   import: [source: string]
-  download: []
 }>()
 
 const editorElement = ref<HTMLElement | null>(null)
@@ -31,14 +26,11 @@ let editor: monaco.editor.IStandaloneCodeEditor | undefined
 let contentSubscription: monaco.IDisposable | undefined
 let saveAction: monaco.IDisposable | undefined
 
-const saveStatus = {
-  empty: 'No script selected',
-  saved: 'Saved to server',
-  unsaved: 'Unsaved changes',
-  saving: 'Saving…',
-  error: 'Could not save',
-  conflict: 'Save conflict',
+function openImport(): void {
+  fileInput.value?.click()
 }
+
+defineExpose({ openImport })
 
 async function importFile(event: Event): Promise<void> {
   const input = event.target
@@ -164,75 +156,17 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="editor-panel" aria-label="Code editor">
+    <input
+      ref="fileInput"
+      class="file-input"
+      type="file"
+      accept=".ts,text/typescript"
+      aria-label="Choose a TypeScript contract file"
+      @change="importFile"
+    >
     <header class="panel-header">
       <span class="file-indicator" aria-hidden="true"></span>
       <h1>Editor</h1>
-      <div class="panel-actions">
-        <span
-          class="save-status"
-          :class="`save-status--${saveState}`"
-          role="status"
-          aria-live="polite"
-        >
-          {{ saveStatus[saveState] }}
-        </span>
-        <UButton
-          icon="i-lucide-upload"
-          size="xs"
-          color="neutral"
-          variant="outline"
-          aria-label="Import a TypeScript contract"
-          @click="fileInput?.click()"
-        >
-          <span class="save-button-label">Import</span>
-        </UButton>
-        <input
-          ref="fileInput"
-          class="file-input"
-          type="file"
-          accept=".ts,text/typescript"
-          aria-label="Choose a TypeScript contract file"
-          @change="importFile"
-        >
-        <UButton
-          icon="i-lucide-download"
-          size="xs"
-          color="neutral"
-          variant="outline"
-          aria-label="Download current contract as a TypeScript file"
-          :disabled="!modelValue"
-          @click="emit('download')"
-        >
-          <span class="save-button-label">Download</span>
-        </UButton>
-        <UButton
-          class="save-button"
-          icon="i-lucide-save"
-          size="xs"
-          color="neutral"
-          variant="outline"
-          aria-label="Save script to server (Ctrl or Command + S)"
-          :disabled="
-            saveState === 'empty' ||
-            saveState === 'saved' ||
-            saveState === 'saving' ||
-            saveState === 'conflict'
-          "
-          @click="emit('save')"
-        >
-          <span class="save-button-label">Save</span>
-        </UButton>
-        <UButton
-          icon="i-lucide-play"
-          size="xs"
-          color="neutral"
-          variant="solid"
-          aria-label="Run contract"
-          :loading="isCompiling"
-          :disabled="!canCompile || isCompiling"
-          @click="emit('compile')"
-        />
-      </div>
     </header>
     <div ref="editorElement" class="editor-surface"></div>
     <footer
@@ -279,31 +213,6 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: 13px;
   font-weight: 600;
-}
-
-.panel-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-}
-
-.save-status {
-  color: var(--text-muted);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-.save-status--unsaved {
-  color: #e6bf77;
-}
-
-.save-status--error {
-  color: #ff929b;
-}
-
-.save-status--conflict {
-  color: #e6bf77;
 }
 
 .file-indicator {
@@ -355,13 +264,4 @@ onBeforeUnmount(() => {
   }
 }
 
-@media (max-width: 420px) {
-  .save-status {
-    display: none;
-  }
-
-  .save-button-label {
-    display: none;
-  }
-}
 </style>
