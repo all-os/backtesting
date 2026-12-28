@@ -118,6 +118,7 @@ function requestDiffReview(): void {
         :aria-current="step.status === 'started' || step.status === 'updated' ? 'step' : undefined"
       >
         <UIcon
+          class="session-progress-icon"
           :name="
             step.status === 'completed'
               ? 'i-lucide-circle-check'
@@ -273,9 +274,27 @@ function requestDiffReview(): void {
   font-size: 12px;
 }
 
+.session-progress-step--started :deep(.session-progress-icon),
+.session-progress-step--updated :deep(.session-progress-icon) {
+  animation: session-progress-spin 1.4s linear infinite;
+}
+
 .session-progress-detail {
   display: block;
   color: var(--text-secondary);
+}
+
+@keyframes session-progress-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-progress-step--started :deep(.session-progress-icon),
+  .session-progress-step--updated :deep(.session-progress-icon) {
+    animation: none;
+  }
 }
 
 .session-block-heading,
