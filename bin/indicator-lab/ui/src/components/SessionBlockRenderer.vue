@@ -258,7 +258,9 @@ function requestMarkdownPreview(): void {
   <section v-else-if="block.kind === 'diff'" class="session-block session-diff">
     <strong v-if="title">{{ title }}</strong>
     <p v-if="message">{{ message }}</p>
-    <p v-if="block.applied === true" role="status">This change has been applied.</p>
+    <p v-if="block.applied === true" class="session-diff-applied" role="status">
+      This change has been applied.
+    </p>
     <p v-else-if="block.stale === true" role="alert">
       The source changed after this result was created; applying it is disabled.
     </p>
@@ -315,24 +317,58 @@ function requestMarkdownPreview(): void {
 <style scoped>
 .session-block {
   min-width: 0;
-  margin: 8px 0;
+  margin: 6px 0;
   color: var(--text-primary);
+}
+
+.session-progress {
+  margin-block: 4px;
+  padding-inline-start: 9px;
+  border-inline-start: 1px solid var(--border-subtle);
+}
+
+.session-progress-message {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.session-progress-message :deep(p) {
+  margin: 0;
 }
 
 .session-progress-list,
 .session-diff-list {
   display: grid;
-  gap: 7px;
-  margin: 8px 0 0;
+  gap: 4px;
+  margin: 5px 0 0;
   padding: 0;
   list-style: none;
 }
 
 .session-progress-step {
   display: flex;
+  min-width: 0;
   align-items: flex-start;
-  gap: 8px;
-  font-size: 12px;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.session-progress-step > span {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+}
+
+.session-progress-step strong {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
 }
 
 .session-progress-step--started :deep(.session-progress-icon),
@@ -341,8 +377,9 @@ function requestMarkdownPreview(): void {
 }
 
 .session-progress-detail {
-  display: block;
+  display: inline;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 @keyframes session-progress-spin {
@@ -362,23 +399,61 @@ function requestMarkdownPreview(): void {
 .session-block-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 .session-block-actions {
   flex-wrap: wrap;
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 .session-block-meta {
+  margin: 3px 0;
   color: var(--text-secondary);
   font-size: 11px;
+}
+
+.session-notice {
+  display: grid;
+  gap: 2px;
+  padding: 6px 8px;
+  border-inline-start: 2px solid var(--border-subtle);
+  border-radius: 0 4px 4px 0;
+  background: color-mix(in srgb, var(--surface-raised) 65%, transparent);
+}
+
+.session-notice strong {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
+}
+
+.session-notice p,
+.session-document > p,
+.session-artifact > p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.session-document > strong,
+.session-diff > strong,
+.session-block-heading > strong {
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.session-document > p,
+.session-artifact > p {
+  margin-block: 4px;
 }
 
 .session-artifact-load-card {
   width: 100%;
   justify-content: flex-start;
-  padding: 10px;
+  padding: 8px;
   text-align: left;
   white-space: normal;
 }
@@ -386,7 +461,7 @@ function requestMarkdownPreview(): void {
 .session-markdown-card {
   width: 100%;
   justify-content: flex-start;
-  padding: 10px;
+  padding: 8px;
   text-align: left;
   white-space: normal;
 }
@@ -395,14 +470,14 @@ function requestMarkdownPreview(): void {
   display: grid;
   width: 100%;
   min-width: 0;
-  gap: 8px;
+  gap: 6px;
 }
 
 .session-markdown-card-heading {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
 }
 
 .session-markdown-card-heading > span {
@@ -413,7 +488,7 @@ function requestMarkdownPreview(): void {
 
 .session-markdown-card-heading > span > span {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 400;
 }
 
@@ -421,7 +496,7 @@ function requestMarkdownPreview(): void {
   display: grid;
   width: 100%;
   min-width: 0;
-  gap: 8px;
+  gap: 7px;
 }
 
 .session-artifact-load-card-heading,
@@ -429,7 +504,7 @@ function requestMarkdownPreview(): void {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
 }
 
 .session-artifact-load-card-heading > span,
@@ -442,13 +517,13 @@ function requestMarkdownPreview(): void {
 .session-artifact-load-card-heading > span > span,
 .session-diff-review-card-content > span:nth-child(2) > span {
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 400;
 }
 
 .session-artifact-preview {
   display: block;
-  max-height: 4.5em;
+  max-height: 4.2em;
   overflow: hidden;
   margin: 0;
   color: var(--text-secondary);
@@ -460,7 +535,7 @@ function requestMarkdownPreview(): void {
 .session-diff-review-card {
   width: 100%;
   justify-content: flex-start;
-  padding: 10px;
+  padding: 8px;
   text-align: left;
   white-space: normal;
 }
@@ -473,10 +548,32 @@ function requestMarkdownPreview(): void {
   flex: 1;
 }
 
+.session-diff > p {
+  margin: 4px 0;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.session-diff > .session-diff-applied {
+  display: inline-flex;
+  width: fit-content;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #91d4bd 12%, transparent);
+  color: #b6e4d4;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.session-diff-review-card-content > span:nth-child(2) > strong {
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 .session-diff-review-card-icon {
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   flex: 0 0 auto;
   place-items: center;
   border: 1px solid var(--border-subtle);

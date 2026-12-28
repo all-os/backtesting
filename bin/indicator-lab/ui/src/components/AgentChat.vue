@@ -2408,9 +2408,10 @@ function getProgressStageLabel(stage: string): string {
 
 .agent-chat-streaming {
   flex: 0 0 auto;
-  padding: 2px 0 4px;
+  padding: 0 0 2px;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .agent-chat-streaming p {
@@ -2446,6 +2447,7 @@ function getProgressStageLabel(stage: string): string {
 .agent-chat-activity {
   display: flex;
   flex-direction: column;
+  gap: 2px;
 }
 
 .agent-chat-progress {
