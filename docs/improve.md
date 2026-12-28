@@ -170,12 +170,21 @@ the new UI controls.
 
 ## Database and service configuration
 
+- Provision `indicator_lab` as a separate database on the existing PostgreSQL
+  server; do not rename or replace the existing `backtest` database. Run an
+  idempotent bootstrap step before migrations that waits for PostgreSQL, creates
+  the database and dedicated least-privilege application role if they do not
+  exist, and then exits successfully. Use administrative credentials only for
+  this provisioning step, never in the user service.
+- The bootstrap step must work with an already-initialized PostgreSQL data
+  volume; do not rely solely on `/docker-entrypoint-initdb.d`, which only runs
+  when the data directory is initialized for the first time.
 - Keep PostgreSQL credentials server-side and provide them through environment
   configuration.
-- Use a dedicated least-privilege database role for the user service; do not
-  reuse the Compose development fallback password in a production deployment.
-- Apply migrations before serving requests, or fail startup with a clear
-  migration/configuration error.
+- Do not reuse the Compose development fallback password in a production
+  deployment.
+- After provisioning, apply schema migrations before serving requests, or fail
+  startup with a clear migration/configuration error.
 - Add a PostgreSQL health dependency if the new Rust service is later added to
   Compose. If it remains a host-run development service, document how to start
   PostgreSQL and provide `DATABASE_URL`.
