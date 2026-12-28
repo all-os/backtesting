@@ -16,6 +16,7 @@ import {
   type ChatSummary,
   type SessionViewBlock,
 } from '../services/user'
+import DiffReviewDrawer from './DiffReviewDrawer.vue'
 import SessionBlockRenderer from './SessionBlockRenderer.vue'
 
 const PROMPT_HISTORY_STORAGE_KEY = 'indicator-agent.prompt-history.v1'
@@ -47,6 +48,14 @@ interface SessionBlockAction {
   label: string
 }
 
+interface DiffReview {
+  before: string
+  after: string
+  applied: boolean
+  canApply: boolean
+  sourcePart?: AgentMessage['parts'][number]
+}
+
 type AgentHealthStatus = 'checking' | 'healthy' | 'unavailable'
 
 const input = ref('')
@@ -68,6 +77,9 @@ const deleteChatTarget = ref<ChatSummary | null>(null)
 const isDeleteChatModalOpen = ref(false)
 const isHistoryOpen = ref(false)
 const isHealthModalOpen = ref(false)
+const isDiffReviewDrawerOpen = ref(false)
+const diffReview = ref<DiffReview | null>(null)
+const diffReviewError = ref('')
 const isStreaming = ref(false)
 const isStopping = ref(false)
 const isStopAvailable = ref(false)
@@ -140,6 +152,25 @@ const sortedChats = computed(() =>
 )
 
 const displayMessages = computed<AgentMessage[]>(() => messages.value)
+const diffReviewBefore = computed(() => diffReview.value?.before ?? '')
+const diffReviewAfter = computed(() => diffReview.value?.after ?? '')
+const diffReviewCanApply = computed(() => diffReview.value?.canApply ?? false)
+const diffReviewIsApplied = computed(() => {
+  const review = diffReview.value
+  if (!review) return false
+
+  if (review.sourcePart?.type === 'quick_edit') return review.sourcePart.applied
+  if (review.sourcePart?.type === 'view') return review.sourcePart.block.applied === true
+  return review.applied
+})
+const diffReviewIsStale = computed(() => {
+  const review = diffReview.value
+  return Boolean(
+    review &&
+      !diffReviewIsApplied.value &&
+      props.contractSource !== review.before,
+  )
+})
 const currentActivityPart = computed(() =>
   messages.value
     .find((message) => message.id === streamingMessageId.value)
@@ -884,7 +915,7 @@ function partToViewBlock(part: Exclude<AgentMessage['parts'][number], { type: 't
     applied: part.applied,
     stale: !part.applied && props.contractSource !== part.originalSource,
     actions: [
-      { id: 'apply_edit', label: 'Apply edit' },
+      { id: 'apply_edit', label: 'Review changes' },
       { id: 'download', label: 'Download .ts' },
     ],
   }
@@ -1355,23 +1386,14 @@ function handleSessionBlockAction(
 ): void {
   const content = typeof block.content === 'string' ? block.content : ''
   const after = typeof block.after === 'string' ? block.after : ''
-  const before = typeof block.before === 'string' ? block.before : ''
 
   switch (action.id) {
     case 'load_source':
       if (content) emit('generated-source', content)
       break
     case 'apply_edit':
-      if (!after) return
-      if (block.stale === true || props.contractSource !== before) {
-        chatError.value = 'The editor changed after this request. This result is stale and cannot be applied.'
-        return
-      }
-      emit('apply-edit', after)
-      if (sourcePart?.type === 'quick_edit') sourcePart.applied = true
-      else if (sourcePart?.type === 'view') sourcePart.block.applied = true
-      else block.applied = true
-      saveActiveChat()
+    case 'review_diff':
+      openDiffReview(block, sourcePart)
       break
     case 'download':
       if (after || content) downloadTextFile(after || content, 'agent-session-result.ts')
@@ -1379,6 +1401,53 @@ function handleSessionBlockAction(
     default:
       break
   }
+}
+
+function openDiffReview(
+  block: SessionViewBlock,
+  sourcePart?: AgentMessage['parts'][number],
+): void {
+  if (typeof block.before !== 'string' || typeof block.after !== 'string') return
+
+  const actions = Array.isArray(block.actions) ? block.actions : []
+  diffReview.value = {
+    before: block.before,
+    after: block.after,
+    applied: block.applied === true,
+    canApply: actions.some(
+      (value) =>
+        Boolean(value) &&
+        typeof value === 'object' &&
+        (value as Record<string, unknown>).id === 'apply_edit',
+    ),
+    sourcePart,
+  }
+  diffReviewError.value = ''
+  isDiffReviewDrawerOpen.value = true
+}
+
+function applyDiffReview(): void {
+  const review = diffReview.value
+  if (!review || !review.canApply || diffReviewIsApplied.value) return
+
+  if (diffReviewIsStale.value || props.contractSource !== review.before) {
+    diffReviewError.value =
+      'The editor source changed after this result was created. Reload the current code before applying.'
+    return
+  }
+
+  if (review.sourcePart?.type === 'quick_edit') review.sourcePart.applied = true
+  else if (review.sourcePart?.type === 'view') review.sourcePart.block.applied = true
+  else review.applied = true
+
+  emit('apply-edit', review.after)
+  saveActiveChat()
+  isDiffReviewDrawerOpen.value = false
+}
+
+function downloadDiffReview(): void {
+  const review = diffReview.value
+  if (review) downloadTextFile(review.after, 'proposed-code.ts')
 }
 
 async function readServerSentEvents(
@@ -1804,6 +1873,18 @@ function getProgressStageLabel(stage: string): string {
         </template>
       </UChatPrompt>
     </div>
+
+    <DiffReviewDrawer
+      v-model:open="isDiffReviewDrawerOpen"
+      :before="diffReviewBefore"
+      :after="diffReviewAfter"
+      :stale="diffReviewIsStale"
+      :applied="diffReviewIsApplied"
+      :can-apply="diffReviewCanApply"
+      :error="diffReviewError"
+      @apply="applyDiffReview"
+      @download="downloadDiffReview"
+    />
 
     <UModal
       v-model:open="isDeleteChatModalOpen"
@@ -2285,109 +2366,6 @@ function getProgressStageLabel(stage: string): string {
 .agent-chat-prompt :deep([data-slot='header']) {
   align-items: flex-start;
   flex-direction: column;
-}
-
-.quick-edit-card {
-  display: grid;
-  min-width: 0;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.quick-edit-state {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.quick-edit-state--stale {
-  color: #e6bf77;
-}
-
-.quick-edit-diff {
-  max-height: 280px;
-  overflow: auto;
-  margin: 0;
-  padding: 8px 0;
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  background: #0c0d0f;
-  color: var(--text-primary);
-  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-  list-style: none;
-}
-
-.quick-edit-diff-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.quick-edit-diff-summary--removed {
-  color: #ff9ca2;
-}
-
-.quick-edit-diff-summary--added {
-  color: #8fe0b4;
-}
-
-.quick-edit-diff li {
-  display: flex;
-  min-width: max-content;
-  padding: 0 8px;
-}
-
-.quick-edit-diff-row--removed {
-  border-inline-start: 3px solid #ef6670;
-  background: rgb(190 68 75 / 28%);
-  color: #ffd1d4;
-}
-
-.quick-edit-diff-row--added {
-  border-inline-start: 3px solid #52c98a;
-  background: rgb(63 145 104 / 28%);
-  color: #c3f5d9;
-}
-
-.quick-edit-diff-sign {
-  width: 18px;
-  flex: 0 0 auto;
-  user-select: none;
-}
-
-.quick-edit-diff code {
-  color: inherit;
-  white-space: pre;
-}
-
-.quick-edit-source {
-  min-width: 0;
-}
-
-.quick-edit-source summary {
-  color: var(--text-primary);
-  cursor: pointer;
-  font-size: 11px;
-}
-
-.quick-edit-source pre {
-  max-height: 320px;
-  overflow: auto;
-  padding: 8px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  background: #0c0d0f;
-  color: var(--text-primary);
-  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-  white-space: pre;
-}
-
-.quick-edit-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 .agent-chat-prompt {

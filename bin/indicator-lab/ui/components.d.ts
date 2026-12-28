@@ -12,6 +12,7 @@ export {}
 declare module 'vue' {
   export interface GlobalComponents {
     AgentChat: typeof import('./src/components/AgentChat.vue')['default']
+    DiffReviewDrawer: typeof import('./src/components/DiffReviewDrawer.vue')['default']
     EditorWorkspace: typeof import('./src/components/EditorWorkspace.vue')['default']
     MonacoEditor: typeof import('./src/components/MonacoEditor.vue')['default']
     PreviewPane: typeof import('./src/components/PreviewPane.vue')['default']
@@ -22,6 +23,7 @@ declare module 'vue' {
     UChatPrompt: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/ChatPrompt.vue')['default']
     UChatPromptSubmit: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/ChatPromptSubmit.vue')['default']
     UChatShimmer: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/ChatShimmer.vue')['default']
+    UDrawer: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Drawer.vue')['default']
     UIcon: typeof import('./node_modules/@nuxt/ui/dist/runtime/vue/components/Icon.vue')['default']
     UInput: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Input.vue')['default']
     UModal: typeof import('./node_modules/@nuxt/ui/dist/runtime/components/Modal.vue')['default']

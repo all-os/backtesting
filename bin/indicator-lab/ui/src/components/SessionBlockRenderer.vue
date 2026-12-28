@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { diffLines } from 'open-diff'
 import type { SessionViewBlock } from '../services/user'
 
 interface BlockAction {
@@ -35,8 +34,6 @@ function stringField(name: string): string {
 const title = computed(() => stringField('title'))
 const message = computed(() => stringField('message') || stringField('text'))
 const content = computed(() => stringField('content'))
-const before = computed(() => stringField('before'))
-const after = computed(() => stringField('after'))
 const mediaType = computed(() => stringField('mediaType'))
 const steps = computed<ProgressStep[]>(() => {
   if (!Array.isArray(props.block.steps)) return []
@@ -60,12 +57,30 @@ const actions = computed<BlockAction[]>(() => {
     const action = value as Record<string, unknown>
     return typeof action.id === 'string' &&
       typeof action.label === 'string' &&
-      props.allowedActions.includes(action.id) &&
-      !(props.block.applied === true && action.id === 'apply_edit') &&
-      !(props.block.stale === true && action.id === 'apply_edit')
+      props.allowedActions.includes(action.id)
       ? [{ id: action.id, label: action.label }]
       : []
   })
+})
+const loadSourceAction = computed(() =>
+  actions.value.find((action) => action.id === 'load_source'),
+)
+const artifactActions = computed(() =>
+  actions.value.filter((action) => action.id !== 'load_source'),
+)
+const diffActions = computed(() =>
+  actions.value.filter((action) => action.id !== 'apply_edit'),
+)
+const hasDiffContent = computed(
+  () => typeof props.block.before === 'string' && typeof props.block.after === 'string',
+)
+const artifactPreview = computed(() => {
+  const lines = content.value.replace(/\r\n?/g, '\n').trim().split('\n')
+  if (!lines[0]) return ''
+
+  const preview = lines.slice(0, 3).join('\n')
+  const truncated = lines.length > 3 || preview.length > 240
+  return truncated ? `${preview.slice(0, 237)}…` : preview
 })
 const linkUrl = computed(() => {
   const value = stringField('url')
@@ -77,16 +92,14 @@ const linkUrl = computed(() => {
     return ''
   }
 })
-const diffRows = computed(() =>
-  diffLines(before.value, after.value).map(({ type, value }) => ({
-    type: type === 'insert' ? 'added' : type === 'delete' ? 'removed' : 'unchanged',
-    value,
-  })),
-)
 const fallbackJson = computed(() => JSON.stringify(props.block, null, 2))
 
 function requestAction(action: BlockAction): void {
   emit('action', action, props.block)
+}
+
+function requestDiffReview(): void {
+  emit('action', { id: 'review_diff', label: 'Review changes' }, props.block)
 }
 </script>
 
@@ -145,10 +158,30 @@ function requestAction(action: BlockAction): void {
     </div>
     <p v-if="message">{{ message }}</p>
     <p v-if="mediaType" class="session-block-meta">{{ mediaType }}</p>
-    <pre v-if="content" class="session-block-content">{{ content }}</pre>
-    <div class="session-block-actions">
+    <UButton
+      v-if="loadSourceAction"
+      class="session-artifact-load-card"
+      block
+      color="neutral"
+      variant="outline"
+      :aria-label="`Load ${title || 'generated code'} into editor`"
+      @click="requestAction(loadSourceAction)"
+    >
+      <span class="session-artifact-load-card-content">
+        <span class="session-artifact-load-card-heading">
+          <UIcon name="i-lucide-file-code-2" aria-hidden="true" />
+          <span>
+            <strong>Generated code</strong>
+            <span>Click to load into the editor</span>
+          </span>
+        </span>
+        <code v-if="artifactPreview" class="session-artifact-preview">{{ artifactPreview }}</code>
+      </span>
+    </UButton>
+    <pre v-else-if="content" class="session-block-content">{{ content }}</pre>
+    <div v-if="artifactActions.length" class="session-block-actions">
       <UButton
-        v-for="action in actions"
+        v-for="action in artifactActions"
         :key="action.id"
         size="xs"
         color="neutral"
@@ -167,19 +200,32 @@ function requestAction(action: BlockAction): void {
     <p v-else-if="block.stale === true" role="alert">
       The source changed after this result was created; applying it is disabled.
     </p>
-    <ol class="session-diff-list" aria-label="Before and after diff">
-      <li
-        v-for="(row, index) in diffRows"
-        :key="`${index}-${row.type}`"
-        :class="`session-diff-row--${row.type}`"
-      >
-        <span aria-hidden="true">{{ row.type === 'added' ? '+' : row.type === 'removed' ? '−' : ' ' }}</span>
-        <code>{{ row.value || ' ' }}</code>
-      </li>
-    </ol>
-    <div class="session-block-actions">
+    <UButton
+      v-if="hasDiffContent"
+      class="session-diff-review-card"
+      block
+      color="neutral"
+      variant="outline"
+      :aria-label="`Review changes${title ? ` for ${title}` : ''}`"
+      @click="requestDiffReview"
+    >
+      <span class="session-diff-review-card-content">
+        <span class="session-diff-review-card-icon">
+          <UIcon name="i-lucide-file-diff" aria-hidden="true" />
+        </span>
+        <span>
+          <strong>{{ block.applied === true ? 'View applied changes' : 'Review changes' }}</strong>
+          <span>Open the proposed code and line-by-line diff</span>
+        </span>
+        <UIcon name="i-lucide-arrow-up-right" aria-hidden="true" />
+      </span>
+    </UButton>
+    <p v-else class="session-block-meta">
+      This result does not contain code to compare.
+    </p>
+    <div v-if="diffActions.length" class="session-block-actions">
       <UButton
-        v-for="action in actions"
+        v-for="action in diffActions"
         :key="action.id"
         size="xs"
         color="neutral"
@@ -249,6 +295,81 @@ function requestAction(action: BlockAction): void {
   font-size: 11px;
 }
 
+.session-artifact-load-card {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 10px;
+  text-align: left;
+  white-space: normal;
+}
+
+.session-artifact-load-card-content {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 8px;
+}
+
+.session-artifact-load-card-heading,
+.session-diff-review-card-content {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+}
+
+.session-artifact-load-card-heading > span,
+.session-diff-review-card-content > span:nth-child(2) {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.session-artifact-load-card-heading > span > span,
+.session-diff-review-card-content > span:nth-child(2) > span {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.session-artifact-preview {
+  display: block;
+  max-height: 4.5em;
+  overflow: hidden;
+  margin: 0;
+  color: var(--text-secondary);
+  font: 10px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.session-diff-review-card {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 10px;
+  text-align: left;
+  white-space: normal;
+}
+
+.session-diff-review-card-content {
+  width: 100%;
+}
+
+.session-diff-review-card-content > span:nth-child(2) {
+  flex: 1;
+}
+
+.session-diff-review-card-icon {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  color: var(--text-secondary);
+}
+
 .session-document pre,
 .session-block-content,
 .session-unknown {
@@ -258,34 +379,6 @@ function requestAction(action: BlockAction): void {
   border: 1px solid var(--border-subtle);
   border-radius: 6px;
   background: var(--surface-raised);
-  white-space: pre-wrap;
-}
-
-.session-diff-list {
-  max-height: 320px;
-  overflow: auto;
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
-
-.session-diff-list li {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  padding: 1px 6px;
-}
-
-.session-diff-row--added {
-  background: rgb(34 197 94 / 12%);
-}
-
-.session-diff-row--removed {
-  background: rgb(239 68 68 / 12%);
-}
-
-.session-diff-list code {
-  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
