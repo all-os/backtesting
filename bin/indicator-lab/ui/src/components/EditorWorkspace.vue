@@ -273,6 +273,10 @@ function upsertScript(script: ScriptSummary): void {
 }
 
 function saveSource(): void {
+  if (!selectedScriptId.value) {
+    openCreateScript()
+    return
+  }
   void persistSource()
 }
 
@@ -524,8 +528,7 @@ function errorMessage(error: unknown): string {
             variant="outline"
             aria-label="Save script to server (Ctrl or Command + S)"
             :disabled="
-              saveState === 'empty' ||
-              saveState === 'saved' ||
+              (selectedScriptId && saveState === 'saved') ||
               saveState === 'saving' ||
               saveState === 'conflict'
             "
