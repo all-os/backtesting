@@ -182,6 +182,23 @@ const diffReviewIsStale = computed(() => {
       props.contractSource !== review.before,
   )
 })
+const diffReviewCanReplace = computed(() => {
+  const review = diffReview.value
+  return Boolean(
+    review &&
+      review.canApply &&
+      (diffReviewIsApplied.value || diffReviewIsStale.value) &&
+      props.contractSource !== review.after,
+  )
+})
+const diffReviewReplaceNeedsConfirmation = computed(() => {
+  const review = diffReview.value
+  return Boolean(
+    review &&
+      props.contractSource !== review.before &&
+      props.contractSource !== review.after,
+  )
+})
 const currentActivityPart = computed(() =>
   messages.value
     .find((message) => message.id === streamingMessageId.value)
@@ -1515,13 +1532,26 @@ function applyDiffReview(): void {
     return
   }
 
-  if (review.sourcePart?.type === 'quick_edit') review.sourcePart.applied = true
-  else if (review.sourcePart?.type === 'view') review.sourcePart.block.applied = true
-  else review.applied = true
-
+  markDiffReviewApplied(review)
   emit('apply-edit', review.after)
   saveActiveChat()
   isDiffReviewDrawerOpen.value = false
+}
+
+function replaceDiffReview(): void {
+  const review = diffReview.value
+  if (!review || !review.canApply || props.contractSource === review.after) return
+
+  markDiffReviewApplied(review)
+  emit('apply-edit', review.after)
+  saveActiveChat()
+  isDiffReviewDrawerOpen.value = false
+}
+
+function markDiffReviewApplied(review: DiffReview): void {
+  if (review.sourcePart?.type === 'quick_edit') review.sourcePart.applied = true
+  else if (review.sourcePart?.type === 'view') review.sourcePart.block.applied = true
+  else review.applied = true
 }
 
 function downloadDiffReview(): void {
@@ -1960,9 +1990,12 @@ function getProgressStageLabel(stage: string): string {
       :stale="diffReviewIsStale"
       :applied="diffReviewIsApplied"
       :can-apply="diffReviewCanApply"
+      :can-replace="diffReviewCanReplace"
+      :replace-needs-confirmation="diffReviewReplaceNeedsConfirmation"
       :error="diffReviewError"
       @apply="applyDiffReview"
       @download="downloadDiffReview"
+      @replace="replaceDiffReview"
       @after-leave="restoreDiffReviewFocus"
     />
 

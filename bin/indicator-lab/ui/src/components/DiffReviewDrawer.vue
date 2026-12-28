@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { diffLines } from 'open-diff'
 
 const props = defineProps<{
@@ -8,6 +8,8 @@ const props = defineProps<{
   stale: boolean
   applied: boolean
   canApply: boolean
+  canReplace: boolean
+  replaceNeedsConfirmation: boolean
   error?: string
 }>()
 
@@ -16,8 +18,11 @@ const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{
   apply: []
   download: []
+  replace: []
   afterLeave: []
 }>()
+
+const isReplaceConfirmOpen = ref(false)
 
 function focusDrawerControl(event: Event): void {
   const drawer = event.target
@@ -46,6 +51,22 @@ const canApplyChanges = computed(
     !props.stale &&
     !props.error,
 )
+
+function requestReplace(): void {
+  if (!props.canReplace) return
+
+  if (props.replaceNeedsConfirmation) {
+    isReplaceConfirmOpen.value = true
+    return
+  }
+
+  emit('replace')
+}
+
+function confirmReplace(): void {
+  isReplaceConfirmOpen.value = false
+  emit('replace')
+}
 </script>
 
 <template>
@@ -117,9 +138,44 @@ const canApplyChanges = computed(
         >
           Apply changes
         </UButton>
+        <UButton
+          v-if="canReplace"
+          color="error"
+          variant="outline"
+          @click="requestReplace"
+        >
+          Replace current code
+        </UButton>
       </div>
     </template>
   </UDrawer>
+
+  <UModal
+    v-model:open="isReplaceConfirmOpen"
+    title="Replace current code?"
+    description="The proposal will replace the editor contents."
+  >
+    <template #body>
+      <p>
+        This proposal replaces the entire editor contents. Any changes made since the proposal was
+        created will be lost.
+      </p>
+    </template>
+    <template #footer>
+      <div class="diff-review-drawer-actions">
+        <UButton
+          color="neutral"
+          variant="outline"
+          @click="isReplaceConfirmOpen = false"
+        >
+          Cancel
+        </UButton>
+        <UButton color="error" @click="confirmReplace">
+          Replace current code
+        </UButton>
+      </div>
+    </template>
+  </UModal>
 </template>
 
 <style>
