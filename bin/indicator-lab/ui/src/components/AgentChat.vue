@@ -855,7 +855,14 @@ function partToPlainText(part: AgentMessage['parts'][number]): string {
       ...part.steps.map((step) => `${step.label ?? getProgressStageLabel(step.stage)}: ${step.message}`),
     ].join('\n')
   }
+  if (part.type === 'timeline' || (part.type === 'view' && isSessionTimelineLink(part.block))) {
+    return ''
+  }
   return sessionBlockToText(partToViewBlock(part))
+}
+
+function isSessionTimelineLink(block: SessionViewBlock): boolean {
+  return block.kind === 'link' && block.label === 'Open session timeline'
 }
 
 function sessionBlockToText(block: SessionViewBlock): string {
@@ -884,7 +891,9 @@ function sessionBlockToText(block: SessionViewBlock): string {
   return values.join('\n')
 }
 
-function partToViewBlock(part: Exclude<AgentMessage['parts'][number], { type: 'text' | 'activity' }>): SessionViewBlock {
+function partToViewBlock(
+  part: Exclude<AgentMessage['parts'][number], { type: 'text' | 'activity' | 'timeline' }>,
+): SessionViewBlock {
   if (part.type === 'view') {
     if (part.block.kind !== 'diff') return part.block
     const before = typeof part.block.before === 'string' ? part.block.before : ''
@@ -909,13 +918,6 @@ function partToViewBlock(part: Exclude<AgentMessage['parts'][number], { type: 't
       format: 'markdown',
       content: part.markdown,
       path: part.path,
-    }
-  }
-  if (part.type === 'timeline') {
-    return {
-      kind: 'link',
-      label: 'Open session timeline',
-      url: timelineUrl(part.sessionId),
     }
   }
   return {
@@ -1367,11 +1369,9 @@ function finishAgentTurn(): void {
 function appendAssistantMessage(
   text: string,
   indicatorSource?: string,
-  sessionId?: string,
 ): void {
   const parts: AgentMessage['parts'] = [{ type: 'text', text }]
   if (indicatorSource) parts.push({ type: 'indicator', source: indicatorSource })
-  if (sessionId) parts.push({ type: 'timeline', sessionId })
 
   messages.value.push({
     id: crypto.randomUUID(),
@@ -1537,10 +1537,6 @@ function isSessionUpdate(value: unknown): value is SessionUpdate {
         typeof (block as Record<string, unknown>).kind === 'string',
     )
   )
-}
-
-function timelineUrl(sessionId: string): string {
-  return `/sessions/${encodeURIComponent(sessionId)}/timeline.html`
 }
 
 function errorMessage(error: unknown): string {
@@ -1820,7 +1816,10 @@ function getProgressStageLabel(stage: string): string {
             />
           </div>
           <SessionBlockRenderer
-            v-else
+            v-else-if="
+              part.type !== 'timeline' &&
+              !(part.type === 'view' && isSessionTimelineLink(part.block))
+            "
             :block="partToViewBlock(part)"
             :allowed-actions="allowedSessionActions"
             :active="false"
@@ -2212,21 +2211,6 @@ function getProgressStageLabel(stage: string): string {
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-
-.agent-chat-timeline-link {
-  width: fit-content;
-  margin-top: 6px;
-  color: var(--text-primary);
-  font-size: 11px;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.agent-chat-timeline-link:focus-visible {
-  border-radius: 2px;
-  outline: 2px solid var(--accent);
-  outline-offset: 3px;
 }
 
 .agent-chat-specification {
