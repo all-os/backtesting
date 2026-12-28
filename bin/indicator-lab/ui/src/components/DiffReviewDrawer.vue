@@ -74,6 +74,7 @@ function confirmReplace(): void {
     v-model:open="open"
     class="diff-review-drawer"
     direction="right"
+    :overlay="false"
     :handle="false"
     close
     title="Review code changes"
@@ -180,7 +181,7 @@ function confirmReplace(): void {
 
 <style>
 .diff-review-drawer-content {
-  width: min(900px, 100vw) !important;
+  width: min(920px, 100vw) !important;
   max-width: 100vw !important;
   height: 100dvh;
 }
@@ -276,10 +277,6 @@ function confirmReplace(): void {
 }
 
 @media (max-width: 560px) {
-  .diff-review-drawer-content {
-    width: 100vw !important;
-  }
-
   .diff-review-drawer-actions {
     justify-content: stretch;
   }

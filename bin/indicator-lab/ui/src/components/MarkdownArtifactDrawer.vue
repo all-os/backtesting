@@ -37,6 +37,7 @@ const renderedMarkdown = computed(() =>
     v-model:open="open"
     class="markdown-artifact-drawer"
     direction="right"
+    :overlay="false"
     :handle="false"
     close
     :title="title"
