@@ -62,7 +62,7 @@ export const agentService = {
   },
 
   async getSession(runId: string): Promise<SessionSnapshot | null> {
-    const response = await fetch(`/api/chat/${encodeURIComponent(runId)}`, {
+    const response = await fetch(`/api/agent/chat/${encodeURIComponent(runId)}`, {
       cache: 'no-store',
     })
     if (response.status === 404) return null
@@ -74,6 +74,6 @@ export const agentService = {
 
   eventsUrl(runId: string, afterSequence: number): string {
     const query = new URLSearchParams({ after: String(afterSequence) })
-    return `/api/chat/${encodeURIComponent(runId)}/events?${query}`
+    return `/api/agent/chat/${encodeURIComponent(runId)}/events?${query}`
   },
 }

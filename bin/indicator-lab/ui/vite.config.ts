@@ -15,9 +15,7 @@ export default defineConfig({
   ],
   server: {
     proxy: {
-      '/api/chat': 'http://127.0.0.1:3001',
       '/api/agent': 'http://127.0.0.1:3001',
-      '/api/health': 'http://127.0.0.1:3001',
       '/api/user': userServiceUrl,
       '/api': 'http://127.0.0.1:4174',
     },

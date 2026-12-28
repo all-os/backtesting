@@ -214,12 +214,16 @@ from `GET /api/agent/ui`; the JSON Schema bundle is available from
 and progress-stage labels come from that manifest. Session updates use versioned
 generic view blocks rather than workflow-specific UI event types.
 
-`POST /api/chat` starts a run and streams its updates. `GET /api/chat/{request_id}`
-returns the current session snapshot, and
-`GET /api/chat/{request_id}/events?after={sequence}` replays later updates and
-continues streaming. The UI stores the request ID with its chat and reconnects
-after a page reload. Closing the SSE connection does not stop the run; stopping
-the run requires the explicit stop endpoint.
+`GET /api/agent/health` checks whether the agent API is reachable.
+`POST /api/agent/chat` starts a run and streams its updates.
+`GET /api/agent/chat/{request_id}` returns the current session snapshot, and
+`GET /api/agent/chat/{request_id}/events?after={sequence}` replays later updates
+and continues streaming. `POST /api/agent/chat/{request_id}/stop` explicitly
+stops a run. Session timelines are served from
+`/api/agent/sessions/{session_id}/timeline.html`.
+
+The UI stores the request ID with its chat and reconnects after a page reload.
+Closing the SSE connection does not stop the run.
 
 Run snapshots and replay events are held in the agent API process. They survive
 UI reloads while that process remains running, but are not recovered after the

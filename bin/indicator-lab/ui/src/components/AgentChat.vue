@@ -222,7 +222,7 @@ async function checkAgentHealth(): Promise<void> {
 
   const timeoutId = window.setTimeout(() => controller.abort(), HEALTH_CHECK_TIMEOUT_MS)
   try {
-    const response = await fetch('/api/health', {
+    const response = await fetch('/api/agent/health', {
       method: 'GET',
       cache: 'no-store',
       signal: controller.signal,
@@ -1096,7 +1096,7 @@ async function observeSessionRun(
 
   try {
     const response = await fetch(
-      start ? '/api/chat' : agentService.eventsUrl(runId, afterSequence),
+      start ? '/api/agent/chat' : agentService.eventsUrl(runId, afterSequence),
       {
         method: start ? 'POST' : 'GET',
         headers: start
@@ -1291,7 +1291,7 @@ async function stopAgent(): Promise<void> {
   isStopping.value = true
   streamStatus.value = 'Sending stop command to the agent…'
   try {
-    const response = await fetch(`/api/chat/${encodeURIComponent(requestId)}/stop`, {
+    const response = await fetch(`/api/agent/chat/${encodeURIComponent(requestId)}/stop`, {
       method: 'POST',
     })
     if (!response.ok) {
@@ -1534,7 +1534,7 @@ function getProgressStageLabel(stage: string): string {
               <dl class="agent-health-metadata">
                 <div>
                   <dt>Health endpoint</dt>
-                  <dd><code>GET /api/health</code></dd>
+                  <dd><code>GET /api/agent/health</code></dd>
                 </div>
                 <div>
                   <dt>Last checked</dt>

@@ -232,15 +232,18 @@ pub(crate) async fn serve() -> Result<()> {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
     let app = Router::new()
-        .route("/api/health", get(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/api/agent/health",
+            get(|| async { StatusCode::NO_CONTENT }),
+        )
         .route("/api/agent/ui", get(agent_ui_manifest))
         .route("/api/agent/ui/schema", get(agent_ui_schema))
-        .route("/api/chat", post(generate_indicator))
-        .route("/api/chat/{request_id}", get(get_session))
-        .route("/api/chat/{request_id}/events", get(session_events))
-        .route("/api/chat/{request_id}/stop", post(stop_indicator))
+        .route("/api/agent/chat", post(generate_indicator))
+        .route("/api/agent/chat/{request_id}", get(get_session))
+        .route("/api/agent/chat/{request_id}/events", get(session_events))
+        .route("/api/agent/chat/{request_id}/stop", post(stop_indicator))
         .route(
-            "/sessions/{session_id}/timeline.html",
+            "/api/agent/sessions/{session_id}/timeline.html",
             get(session_timeline),
         )
         .with_state(ApiState {
@@ -677,7 +680,7 @@ fn session_view_for_event(
                     json!({
                         "kind": "link",
                         "label": "Open session timeline",
-                        "url": format!("/sessions/{session_id}/timeline.html"),
+                        "url": format!("/api/agent/sessions/{session_id}/timeline.html"),
                     }),
                 ],
             )
@@ -1140,6 +1143,10 @@ mod tests {
         assert_eq!(blocks[1]["kind"], "diff");
         assert_eq!(blocks[1]["before"], "old source");
         assert_eq!(blocks[1]["after"], "new source");
+        assert_eq!(
+            blocks[2]["url"],
+            "/api/agent/sessions/session-1/timeline.html"
+        );
     }
 
     #[tokio::test]

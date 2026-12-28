@@ -92,9 +92,8 @@ to a run owned by the agent API.
 Keep the Rust service bound to loopback or a private network. Configure the
 same-origin production reverse proxy to send `/api/user/*` to port `3002` before
 the general `/api/` compiler route. An Nginx location fragment is provided in
-[`deploy/nginx-user-api.conf`](deploy/nginx-user-api.conf). Keep the existing
-`/api/chat`, `/api/agent/*`, and `/api/health` routes pointed at the agent API,
-and `/api/compile` pointed at the compiler.
+[`deploy/nginx-user-api.conf`](deploy/nginx-user-api.conf). Keep `/api/agent/*`
+pointed at the agent API and `/api/compile` pointed at the compiler.
 
 This initial deployment is single-user and does not add authentication. Do not
 expose the user service directly to an untrusted network; add authentication and
