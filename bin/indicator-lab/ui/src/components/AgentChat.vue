@@ -89,6 +89,7 @@ const diffReview = ref<DiffReview | null>(null)
 const diffReviewError = ref('')
 const isMarkdownArtifactDrawerOpen = ref(false)
 const markdownArtifact = ref<MarkdownArtifact | null>(null)
+const markdownArtifactTrigger = ref<HTMLElement | null>(null)
 const isStreaming = ref(false)
 const isStopping = ref(false)
 const isStopAvailable = ref(false)
@@ -395,6 +396,7 @@ async function restoreChat(chat: ChatSummary): Promise<void> {
 function activateChat(chat: ChatRecord): void {
   isMarkdownArtifactDrawerOpen.value = false
   markdownArtifact.value = null
+  markdownArtifactTrigger.value = null
   activeChatId.value = chat.id
   chatRevision = chat.revision
   messages.value = [...chat.messages]
@@ -1415,8 +1417,19 @@ function handleSessionBlockAction(
 }
 
 function openMarkdownArtifact(artifact: MarkdownArtifact): void {
+  const activeElement = document.activeElement
+  markdownArtifactTrigger.value =
+    activeElement instanceof HTMLElement ? activeElement : null
+  markdownArtifactTrigger.value?.blur()
   markdownArtifact.value = artifact
   isMarkdownArtifactDrawerOpen.value = true
+}
+
+function restoreMarkdownArtifactFocus(): void {
+  const trigger = markdownArtifactTrigger.value
+  markdownArtifactTrigger.value = null
+
+  if (trigger?.isConnected) trigger.focus()
 }
 
 function openDiffReview(
@@ -1907,6 +1920,7 @@ function getProgressStageLabel(stage: string): string {
       :title="markdownArtifact?.title ?? 'Markdown artifact'"
       :content="markdownArtifact?.content ?? ''"
       :path="markdownArtifact?.path"
+      @after-leave="restoreMarkdownArtifactFocus"
     />
 
     <UModal

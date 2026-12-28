@@ -10,6 +10,9 @@ const props = defineProps<{
 }>()
 
 const open = defineModel<boolean>('open', { required: true })
+const emit = defineEmits<{
+  afterLeave: []
+}>()
 
 const renderedMarkdown = computed(() =>
   DOMPurify.sanitize(marked.parse(props.content, { async: false }), {
@@ -29,6 +32,7 @@ const renderedMarkdown = computed(() =>
     :title="title"
     description="Rendered Markdown artifact."
     :ui="{ content: 'markdown-artifact-drawer-content' }"
+    @after:leave="emit('afterLeave')"
   >
     <template #body>
       <div class="markdown-artifact-drawer-body">
