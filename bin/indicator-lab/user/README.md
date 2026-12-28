@@ -23,22 +23,27 @@ cp -n bin/indicator-lab/user/.env.example bin/indicator-lab/user/.env
 cargo run --manifest-path bin/indicator-lab/user/Cargo.toml -- bootstrap
 ```
 
-Bootstrap uses `INDICATOR_LAB_ADMIN_DATABASE_URL` only to create the separate
-`indicator_lab` database and least-privilege `indicator_lab_app` role. It retries
-PostgreSQL connections for up to 60 seconds and supports an already-initialized
-data volume. `INDICATOR_LAB_DATABASE_PASSWORD` sets the application role's
-password.
+Bootstrap uses `INDICATOR_LAB_ADMIN_DATABASE_URL` to provision the
+least-privilege `indicator_lab_app` role and the `indicator_lab` schema inside the
+existing `backtest` database. The application role receives access to that
+schema, but not permission to create databases. Bootstrap retries PostgreSQL
+connections for up to 60 seconds and supports an already-initialized data
+volume. `INDICATOR_LAB_DATABASE_PASSWORD` sets the application role's password.
 
 ```sh
 cargo run --manifest-path bin/indicator-lab/user/Cargo.toml -- serve
 ```
 
-When `DATABASE_URL` is omitted, the service connects locally to
-`indicator_lab` as `indicator_lab_app`, using the password from
-`INDICATOR_LAB_DATABASE_PASSWORD`. Set `DATABASE_URL` in `.env` to override the
-complete connection string. The service applies its versioned SQL migrations
-before opening its HTTP listener. Do not use the development credentials in
+When `DATABASE_URL` is omitted, the service connects locally to the `backtest`
+database as `indicator_lab_app`, using the password from
+`INDICATOR_LAB_DATABASE_PASSWORD`. Indicator Lab tables are kept in the separate
+`indicator_lab` schema. Set `DATABASE_URL` in `.env` to override the complete
+connection string. The service applies its versioned SQL migrations before
+opening its HTTP listener. Do not use the development credentials in
 production; provide production secrets through the deployment environment.
+
+If you previously ran Indicator Lab against its own `indicator_lab` database,
+that database is left untouched; bootstrap does not move or delete its data.
 
 The service can be configured with:
 

@@ -81,5 +81,5 @@ fn database_options() -> Result<PgConnectOptions, Box<dyn std::error::Error>> {
         .port(port)
         .username("indicator_lab_app")
         .password(&password)
-        .database("indicator_lab"))
+        .database("backtest"))
 }

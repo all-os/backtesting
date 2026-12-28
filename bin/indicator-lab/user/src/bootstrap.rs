@@ -1,6 +1,7 @@
 use sqlx::{Connection, Executor, PgConnection, postgres::PgConnectOptions};
 
-const DATABASE_NAME: &str = "indicator_lab";
+const DATABASE_NAME: &str = "backtest";
+const SCHEMA_NAME: &str = "indicator_lab";
 const APPLICATION_ROLE: &str = "indicator_lab_app";
 
 pub async fn provision() -> Result<(), Box<dyn std::error::Error>> {
@@ -77,23 +78,8 @@ pub async fn provision() -> Result<(), Box<dyn std::error::Error>> {
     };
     connection.execute(role_sql.as_str()).await?;
 
-    let database_exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
-            .bind(DATABASE_NAME)
-            .fetch_one(&mut connection)
-            .await?;
-    if !database_exists {
-        let database_sql: String =
-            sqlx::query_scalar("SELECT format('CREATE DATABASE %I OWNER %I', $1, $2)")
-                .bind(DATABASE_NAME)
-                .bind(APPLICATION_ROLE)
-                .fetch_one(&mut connection)
-                .await?;
-        connection.execute(database_sql.as_str()).await?;
-    }
-
     let grant_sql: String = sqlx::query_scalar(
-        "SELECT format('GRANT CONNECT, CREATE, TEMPORARY ON DATABASE %I TO %I', $1, $2)",
+        "SELECT format('GRANT CONNECT, TEMPORARY ON DATABASE %I TO %I', $1, $2)",
     )
     .bind(DATABASE_NAME)
     .bind(APPLICATION_ROLE)
@@ -109,22 +95,31 @@ pub async fn provision() -> Result<(), Box<dyn std::error::Error>> {
         PgConnection::connect_with(&target_options),
     )
     .await
-    .map_err(|_| "timed out connecting to the indicator_lab database")?
-    .map_err(|error| format!("could not connect to the indicator_lab database: {error}"))?;
+    .map_err(|_| "timed out connecting to the backtest database")?
+    .map_err(|error| format!("could not connect to the backtest database: {error}"))?;
     let schema_sql: String = sqlx::query_scalar(
         "SELECT format(
             'CREATE SCHEMA IF NOT EXISTS %I AUTHORIZATION %I',
             $1, $2
         )",
     )
-    .bind(DATABASE_NAME)
+    .bind(SCHEMA_NAME)
     .bind(APPLICATION_ROLE)
     .fetch_one(&mut target_connection)
     .await?;
     target_connection.execute(schema_sql.as_str()).await?;
+
+    let schema_owner_sql: String =
+        sqlx::query_scalar("SELECT format('ALTER SCHEMA %I OWNER TO %I', $1, $2)")
+            .bind(SCHEMA_NAME)
+            .bind(APPLICATION_ROLE)
+            .fetch_one(&mut target_connection)
+            .await?;
+    target_connection.execute(schema_owner_sql.as_str()).await?;
+
     let schema_grant_sql: String =
         sqlx::query_scalar("SELECT format('GRANT USAGE, CREATE ON SCHEMA %I TO %I', $1, $2)")
-            .bind(DATABASE_NAME)
+            .bind(SCHEMA_NAME)
             .bind(APPLICATION_ROLE)
             .fetch_one(&mut target_connection)
             .await?;
@@ -138,13 +133,13 @@ pub async fn provision() -> Result<(), Box<dyn std::error::Error>> {
     )
     .bind(APPLICATION_ROLE)
     .bind(DATABASE_NAME)
-    .bind(DATABASE_NAME)
+    .bind(SCHEMA_NAME)
     .fetch_one(&mut target_connection)
     .await?;
     target_connection.execute(search_path_sql.as_str()).await?;
 
     eprintln!(
-        "[indicator-user-service] database {DATABASE_NAME} and application role {APPLICATION_ROLE} are provisioned"
+        "[indicator-user-service] schema {SCHEMA_NAME} in database {DATABASE_NAME} and application role {APPLICATION_ROLE} are provisioned"
     );
     Ok(())
 }
