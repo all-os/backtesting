@@ -118,6 +118,7 @@ function confirmReplace(): void {
     <template #footer>
       <div class="diff-review-drawer-actions">
         <UButton
+          class="diff-review-drawer-download"
           color="neutral"
           variant="ghost"
           icon="i-lucide-download"
@@ -271,6 +272,10 @@ function confirmReplace(): void {
 .diff-review-drawer-actions {
   justify-content: flex-end;
   width: 100%;
+}
+
+.diff-review-drawer-download {
+  margin-right: auto;
 }
 
 @media (max-width: 560px) {
