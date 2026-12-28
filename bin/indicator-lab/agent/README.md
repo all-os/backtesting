@@ -2,7 +2,8 @@
 
 Rust AI agent with two workflows: Prototype creates a new indicator from a
 natural-language request, while the web UI's Quick Edit mode makes a focused
-change to a standalone `contract.ts`. Prototype remains the default for CLI runs.
+change to a standalone `contract.ts`. Prototype is the default mode for UI
+requests.
 
 ## Requirements
 
@@ -180,9 +181,9 @@ does not assign special meaning to specific stage or event names. Events with
 `elapsed_ms`/`duration_ms` are displayed as spans; to pair a start and end event,
 provide `span_id` and `phase` with the values `start` and `end`.
 
-For CLI runs, no interface is shown while the agent runs. After completion, open
-`sessions/<session_id>/timeline.html` in a browser to view the generated timeline
-with an embedded copy of the `session.json` data, without a server or file picker.
+After a run, open `sessions/<session_id>/timeline.html` in a browser to inspect
+the generated timeline with an embedded copy of the `session.json` data, without
+a file picker.
 
 ## UI chat
 
@@ -244,30 +245,21 @@ never offered for application. Review the before/after diff, then explicitly
 apply the result (only while the editor still matches the submitted snapshot) or
 download it.
 
-## Usage
+## Workflow
 
-```sh
-cargo run -- "Create an RSI with a configurable period of 14 using closing prices."
-```
-
-You can also enter the prompt through standard input:
-
-```sh
-cargo run
-```
-
-The `master` routes requests through `Interpreter`, which can reject requests
-that are not sufficiently specified indicator requests. If the request contains
-indicator source code, `BabelAgent` translates its calculations and passes that
-translation as context. `specIndicator` creates and saves a complete Markdown
-specification. `master` dispatches to `specBuilder`, which uses the OpenCode
-Server API to create the indicator implementation, visual module, and tests in
-the session's `indicator/` directory. After `specBuilder` succeeds, `master`
-dispatches to `contractBuilder`. It uses OpenCode and the
-`open-charts-generator` skill to combine the indicator and visual behavior into
-`contract.ts`, then validates that contract with `/compiler`. UI requests report
-the current workflow stages, including contract validation and correction.
-Successful UI requests return the compiler-validated contract to the chat; the
-generated implementation and tests are not run by the workflow.
+Prototype is the default mode for UI chat requests. The `master` routes requests
+through `Interpreter`, which can reject requests that are not sufficiently
+specified indicator requests. If the request contains indicator source code,
+`BabelAgent` translates its calculations and passes that translation as context.
+`specIndicator` creates and saves a complete Markdown specification. `master`
+dispatches to `specBuilder`, which uses the OpenCode Server API to create the
+indicator implementation, visual module, and tests in the session's `indicator/`
+directory. After `specBuilder` succeeds, `master` dispatches to
+`contractBuilder`. It uses OpenCode and the `open-charts-generator` skill to
+combine the indicator and visual behavior into `contract.ts`, then validates
+that contract with `/compiler`. UI requests report workflow stages, including
+contract validation and correction, and successful requests return the
+compiler-validated contract to the chat. The generated implementation and tests
+are not run by the workflow.
 
 GNU GPL V3.0 only.
