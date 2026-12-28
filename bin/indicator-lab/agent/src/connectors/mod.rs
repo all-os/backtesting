@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const MAX_RESPONSE_BYTES: usize = 1_048_576;
+const MAX_RESPONSE_BYTES: usize = 3 * 1_048_576;
 
 pub(crate) fn env_string(name: &str, default: &str) -> Result<String> {
     match env::var(name) {
