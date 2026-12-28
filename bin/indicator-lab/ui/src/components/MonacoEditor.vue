@@ -164,10 +164,6 @@ onBeforeUnmount(() => {
       aria-label="Choose a TypeScript contract file"
       @change="importFile"
     >
-    <header class="panel-header">
-      <span class="file-indicator" aria-hidden="true"></span>
-      <h1>Editor</h1>
-    </header>
     <div ref="editorElement" class="editor-surface"></div>
     <footer
       v-if="status || errors.length > 0 || fileImportError"
@@ -195,32 +191,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
   border-right: 1px solid var(--border-subtle);
   background: var(--workspace-background);
-}
-
-.panel-header {
-  display: flex;
-  height: var(--panel-header-height);
-  flex: 0 0 var(--panel-header-height);
-  align-items: center;
-  gap: 10px;
-  padding: 0 18px;
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-raised);
-  color: var(--text-primary);
-}
-
-.panel-header h1 {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.file-indicator {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 8px rgb(196 199 204 / 28%);
 }
 
 .editor-surface {
