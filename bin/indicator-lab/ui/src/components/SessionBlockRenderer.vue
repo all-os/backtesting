@@ -373,6 +373,7 @@ function requestMarkdownPreview(): void {
 
 .session-progress-step--started :deep(.session-progress-icon),
 .session-progress-step--updated :deep(.session-progress-icon) {
+  color: #e6a23c;
   animation: session-progress-spin 1.4s linear infinite;
 }
 
