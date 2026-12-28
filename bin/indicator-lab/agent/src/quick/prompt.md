@@ -9,6 +9,10 @@ Preserve unrelated calculations, chart behavior, identifiers, parameters, and in
 Do not redesign or regenerate the contract. Preserve its existing `run` entry point,
 provided chart context, and standalone compiler requirements. Only `zod` may be imported;
 do not add local-file, Node.js, or unavailable runtime dependencies.
+Every contract must return `schemaVersion: 1`, a named `outputs` map of aligned per-bar
+series, and a `visual` field containing a `ChartDocument` or `null`. Keep semantic output
+keys separate from chart and primitive IDs; outputs do not have to be plotted. Do not retain
+or add a bare-`ChartDocument` compatibility path.
 
 Read `contract.input.ts` and the relevant `open-charts-generator` chart API guidance.
 If `contract.ts` already exists, read it and preserve the requested edit while correcting

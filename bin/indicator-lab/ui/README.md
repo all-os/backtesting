@@ -47,10 +47,18 @@ npm --prefix ui run dev
 ```
 
 The compiler serves the complete contract source in `compiler/index.ts`. A
-contract must export `run({ ohlcvData, ChartGenerator })` and return a
-`ChartDocument`, normally from `chart.build()`. The agent writes unified
-contracts to `sessions/<session_id>/indicator/contract.ts` and validates them
-through the compiler's stdin entry point.
+contract must export `run({ ohlcvData, ChartGenerator })` and return an
+`IndicatorContractResult` with `schemaVersion: 1`, named per-bar `outputs`, and
+`visual`, which is either a `ChartDocument` from `chart.build()` or `null`.
+Output keys must match `^[A-Za-z][A-Za-z0-9_]*$`; each series must align with
+the input bars and contain only finite numbers or `null`. A bare
+`ChartDocument` is rejected; there is no legacy adapter. The editor retains the
+complete result and passes only `result.visual` to the chart preview. Calculation
+outputs remain separate from visual series and primitive IDs.
+
+The agent writes unified contracts to
+`sessions/<session_id>/indicator/contract.ts` and validates them through the
+compiler's stdin entry point.
 
 Run the compiler tests with:
 

@@ -73,6 +73,17 @@ export function run({ ohlcvData, ChartGenerator }) {
   const chartTimes = ohlcvData.map((bar) => bar.time);
 
   const macdOutput = MACD(ohlcvData.map((bar) => bar.close));
+  const macdSeries = {
+    macd: macdOutput.macd.map((value) =>
+      Number.isFinite(value) ? value : null,
+    ),
+    signal: macdOutput.signal.map((value) =>
+      Number.isFinite(value) ? value : null,
+    ),
+    histogram: macdOutput.histogram.map((value) =>
+      Number.isFinite(value) ? value : null,
+    ),
+  };
 
   const chart = new ChartGenerator();
 
@@ -81,17 +92,17 @@ export function run({ ohlcvData, ChartGenerator }) {
     title: "MACD",
     timeline: chartTimes,
   });
-  chart2.line(macdOutput.macd, {
+  chart2.line(macdSeries.macd, {
     id: "macd-line",
     label: "MACD",
     color: "white",
   });
-  chart2.line(macdOutput.signal, {
+  chart2.line(macdSeries.signal, {
     id: "signal-line",
     label: "Signal",
     color: "yellow",
   });
-  chart2.histogram(macdOutput.histogram, {
+  chart2.histogram(macdSeries.histogram, {
     id: "histogram",
     label: "Histogram",
     color: "purple",
@@ -126,6 +137,14 @@ export function run({ ohlcvData, ChartGenerator }) {
     }
   });
 
-  return chart.build();
+  return {
+    schemaVersion: 1 as const,
+    outputs: {
+      macd: { kind: "series" as const, values: macdSeries.macd },
+      signal: { kind: "series" as const, values: macdSeries.signal },
+      histogram: { kind: "series" as const, values: macdSeries.histogram },
+    },
+    visual: chart.build(),
+  };
 }
 

@@ -14,7 +14,7 @@ struct CompilerResponse {
     ok: bool,
     #[serde(default)]
     errors: Vec<String>,
-    document: Option<Value>,
+    result: Option<Value>,
 }
 
 pub(crate) enum CompilerOutcome {
@@ -102,17 +102,69 @@ pub(crate) async fn compile_contract(
     let response: CompilerResponse =
         serde_json::from_slice(&output.stdout).context("/compiler returned an invalid response")?;
     if response.ok {
-        let document = response
-            .document
+        let result = response
+            .result
             .as_ref()
-            .context("/compiler reported success without returning a ChartDocument")?;
-        if !is_chart_document(document) {
-            bail!("/compiler reported success with an invalid ChartDocument");
+            .context("/compiler reported success without returning an IndicatorContractResult")?;
+        if !is_indicator_contract_result(result) {
+            bail!("/compiler reported success with an invalid IndicatorContractResult");
         }
         Ok(CompilerOutcome::Valid)
     } else {
         Ok(CompilerOutcome::Invalid(response.errors))
     }
+}
+
+fn is_indicator_contract_result(value: &Value) -> bool {
+    let Some(result) = value.as_object() else {
+        return false;
+    };
+    if result.len() != 3 || result.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
+        return false;
+    }
+
+    let Some(outputs) = result.get("outputs").and_then(Value::as_object) else {
+        return false;
+    };
+    let mut output_length = None;
+    for (name, output) in outputs {
+        if !is_output_key(name) {
+            return false;
+        }
+        let Some(output) = output.as_object() else {
+            return false;
+        };
+        if output.len() != 2 || output.get("kind").and_then(Value::as_str) != Some("series") {
+            return false;
+        }
+        let Some(values) = output.get("values").and_then(Value::as_array) else {
+            return false;
+        };
+        if !values
+            .iter()
+            .all(|value| value.is_null() || value.as_f64().is_some_and(|number| number.is_finite()))
+        {
+            return false;
+        }
+        if output_length.is_some_and(|length| length != values.len()) {
+            return false;
+        }
+        output_length = Some(values.len());
+    }
+
+    match result.get("visual") {
+        Some(Value::Null) => true,
+        Some(visual) => is_chart_document(visual),
+        None => false,
+    }
+}
+
+fn is_output_key(value: &str) -> bool {
+    let mut characters = value.chars();
+    characters
+        .next()
+        .is_some_and(|character| character.is_ascii_alphabetic())
+        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
 fn is_chart_document(value: &Value) -> bool {
@@ -181,15 +233,44 @@ mod tests {
     }
 
     #[test]
-    fn requires_a_chart_document_on_compiler_success() {
-        assert!(is_chart_document(&serde_json::json!({
+    fn requires_a_composite_result_on_compiler_success() {
+        assert!(is_indicator_contract_result(&serde_json::json!({
             "schemaVersion": 1,
-            "charts": [{"id": "chart", "series": []}]
+            "outputs": {
+                "macd": {"kind": "series", "values": [null, 1.0]},
+                "signal": {"kind": "series", "values": [null, 0.5]}
+            },
+            "visual": {
+                "schemaVersion": 1,
+                "charts": [{"id": "chart", "series": []}]
+            }
         })));
-        assert!(!is_chart_document(&serde_json::json!({"ok": true})));
-        assert!(!is_chart_document(&serde_json::json!({
+        assert!(is_indicator_contract_result(&serde_json::json!({
             "schemaVersion": 1,
-            "charts": []
+            "outputs": {
+                "rsi": {"kind": "series", "values": [null, 50.0]}
+            },
+            "visual": null
+        })));
+        assert!(!is_indicator_contract_result(&serde_json::json!({
+            "ok": true,
+            "document": {
+                "schemaVersion": 1,
+                "charts": [{"id": "chart", "series": []}]
+            }
+        })));
+        assert!(!is_indicator_contract_result(&serde_json::json!({
+            "schemaVersion": 1,
+            "outputs": {"bad key": {"kind": "series", "values": [1.0]}},
+            "visual": null
+        })));
+        assert!(!is_indicator_contract_result(&serde_json::json!({
+            "schemaVersion": 1,
+            "outputs": {"rsi": {"kind": "series", "values": [1.0]}},
+            "visual": {
+                "schemaVersion": 1,
+                "charts": []
+            }
         })));
     }
 }

@@ -10,8 +10,19 @@ import {
 import MonacoEditor from './MonacoEditor.vue'
 import PreviewPane from './PreviewPane.vue'
 
+type IndicatorSeriesOutput = {
+  kind: 'series'
+  values: readonly (number | null)[]
+}
+
+type IndicatorContractResult = {
+  schemaVersion: 1
+  outputs: Readonly<Record<string, IndicatorSeriesOutput>>
+  visual: ChartDocument | null
+}
+
 type CompileResponse =
-  | { ok: true; document: ChartDocument }
+  | { ok: true; result: IndicatorContractResult }
   | { ok: false; errors: string[] }
 
 type SaveState = 'empty' | 'saved' | 'unsaved' | 'saving' | 'error' | 'conflict'
@@ -19,7 +30,7 @@ type ScriptDialogMode = 'create' | 'rename'
 
 const source = ref('')
 const quickEditApply = ref<{ source: string; id: number } | null>(null)
-const document = ref<ChartDocument | null>(null)
+const contractResult = ref<IndicatorContractResult | null>(null)
 const isCompiling = ref(false)
 const status = ref('Create a script to save source code to the server.')
 const errors = ref<string[]>([])
@@ -380,7 +391,7 @@ async function compile(): Promise<void> {
       return
     }
 
-    document.value = result.document
+    contractResult.value = result.result
     status.value = 'Compiled successfully.'
   } catch (error) {
     status.value = 'Could not compile the contract.'
@@ -562,7 +573,7 @@ function errorMessage(error: unknown): string {
       />
     </div>
     <PreviewPane
-      :document="document"
+      :document="contractResult?.visual ?? null"
       :source="source"
       @generated-source="source = $event"
       @apply-edit="applyQuickEditSource"

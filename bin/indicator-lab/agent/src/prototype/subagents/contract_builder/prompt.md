@@ -9,7 +9,9 @@ repository types and implementation.
 Read the provided specification and all relevant files in the implementation directory.
 Preserve the calculation behavior, parameters, null/gap alignment, output bindings, visual
 behavior, stable chart/series IDs, and intended timelines. Do not invent indicator behavior
-or silently omit a visual or output.
+or silently omit a declared calculation output or required visual behavior. Keep calculation
+outputs separate from the visual document: visual IDs are not output keys, and an output does
+not need to be plotted.
 
 Write only `contract.ts` at the root of the provided implementation directory. The file must
 contain both the calculation and chart-generation logic. Do not import or depend on the
@@ -21,7 +23,13 @@ The compiler contract is:
   `export function run({ ChartGenerator, ohlcvData }) { ... }` so the compiler can provide
   strict context types.
 - The context provides `ChartGenerator` and read-only OHLCV `ohlcvData`.
-- Return a complete `ChartDocument`, normally by returning `generator.build()`.
+- Return an `IndicatorContractResult` with `schemaVersion: 1`, a named `outputs` map, and a
+  `visual` field that is a complete `ChartDocument` (normally `generator.build()`) or `null`
+  when the specification has no visual document.
+- Return every declared numeric calculation series in `outputs` under a stable key matching
+  `^[A-Za-z][A-Za-z0-9_]*$`. Each series must have exactly one value per input bar; use finite
+  numbers or `null` for warm-up periods and calculation gaps. Do not infer outputs from chart
+  primitives, and do not add supporting visual elements as calculation outputs.
 - The only permitted import is `import { z } from "zod"`; do not import from `open-charts`,
   Node built-ins, or local files. The chart API and market data are provided by the context.
 - Align every chart series with its chart timeline and use public `ChartGenerator` methods.

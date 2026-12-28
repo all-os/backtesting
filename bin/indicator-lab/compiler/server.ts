@@ -73,7 +73,7 @@ async function handleRequest(
     });
     if (result.ok) {
       console.info(
-        `[server:${requestId}] Compilation succeeded; returning the chart document.`,
+        `[server:${requestId}] Compilation succeeded; returning the composite indicator result.`,
       );
     } else {
       console.info(

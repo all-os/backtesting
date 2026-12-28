@@ -19,7 +19,13 @@ const renderError = ref<string | null>(null)
 let client: ChartClient | undefined
 
 function applyDocument(document: ChartDocument | null): void {
-  if (!document || !previewElement.value) return
+  if (!previewElement.value) return
+  if (!document) {
+    client?.destroy()
+    client = undefined
+    renderError.value = null
+    return
+  }
 
   try {
     if (!client) {
@@ -63,7 +69,7 @@ onBeforeUnmount(() => client?.destroy())
             Preview failed: {{ renderError }}
           </p>
           <p v-else-if="!document" class="preview-placeholder">
-            Run the contract to see its chart output.
+            No visual document is available for preview.
           </p>
         </div>
       </section>

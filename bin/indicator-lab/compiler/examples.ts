@@ -1,6 +1,11 @@
 import { z } from "zod";
-import { createOHLCV } from "./utils";
+import { createOHLCV } from "./utils.js";
 import { ChartGenerator } from "open-charts";
+import type { IndicatorContractResult } from "./core/types.js";
+export type {
+  IndicatorContractResult,
+  IndicatorSeriesOutput,
+} from "./core/types.js";
 export { ChartBuilder, ChartGenerator } from "open-charts";
 export type {
   CandleOptions,
@@ -280,6 +285,17 @@ const ema20Output = EMA(
 ).map((value) => (Number.isFinite(value) ? value : null));
 
 const macdOutput = MACD(ohlcvData.map((bar) => bar.close));
+const macdSeries = {
+  macd: macdOutput.macd.map((value) =>
+    Number.isFinite(value) ? value : null,
+  ),
+  signal: macdOutput.signal.map((value) =>
+    Number.isFinite(value) ? value : null,
+  ),
+  histogram: macdOutput.histogram.map((value) =>
+    Number.isFinite(value) ? value : null,
+  ),
+};
 
 // Each update creates a complete serializable snapshot; primitives never
 // mutate the input arrays, and the frontend owns projection and interaction.
@@ -339,18 +355,18 @@ const chart2 = engine.createChart({
   title: "MACD",
   timeline: chartTimes,
 });
-chart2.line(macdOutput.macd, {
+chart2.line(macdSeries.macd, {
   id: "macd-line",
   label: "MACD",
   color: "white",
 });
-chart2.line(macdOutput.signal, {
+chart2.line(macdSeries.signal, {
   id: "signal-line",
   label: "Signal",
   color: "yellow",
 });
 chart2.histogram(
-  macdOutput.histogram,
+  macdSeries.histogram,
   {
     id: "histogram",
     label: "Histogram",
@@ -388,5 +404,15 @@ chart2.histogram(
   },
 );
 
-export const JSONInstructions = engine.build();
+export const JSONInstructions: IndicatorContractResult = {
+  schemaVersion: 1,
+  outputs: {
+    ema55: { kind: "series", values: emaOutput },
+    ema200: { kind: "series", values: ema20Output },
+    macd: { kind: "series", values: macdSeries.macd },
+    signal: { kind: "series", values: macdSeries.signal },
+    histogram: { kind: "series", values: macdSeries.histogram },
+  },
+  visual: engine.build(),
+};
 

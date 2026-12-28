@@ -48,6 +48,7 @@ return {
 ```
 
 `outputs` is a named map because indicators may expose multiple outputs, as MACD does. Names such as `rsi` and `macd` are stable semantic keys for strategies. They are distinct from chart and primitive IDs such as `rsi_pane` and `rsi_line`.
+Output keys must be identifiers matching `^[A-Za-z][A-Za-z0-9_]*$`; they begin with an ASCII letter and contain only ASCII letters, digits, or underscores.
 
 The initial output kind covers per-bar numeric series. If the system needs scalar, event, or other output forms, add explicit tagged variants to the output schema; do not represent them indirectly as chart primitives.
 
@@ -69,7 +70,7 @@ For the RSI example, `outputs.rsi` is the calculated series. The 30 and 70 `pric
 2. Change the required `run(context)` return type from `ChartDocument` to `IndicatorContractResult`.
 3. Replace chart-document-only validation with strict composite-result validation:
    - Require the new schema version, an outputs map, and a `visual` field.
-   - Validate output keys, supported output kinds, numeric/null values, and alignment with `ohlcvData`.
+   - Validate output keys using the identifier rule above, supported output kinds, numeric/null values, and alignment with `ohlcvData`.
    - Validate `visual` as `null` or a valid `ChartDocument`, including its existing series and timeline checks.
 4. Update the compiler success response to return the composite result, for example:
 

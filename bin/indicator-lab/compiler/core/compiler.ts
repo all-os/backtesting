@@ -6,6 +6,7 @@ import { createOHLCV } from "../utils.js";
 import type {
   ContractContext,
   CompileResponse,
+  IndicatorContractResult,
   SourceValidationResponse,
 } from "./types.js";
 
@@ -29,7 +30,9 @@ const SERIES_TYPES = new Set([
 ]);
 
 type ContractModule = {
-  run?: (context: ContractContext) => ChartDocument | Promise<ChartDocument>;
+  run?: (
+    context: ContractContext,
+  ) => IndicatorContractResult | Promise<IndicatorContractResult>;
 };
 
 export interface CompileOptions {
@@ -135,22 +138,26 @@ export async function compileContract(
     const result = await contract.run(
       Object.freeze({ ChartGenerator, ohlcvData }),
     );
-    log(options, "Contract execution completed. Validating the chart document.");
+    log(options, "Contract execution completed. Validating the composite result.");
 
-    const document = validateChartDocument(result);
-    validateChartTimelines(document);
-    const seriesCount = document.charts.reduce(
-      (total, chart) => total + chart.series.length,
-      0,
+    const validatedResult = validateIndicatorContractResult(
+      result,
+      ohlcvData.length,
     );
+    const visualChartCount = validatedResult.visual?.charts.length ?? 0;
+    const visualSeriesCount =
+      validatedResult.visual?.charts.reduce(
+        (total, chart) => total + chart.series.length,
+        0,
+      ) ?? 0;
     log(
       options,
-      `Validation succeeded (${document.charts.length} chart(s), ${seriesCount} series).`,
+      `Validation succeeded (${Object.keys(validatedResult.outputs).length} output(s), ${visualChartCount} visual chart(s), ${visualSeriesCount} visual series).`,
     );
 
     return {
       ok: true,
-      document,
+      result: validatedResult,
     };
   } catch (error) {
     return failure(errorMessage(error), options);
@@ -238,13 +245,98 @@ export function validateCalculationModule(source: string): SourceValidationRespo
     : { ok: true };
 }
 
-function validateChartDocument(value: unknown): ChartDocument {
-  const serialized = JSON.stringify(value);
-  if (serialized === undefined) {
-    throw new TypeError("Contract must return a JSON-serializable ChartDocument.");
+function validateIndicatorContractResult(
+  value: unknown,
+  barCount: number,
+): IndicatorContractResult {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ["schemaVersion", "outputs", "visual"]) ||
+    value.schemaVersion !== 1
+  ) {
+    throw new TypeError(
+      "Contract must return an IndicatorContractResult with schemaVersion 1, outputs, and visual.",
+    );
+  }
+  validateOutputs(value.outputs, barCount);
+
+  if (value.visual === undefined) {
+    throw new TypeError("IndicatorContractResult.visual must be present.");
   }
 
-  const document: unknown = JSON.parse(serialized);
+  const serialized = JSON.stringify(value);
+  if (serialized === undefined) {
+    throw new TypeError(
+      "Contract must return a JSON-serializable IndicatorContractResult.",
+    );
+  }
+
+  const parsed: unknown = JSON.parse(serialized);
+  if (
+    !isRecord(parsed) ||
+    !hasExactKeys(parsed, ["schemaVersion", "outputs", "visual"]) ||
+    parsed.schemaVersion !== 1 ||
+    !isRecord(parsed.outputs) ||
+    parsed.visual === undefined
+  ) {
+    throw new TypeError("Contract result is not a valid JSON object.");
+  }
+  validateOutputs(parsed.outputs, barCount);
+  const visual = parsed.visual;
+  if (visual === null) {
+    return parsed as unknown as IndicatorContractResult;
+  }
+
+  const document = validateChartDocument(visual);
+  validateChartTimelines(document);
+  return {
+    schemaVersion: 1,
+    outputs: parsed.outputs as IndicatorContractResult["outputs"],
+    visual: document,
+  };
+}
+
+function validateOutputs(
+  outputs: unknown,
+  barCount: number,
+): asserts outputs is Record<string, unknown> {
+  if (!isRecord(outputs)) {
+    throw new TypeError("IndicatorContractResult.outputs must be an object.");
+  }
+
+  for (const [name, output] of Object.entries(outputs)) {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) {
+      throw new TypeError(
+        `Output key '${name}' is invalid; use a stable identifier beginning with a letter.`,
+      );
+    }
+    if (
+      !isRecord(output) ||
+      !hasExactKeys(output, ["kind", "values"]) ||
+      output.kind !== "series" ||
+      !Array.isArray(output.values)
+    ) {
+      throw new TypeError(
+        `Output '${name}' must be a series output with a values array.`,
+      );
+    }
+    if (output.values.length !== barCount) {
+      throw new TypeError(
+        `Output '${name}' has ${output.values.length} values; expected ${barCount} values aligned with ohlcvData.`,
+      );
+    }
+    for (const [index, item] of output.values.entries()) {
+      if (item !== null && !isFiniteNumber(item)) {
+        throw new TypeError(
+          `Output '${name}' has a non-finite or invalid value at index ${index}; use null for gaps.`,
+        );
+      }
+    }
+  }
+}
+
+function validateChartDocument(value: unknown): ChartDocument {
+  const document: unknown = value;
   if (!isRecord(document) || document.schemaVersion !== 1) {
     throw new TypeError("Contract must return a ChartDocument with schemaVersion 1.");
   }
@@ -420,9 +512,17 @@ function typeCheckContract(source: string, sourceFile: ts.SourceFile): string[] 
   const checkSource = `${typedSource}
 
 type __ContractContext = import("./types.js").ContractContext;
+type __IndicatorContractResult = import("./types.js").IndicatorContractResult;
+type __ContractRunResult = Omit<__IndicatorContractResult, "schemaVersion" | "outputs"> & {
+  schemaVersion: number;
+  outputs: Readonly<Record<string, {
+    kind: string;
+    values: readonly (number | null)[];
+  }>>;
+};
 const __checkedRun: (
   context: __ContractContext,
-) => import("open-charts").ChartDocument | Promise<import("open-charts").ChartDocument> = run;
+) => __ContractRunResult | Promise<__ContractRunResult> = run;
 `;
   const checkFileName = resolve(COMPILER_DIRECTORY, "__contract_check__.ts");
   const compilerOptions: ts.CompilerOptions = {
@@ -594,6 +694,17 @@ function formatDiagnostic(diagnostic: ts.Diagnostic): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasExactKeys(
+  value: Record<string, unknown>,
+  expectedKeys: readonly string[],
+): boolean {
+  const actualKeys = Object.keys(value);
+  return (
+    actualKeys.length === expectedKeys.length &&
+    expectedKeys.every((key) => Object.hasOwn(value, key))
+  );
 }
 
 function isFiniteNumber(value: unknown): value is number {

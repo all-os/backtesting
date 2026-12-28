@@ -5,9 +5,20 @@ export interface ContractContext {
   readonly ohlcvData: readonly OHLCV[];
 }
 
+export interface IndicatorSeriesOutput {
+  readonly kind: "series";
+  readonly values: readonly (number | null)[];
+}
+
+export interface IndicatorContractResult {
+  readonly schemaVersion: 1;
+  readonly outputs: Readonly<Record<string, IndicatorSeriesOutput>>;
+  readonly visual: ChartDocument | null;
+}
+
 export interface CompileSuccess {
   ok: true;
-  document: ChartDocument;
+  result: IndicatorContractResult;
 }
 
 export interface CompileFailure {
