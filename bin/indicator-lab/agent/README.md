@@ -276,4 +276,14 @@ contract validation and correction, and successful requests return the
 compiler-validated contract to the chat. The generated implementation and tests
 are not run by the workflow.
 
+Use the UI Stop action or press Ctrl+C in the terminal to cancel a running
+workflow. Cancellation asks OpenCode to interrupt the active session and waits
+up to 25 seconds (5 seconds to deliver the stop command and 20 seconds for
+completion) for the worker to finish and save its result. While a workflow is
+running, private checkpoints under `sessions/.inflight/` retain its workflow
+events and OpenCode session ID; successful final persistence removes that
+checkpoint. A forced kill such as `SIGKILL` cannot run cleanup, so a remaining
+checkpoint indicates an unfinished workflow and may identify an OpenCode
+session that is still active on a separately hosted server.
+
 GNU GPL V3.0 only.

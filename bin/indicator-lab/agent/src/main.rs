@@ -99,11 +99,27 @@ async fn main() -> Result<()> {
         None,
         None,
     );
+    if let Err(error) = session.checkpoint() {
+        eprintln!("[indicator-agent] could not save initial session checkpoint: {error}");
+    }
+    // Keep this future alive while interrupt_active talks to a managed OpenCode
+    // server. Dropping it first would stop that server before the interrupt call.
+    let mut run_future = Box::pin(run(
+        &session,
+        request_mode,
+        prompt,
+        contract_source,
+        &conversation_context,
+        true,
+        &session_control,
+    ));
+    let mut interruption_confirmed = true;
     let result = tokio::select! {
         biased;
-        _ = wait_for_stop(&mut stop_receiver) => {
+        _ = wait_for_cancellation(&mut stop_receiver) => {
             match session_control.interrupt_active().await {
                 Ok(Some(interrupt)) => {
+                    interruption_confirmed = interrupt.interrupted;
                     let detail = format!(
                         "session_id={}, interrupted={}",
                         interrupt.session_id, interrupt.interrupted
@@ -123,6 +139,7 @@ async fn main() -> Result<()> {
                     eprintln!("[indicator-agent] no active OpenCode session needed interruption");
                 }
                 Err(error) => {
+                    interruption_confirmed = false;
                     eprintln!(
                         "[indicator-agent] OpenCode interrupt failed; continuing cancellation: {error:#}"
                     );
@@ -149,18 +166,12 @@ async fn main() -> Result<()> {
             session.record("request", "cancelled", None, None, None, None, None);
             Ok(workflow::RunOutcome::Cancelled)
         }
-        result = run(
-            &session,
-            request_mode,
-            prompt,
-            contract_source,
-            &conversation_context,
-            true,
-            &session_control,
-        ) => result,
+        result = &mut run_future => result,
     };
+    drop(run_future);
     let status = match &result {
-        Ok(workflow::RunOutcome::Cancelled) => "cancelled",
+        Ok(workflow::RunOutcome::Cancelled) if interruption_confirmed => "cancelled",
+        Ok(workflow::RunOutcome::Cancelled) => "interrupted",
         Ok(workflow::RunOutcome::Rejected { .. }) => "rejected",
         Ok(workflow::RunOutcome::Blocked { .. }) => "blocked",
         Ok(workflow::RunOutcome::ContractCreated { .. }) => "succeeded",
@@ -277,12 +288,32 @@ async fn main() -> Result<()> {
     result.map(|_| ())
 }
 
-async fn wait_for_stop(receiver: &mut watch::Receiver<bool>) {
+async fn wait_for_cancellation(receiver: &mut watch::Receiver<bool>) {
+    let signal = tokio::signal::ctrl_c();
+    tokio::pin!(signal);
+    let mut signal_available = true;
+    let mut stop_channel_open = true;
     loop {
         if *receiver.borrow_and_update() {
             return;
         }
-        if receiver.changed().await.is_err() {
+        tokio::select! {
+            changed = receiver.changed(), if stop_channel_open => {
+                if changed.is_err() {
+                    stop_channel_open = false;
+                }
+            }
+            signal = &mut signal, if signal_available => {
+                match signal {
+                    Ok(()) => return,
+                    Err(error) => {
+                        eprintln!("[indicator-agent] could not listen for Ctrl+C: {error}");
+                        signal_available = false;
+                    }
+                }
+            }
+        }
+        if !stop_channel_open && !signal_available {
             std::future::pending::<()>().await;
         }
     }
@@ -293,11 +324,11 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn wait_for_stop_completes_after_a_stop_command() {
+    async fn wait_for_cancellation_completes_after_a_stop_command() {
         let (sender, mut receiver) = watch::channel(false);
         sender.send(true).unwrap();
 
-        wait_for_stop(&mut receiver).await;
+        wait_for_cancellation(&mut receiver).await;
     }
 }
 

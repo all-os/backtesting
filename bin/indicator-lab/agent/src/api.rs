@@ -12,7 +12,7 @@ use axum::{
     },
     routing::{get, post},
 };
-use futures_util::stream;
+use futures_util::{future::join_all, stream};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -24,6 +24,7 @@ use tokio::{
     net::TcpListener,
     process::Command,
     sync::{Mutex, mpsc, oneshot, watch},
+    time::timeout,
 };
 
 const API_ADDRESS: &str = "127.0.0.1:3001";
@@ -32,14 +33,22 @@ const MAX_PROMPT_CHARACTERS: usize = 12_000;
 const MAX_CONVERSATION_CHARACTERS: usize = 60_000;
 const MAX_CONVERSATION_MESSAGES: usize = 100;
 const MAX_RETAINED_SESSIONS: usize = 100;
+const STOP_DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
+const STOP_COMPLETION_TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) const MAX_QUICK_EDIT_SOURCE_CHARACTERS: usize = 100_000;
 
 type StopAcknowledgement = oneshot::Sender<std::result::Result<(), String>>;
 
 #[derive(Clone)]
+struct ActiveRequestControl {
+    stop_sender: mpsc::UnboundedSender<StopAcknowledgement>,
+    completion: watch::Receiver<bool>,
+}
+
+#[derive(Clone)]
 struct ApiState {
     sessions_dir: PathBuf,
-    active_requests: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<StopAcknowledgement>>>>,
+    active_requests: Arc<Mutex<HashMap<String, ActiveRequestControl>>>,
     sessions: Arc<Mutex<HashMap<String, watch::Sender<SessionSnapshot>>>>,
 }
 
@@ -231,6 +240,11 @@ pub(crate) async fn serve() -> Result<()> {
     );
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
 
+    let state = ApiState {
+        sessions_dir: repo_root.join("sessions"),
+        active_requests: Arc::new(Mutex::new(HashMap::new())),
+        sessions: Arc::new(Mutex::new(HashMap::new())),
+    };
     let app = Router::new()
         .route(
             "/api/agent/health",
@@ -246,19 +260,40 @@ pub(crate) async fn serve() -> Result<()> {
             "/api/agent/sessions/{session_id}/timeline.html",
             get(session_timeline),
         )
-        .with_state(ApiState {
-            sessions_dir: repo_root.join("sessions"),
-            active_requests: Arc::new(Mutex::new(HashMap::new())),
-            sessions: Arc::new(Mutex::new(HashMap::new())),
-        });
+        .with_state(state.clone());
 
     let listener = TcpListener::bind(API_ADDRESS)
         .await
         .with_context(|| format!("could not bind the agent API to {API_ADDRESS}"))?;
     eprintln!("[indicator-agent] UI API listening at http://{API_ADDRESS}");
     axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal(state))
         .await
         .context("agent API server stopped unexpectedly")
+}
+
+async fn shutdown_signal(state: ApiState) {
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        eprintln!("[indicator-agent] could not listen for Ctrl+C: {error}");
+    } else {
+        eprintln!("[indicator-agent] Ctrl+C received; stopping active requests");
+    }
+
+    let active_requests = state
+        .active_requests
+        .lock()
+        .await
+        .values()
+        .cloned()
+        .collect::<Vec<_>>();
+    let results = join_all(active_requests.into_iter().map(stop_active_request)).await;
+    for result in results {
+        if let Err(error) = result {
+            eprintln!(
+                "[indicator-agent] graceful shutdown could not confirm a request stopped: {error}"
+            );
+        }
+    }
 }
 
 async fn agent_ui_manifest() -> Json<session_view::AgentUiManifest> {
@@ -390,6 +425,7 @@ async fn generate_indicator(
         ));
     }
     let (stop_sender, mut stop_receiver) = mpsc::unbounded_channel::<StopAcknowledgement>();
+    let (completion_sender, completion_receiver) = watch::channel(false);
     let snapshot = SessionSnapshot {
         schema_version: 1,
         run_id: request_id.clone(),
@@ -408,7 +444,13 @@ async fn generate_indicator(
                 "A chat request with this identifier is already active.",
             ));
         }
-        active_requests.insert(request_id.clone(), stop_sender);
+        active_requests.insert(
+            request_id.clone(),
+            ActiveRequestControl {
+                stop_sender,
+                completion: completion_receiver,
+            },
+        );
     }
     {
         let mut sessions = state.sessions.lock().await;
@@ -497,11 +539,6 @@ async fn generate_indicator(
     let task_snapshot = snapshot_sender.clone();
     tokio::spawn(async move {
         let status = child.wait().await;
-        task_state
-            .active_requests
-            .lock()
-            .await
-            .remove(&task_request_id);
         let _ = input_task.await;
         let terminal_seen = match stdout_task.await {
             Ok(result) => result,
@@ -533,6 +570,12 @@ async fn generate_indicator(
                 },
             );
         }
+        task_state
+            .active_requests
+            .lock()
+            .await
+            .remove(&task_request_id);
+        let _ = completion_sender.send(true);
     });
 
     Ok(session_sse_response(snapshot_receiver, 0))
@@ -898,23 +941,67 @@ async fn stop_indicator(
         return StatusCode::BAD_REQUEST;
     }
 
-    let stop_sender = state.active_requests.lock().await.get(&request_id).cloned();
-    match stop_sender {
-        Some(stop_sender) => {
-            let (acknowledgement, response) = oneshot::channel();
-            if stop_sender.send(acknowledgement).is_err() {
-                return StatusCode::INTERNAL_SERVER_ERROR;
+    let active_request = state.active_requests.lock().await.get(&request_id).cloned();
+    match active_request {
+        Some(active_request) => match stop_active_request(active_request).await {
+            Ok(()) => StatusCode::ACCEPTED,
+            Err(error) if error == "stop completion timed out" => {
+                eprintln!(
+                    "[indicator-agent] {request_id}: stop was requested but completion was not confirmed"
+                );
+                StatusCode::GATEWAY_TIMEOUT
             }
-            match response.await {
-                Ok(Ok(())) => StatusCode::ACCEPTED,
-                Ok(Err(error)) => {
-                    eprintln!("[indicator-agent] stop command delivery failed: {error}");
-                    StatusCode::INTERNAL_SERVER_ERROR
-                }
-                Err(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            Err(error) => {
+                eprintln!("[indicator-agent] {request_id}: could not stop active request: {error}");
+                StatusCode::INTERNAL_SERVER_ERROR
             }
-        }
+        },
         None => StatusCode::NO_CONTENT,
+    }
+}
+
+async fn stop_active_request(
+    mut active_request: ActiveRequestControl,
+) -> std::result::Result<(), &'static str> {
+    let (acknowledgement, response) = oneshot::channel();
+    if active_request.stop_sender.send(acknowledgement).is_err() {
+        return wait_for_request_completion_with_timeout(&mut active_request.completion).await;
+    }
+    match timeout(STOP_DELIVERY_TIMEOUT, response).await {
+        Ok(Ok(Ok(()))) => {}
+        Ok(Ok(Err(_))) => return Err("worker could not receive the stop command"),
+        Ok(Err(_)) => {
+            return wait_for_request_completion_with_timeout(&mut active_request.completion).await;
+        }
+        Err(_) => return Err("stop command delivery timed out"),
+    }
+
+    wait_for_request_completion_with_timeout(&mut active_request.completion).await
+}
+
+async fn wait_for_request_completion_with_timeout(
+    receiver: &mut watch::Receiver<bool>,
+) -> std::result::Result<(), &'static str> {
+    match timeout(
+        STOP_COMPLETION_TIMEOUT,
+        wait_for_request_completion(receiver),
+    )
+    .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("worker completion channel closed"),
+        Err(_) => Err("stop completion timed out"),
+    }
+}
+
+async fn wait_for_request_completion(receiver: &mut watch::Receiver<bool>) -> bool {
+    loop {
+        if *receiver.borrow_and_update() {
+            return true;
+        }
+        if receiver.changed().await.is_err() {
+            return false;
+        }
     }
 }
 
@@ -1020,18 +1107,27 @@ mod tests {
             sessions: Arc::new(Mutex::new(HashMap::new())),
         };
         let (stop_sender, mut stop_receiver) = mpsc::unbounded_channel::<StopAcknowledgement>();
-        state
-            .active_requests
-            .lock()
-            .await
-            .insert("request-123".to_owned(), stop_sender);
+        let (completion_sender, completion_receiver) = watch::channel(false);
+        state.active_requests.lock().await.insert(
+            "request-123".to_owned(),
+            ActiveRequestControl {
+                stop_sender,
+                completion: completion_receiver,
+            },
+        );
 
-        let stop_task = tokio::spawn(stop_indicator(
+        let mut stop_task = tokio::spawn(stop_indicator(
             State(state),
             AxumPath("request-123".to_owned()),
         ));
         let acknowledgement = stop_receiver.recv().await.unwrap();
         acknowledgement.send(Ok(())).unwrap();
+        assert!(
+            timeout(Duration::from_millis(10), &mut stop_task)
+                .await
+                .is_err()
+        );
+        completion_sender.send(true).unwrap();
         let status = stop_task.await.unwrap();
 
         assert_eq!(status, StatusCode::ACCEPTED);

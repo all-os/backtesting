@@ -179,7 +179,8 @@ impl ManagedServer {
             .port();
         drop(listener);
 
-        let child = Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             .arg("serve")
             .arg("--hostname")
             .arg("127.0.0.1")
@@ -190,7 +191,10 @@ impl ManagedServer {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        let child = command
             .spawn()
             .with_context(|| format!("could not start `{binary} serve`"))?;
 
@@ -1024,6 +1028,13 @@ async fn run_opencode(
             Some(format!("opencode_session_id={opencode_session_id}")),
             None,
         );
+        if let Err(error) = session.checkpoint() {
+            eprintln!(
+                "[indicator-agent] {} could not save OpenCode session checkpoint (session={}): {error}",
+                task.stage(),
+                opencode_session_id
+            );
+        }
         eprintln!(
             "[indicator-agent] {} OpenCode session created (session={}, server_version={})",
             task.stage(),

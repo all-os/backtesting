@@ -13,6 +13,7 @@ use std::{
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
 static NEXT_STAGING_DIRECTORY: AtomicU64 = AtomicU64::new(0);
+static NEXT_CHECKPOINT: AtomicU64 = AtomicU64::new(0);
 const TIMELINE_HTML: &[u8] = include_bytes!("report/report.html");
 const SESSION_SNAPSHOT_PLACEHOLDER: &str =
     r#"<script id="session-snapshot" type="application/json"></script>"#;
@@ -59,7 +60,7 @@ impl SessionLogger {
                 session_id,
                 started_at_unix_ms,
                 finished_at_unix_ms: None,
-                status: None,
+                status: Some("running".to_owned()),
                 events: Vec::new(),
                 next_event_sequence: 0,
             })),
@@ -138,6 +139,26 @@ impl SessionLogger {
 
     pub(crate) fn persist(&self) -> std::io::Result<PathBuf> {
         self.persist_to(Path::new("sessions"))
+    }
+
+    pub(crate) fn checkpoint(&self) -> std::io::Result<PathBuf> {
+        self.checkpoint_to(Path::new("sessions"))
+    }
+
+    fn checkpoint_to(&self, sessions_root: &Path) -> std::io::Result<PathBuf> {
+        let document = {
+            let document = self.lock();
+            serde_json::to_vec_pretty(&*document).map_err(std::io::Error::other)?
+        };
+        fs::create_dir_all(sessions_root)?;
+        let inflight_root = sessions_root.join(".inflight");
+        ensure_private_directory(&inflight_root)?;
+        let session_checkpoint_dir = inflight_root.join(self.id());
+        ensure_private_directory(&session_checkpoint_dir)?;
+        let sequence = NEXT_CHECKPOINT.fetch_add(1, Ordering::Relaxed);
+        let path = session_checkpoint_dir.join(format!("checkpoint-{sequence:016x}.json"));
+        write_private_file(&path, &document)?;
+        Ok(path)
     }
 
     pub(crate) fn write_spec(&self, specification: &str) -> std::io::Result<PathBuf> {
@@ -249,6 +270,8 @@ impl SessionLogger {
         } else {
             fs::rename(&staging.path, &session_dir)?;
         }
+        let checkpoint_dir = sessions_root.join(".inflight").join(self.id());
+        let _ = fs::remove_dir_all(checkpoint_dir);
         let path = session_dir.join("session.json");
         Ok(path)
     }
@@ -313,6 +336,14 @@ fn create_private_directory(path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     {
         fs::create_dir(path)
+    }
+}
+
+fn ensure_private_directory(path: &Path) -> io::Result<()> {
+    match create_private_directory(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
@@ -432,6 +463,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn checkpoints_running_session_and_removes_checkpoint_after_final_persist() {
+        let root = tempfile::tempdir().unwrap();
+        let session = SessionLogger::new();
+        session.record(
+            "specBuilder",
+            "opencode_session_created",
+            None,
+            None,
+            None,
+            Some("opencode-session-123".to_owned()),
+            None,
+        );
+
+        let checkpoint = session.checkpoint_to(root.path()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&checkpoint).unwrap()).unwrap();
+        assert_eq!(saved["status"], "running");
+        assert_eq!(saved["events"][0]["output"], "opencode-session-123");
+
+        session.finish("interrupted");
+        let final_session = session.persist_to(root.path()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(final_session).unwrap()).unwrap();
+        assert_eq!(saved["status"], "interrupted");
+        assert!(!checkpoint.exists());
     }
 
     #[test]

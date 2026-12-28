@@ -1359,6 +1359,15 @@ async function stopAgent(): Promise<void> {
     const response = await fetch(`/api/agent/chat/${encodeURIComponent(requestId)}/stop`, {
       method: 'POST',
     })
+    if (activeRequestId !== requestId) return
+    if (response.status === 504) {
+      isStopping.value = false
+      streamStatus.value = 'Stop was requested, but completion was not confirmed.'
+      appendAssistantMessage(
+        'The stop request was sent, but the agent did not confirm completion in time. The OpenCode session may still be active; check its session before retrying.',
+      )
+      return
+    }
     if (!response.ok) {
       throw new Error(`Stop command returned HTTP ${response.status}.`)
     }
