@@ -24,6 +24,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   action: [action: BlockAction, block: SessionViewBlock]
+  openMarkdown: [artifact: { title: string; content: string; path?: string }]
 }>()
 
 function stringField(name: string): string {
@@ -35,6 +36,14 @@ const title = computed(() => stringField('title'))
 const message = computed(() => stringField('message') || stringField('text'))
 const content = computed(() => stringField('content'))
 const mediaType = computed(() => stringField('mediaType'))
+const path = computed(() => stringField('path'))
+const isMarkdownContent = computed(
+  () =>
+    stringField('format').toLowerCase() === 'markdown' ||
+    mediaType.value.toLowerCase() === 'text/markdown' ||
+    /\.md(?:own)?$/i.test(path.value),
+)
+const markdownTitle = computed(() => title.value || 'Markdown artifact')
 const steps = computed<ProgressStep[]>(() => {
   if (!Array.isArray(props.block.steps)) return []
   return props.block.steps.flatMap((value, index) => {
@@ -78,9 +87,9 @@ const artifactPreview = computed(() => {
   const lines = content.value.replace(/\r\n?/g, '\n').trim().split('\n')
   if (!lines[0]) return ''
 
-  const preview = lines.slice(0, 3).join('\n')
-  const truncated = lines.length > 3 || preview.length > 240
-  return truncated ? `${preview.slice(0, 237)}…` : preview
+  const preview = lines.slice(0, 2).join('\n')
+  const truncated = lines.length > 2 || preview.length > 180
+  return truncated ? `${preview.slice(0, 177)}…` : preview
 })
 const linkUrl = computed(() => {
   const value = stringField('url')
@@ -100,6 +109,15 @@ function requestAction(action: BlockAction): void {
 
 function requestDiffReview(): void {
   emit('action', { id: 'review_diff', label: 'Review changes' }, props.block)
+}
+
+function requestMarkdownPreview(): void {
+  if (!isMarkdownContent.value) return
+  emit('openMarkdown', {
+    title: markdownTitle.value,
+    content: content.value,
+    ...(path.value ? { path: path.value } : {}),
+  })
 }
 </script>
 
@@ -149,18 +167,61 @@ function requestDiffReview(): void {
   <section v-else-if="block.kind === 'document'" class="session-block session-document">
     <strong v-if="title">{{ title }}</strong>
     <p v-if="message">{{ message }}</p>
-    <pre>{{ content }}</pre>
+    <UButton
+      v-if="isMarkdownContent"
+      class="session-markdown-card"
+      block
+      color="neutral"
+      variant="outline"
+      :aria-label="`Open ${markdownTitle} in the Markdown preview drawer`"
+      @click="requestMarkdownPreview"
+    >
+      <span class="session-markdown-card-content">
+        <span class="session-markdown-card-heading">
+          <UIcon name="i-lucide-file-text" aria-hidden="true" />
+          <span>
+            <strong>Open rendered document</strong>
+            <span>View formatted Markdown in the right drawer</span>
+          </span>
+        </span>
+        <code v-if="artifactPreview" class="session-artifact-preview">{{ artifactPreview }}</code>
+      </span>
+    </UButton>
+    <pre v-else>{{ content }}</pre>
   </section>
 
   <section v-else-if="block.kind === 'artifact'" class="session-block session-artifact">
     <div class="session-block-heading">
-      <UIcon name="i-lucide-code-xml" aria-hidden="true" />
+      <UIcon
+        :name="isMarkdownContent ? 'i-lucide-file-text' : 'i-lucide-code-xml'"
+        aria-hidden="true"
+      />
       <strong>{{ title || 'Artifact' }}</strong>
     </div>
     <p v-if="message">{{ message }}</p>
     <p v-if="mediaType" class="session-block-meta">{{ mediaType }}</p>
     <UButton
-      v-if="loadSourceAction"
+      v-if="isMarkdownContent"
+      class="session-markdown-card"
+      block
+      color="neutral"
+      variant="outline"
+      :aria-label="`Open ${markdownTitle} in the Markdown preview drawer`"
+      @click="requestMarkdownPreview"
+    >
+      <span class="session-markdown-card-content">
+        <span class="session-markdown-card-heading">
+          <UIcon name="i-lucide-file-text" aria-hidden="true" />
+          <span>
+            <strong>Open Markdown artifact</strong>
+            <span>View the rendered document in the right drawer</span>
+          </span>
+        </span>
+        <code v-if="artifactPreview" class="session-artifact-preview">{{ artifactPreview }}</code>
+      </span>
+    </UButton>
+    <UButton
+      v-else-if="loadSourceAction"
       class="session-artifact-load-card"
       block
       color="neutral"
@@ -320,6 +381,40 @@ function requestDiffReview(): void {
   padding: 10px;
   text-align: left;
   white-space: normal;
+}
+
+.session-markdown-card {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 10px;
+  text-align: left;
+  white-space: normal;
+}
+
+.session-markdown-card-content {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 8px;
+}
+
+.session-markdown-card-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 9px;
+}
+
+.session-markdown-card-heading > span {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.session-markdown-card-heading > span > span {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 400;
 }
 
 .session-artifact-load-card-content {

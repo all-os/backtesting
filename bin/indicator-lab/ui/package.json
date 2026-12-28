@@ -14,6 +14,8 @@
   },
   "dependencies": {
     "@nuxt/ui": "^4.13.3",
+    "dompurify": "^3.5.2",
+    "marked": "^18.4.4",
     "monaco-editor": "^0.53.0",
     "open-charts": "file:../../open-charts",
     "open-diff": "file:../open-diff",

@@ -14,6 +14,7 @@ declare module 'vue' {
     AgentChat: typeof import('./src/components/AgentChat.vue')['default']
     DiffReviewDrawer: typeof import('./src/components/DiffReviewDrawer.vue')['default']
     EditorWorkspace: typeof import('./src/components/EditorWorkspace.vue')['default']
+    MarkdownArtifactDrawer: typeof import('./src/components/MarkdownArtifactDrawer.vue')['default']
     MonacoEditor: typeof import('./src/components/MonacoEditor.vue')['default']
     PreviewPane: typeof import('./src/components/PreviewPane.vue')['default']
     SessionBlockRenderer: typeof import('./src/components/SessionBlockRenderer.vue')['default']

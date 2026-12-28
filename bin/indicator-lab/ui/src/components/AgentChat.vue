@@ -17,6 +17,7 @@ import {
   type SessionViewBlock,
 } from '../services/user'
 import DiffReviewDrawer from './DiffReviewDrawer.vue'
+import MarkdownArtifactDrawer from './MarkdownArtifactDrawer.vue'
 import SessionBlockRenderer from './SessionBlockRenderer.vue'
 
 const PROMPT_HISTORY_STORAGE_KEY = 'indicator-agent.prompt-history.v1'
@@ -56,6 +57,12 @@ interface DiffReview {
   sourcePart?: AgentMessage['parts'][number]
 }
 
+interface MarkdownArtifact {
+  title: string
+  content: string
+  path?: string
+}
+
 type AgentHealthStatus = 'checking' | 'healthy' | 'unavailable'
 
 const input = ref('')
@@ -80,6 +87,8 @@ const isHealthModalOpen = ref(false)
 const isDiffReviewDrawerOpen = ref(false)
 const diffReview = ref<DiffReview | null>(null)
 const diffReviewError = ref('')
+const isMarkdownArtifactDrawerOpen = ref(false)
+const markdownArtifact = ref<MarkdownArtifact | null>(null)
 const isStreaming = ref(false)
 const isStopping = ref(false)
 const isStopAvailable = ref(false)
@@ -384,6 +393,8 @@ async function restoreChat(chat: ChatSummary): Promise<void> {
 }
 
 function activateChat(chat: ChatRecord): void {
+  isMarkdownArtifactDrawerOpen.value = false
+  markdownArtifact.value = null
   activeChatId.value = chat.id
   chatRevision = chat.revision
   messages.value = [...chat.messages]
@@ -1403,6 +1414,11 @@ function handleSessionBlockAction(
   }
 }
 
+function openMarkdownArtifact(artifact: MarkdownArtifact): void {
+  markdownArtifact.value = artifact
+  isMarkdownArtifactDrawerOpen.value = true
+}
+
 function openDiffReview(
   block: SessionViewBlock,
   sourcePart?: AgentMessage['parts'][number],
@@ -1809,6 +1825,7 @@ function getProgressStageLabel(stage: string): string {
             :allowed-actions="allowedSessionActions"
             :active="false"
             @action="(action, block) => handleSessionBlockAction(action, block, part)"
+            @open-markdown="openMarkdownArtifact"
           />
         </template>
       </UChatMessages>
@@ -1884,6 +1901,13 @@ function getProgressStageLabel(stage: string): string {
       :error="diffReviewError"
       @apply="applyDiffReview"
       @download="downloadDiffReview"
+    />
+
+    <MarkdownArtifactDrawer
+      v-model:open="isMarkdownArtifactDrawerOpen"
+      :title="markdownArtifact?.title ?? 'Markdown artifact'"
+      :content="markdownArtifact?.content ?? ''"
+      :path="markdownArtifact?.path"
     />
 
     <UModal
