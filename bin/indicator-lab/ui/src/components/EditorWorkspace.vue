@@ -38,7 +38,7 @@ const monacoEditor = ref<InstanceType<typeof MonacoEditor> | null>(null)
 
 const saveStatus = {
   empty: 'No script selected',
-  saved: 'Saved to server',
+  saved: 'Saved',
   unsaved: 'Unsaved changes',
   saving: 'Saving…',
   error: 'Could not save',

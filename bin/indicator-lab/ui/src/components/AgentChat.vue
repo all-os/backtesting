@@ -213,7 +213,7 @@ const chatSaveLabel = computed(() => {
   if (chatSaveState.value === 'unsaved') return 'Unsaved changes'
   if (chatSaveState.value === 'error') return 'Save failed'
   if (chatSaveState.value === 'conflict') return 'Save conflict'
-  return activeChatId.value ? 'Saved to server' : 'No chat selected'
+  return activeChatId.value ? 'Saved' : 'No chat selected'
 })
 
 const messageActions = computed(() => [
