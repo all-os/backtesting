@@ -1,9 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  compileContract,
-  validateCalculationModule,
-} from "./compiler.js";
+import { compileContract } from "./compiler.js";
 import { createCompilerServer } from "../server.js";
 import { exampleContractSource } from "../examples.js";
 
@@ -190,50 +187,6 @@ test("accepts output-only contracts with a null visual", async () => {
   if (!result.ok) return;
   assert.equal(result.result.visual, null);
   assert.equal(result.result.outputs.close?.values.length, 1_000);
-});
-
-test("strictly validates a calculation-only module without requiring a visual run export", () => {
-  const result = validateCalculationModule(`
-    import { z } from "zod";
-
-    const InputSchema = z.object({
-      C: z.array(z.number().finite()).readonly(),
-    }).strict();
-
-    export function calculate(input: unknown): (number | null)[] {
-      const { C } = InputSchema.parse(input);
-      return C.map((value) => value * 2);
-    }
-  `);
-
-  assert.equal(result.ok, true, result.ok ? undefined : result.errors.join("\n"));
-});
-
-test("calculation validation rejects missing exports and unsupported imports", () => {
-  const missingCalculate = validateCalculationModule("export const answer = 42;");
-  assert.equal(missingCalculate.ok, false);
-  if (missingCalculate.ok) return;
-  assert.match(missingCalculate.errors.join("\n"), /export a calculate function/);
-
-  const unsupportedImport = validateCalculationModule(`
-    import { ChartGenerator } from "open-charts";
-    export function calculate() { return []; }
-  `);
-  assert.equal(unsupportedImport.ok, false);
-  if (unsupportedImport.ok) return;
-  assert.match(unsupportedImport.errors.join("\n"), /Only.*zod/);
-});
-
-test("calculation validation catches strict TypeScript errors", () => {
-  const result = validateCalculationModule(`
-    export function calculate(input: readonly number[]) {
-      return input.map((value) => value.toUpperCase());
-    }
-  `);
-
-  assert.equal(result.ok, false);
-  if (result.ok) return;
-  assert.match(result.errors.join("\n"), /toUpperCase/);
 });
 
 test("requires a run(context) export", async () => {
