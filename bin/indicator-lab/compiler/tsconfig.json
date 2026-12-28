@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["server.ts", "compile-stdin.ts", "compile-calculation-stdin.ts", "core/**/*.ts", "../primitive-previews/**/*.ts", "examples.ts", "utils.ts"]
+  "include": ["server.ts", "compile-stdin.ts", "compile-calculation-stdin.ts", "core/**/*.ts", "examples.ts", "utils.ts"]
 }
