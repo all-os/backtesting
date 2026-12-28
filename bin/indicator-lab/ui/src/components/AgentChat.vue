@@ -23,7 +23,7 @@ import SessionBlockRenderer from './SessionBlockRenderer.vue'
 const PROMPT_HISTORY_STORAGE_KEY = 'indicator-agent.prompt-history.v1'
 const PENDING_CHAT_MESSAGE_STORAGE_KEY = 'indicator-agent.pending-chat-message.v1'
 const MAX_PROMPT_HISTORY = 50
-const allowedSessionActions = ['load_source', 'apply_edit', 'download']
+const allowedSessionActions = ['load_source', 'apply_edit']
 
 type ChatSaveState = 'saved' | 'unsaved' | 'saving' | 'error' | 'conflict'
 type ChatRetryAction = 'list' | 'more' | 'create' | 'open' | 'save' | 'send' | 'delete' | 'reload' | 'resume'
@@ -930,7 +930,7 @@ function partToViewBlock(
       title: 'Generated indicator',
       mediaType: 'text/typescript',
       content: part.source,
-      actions: [{ id: 'load_source', label: 'Load into editor' }, { id: 'download', label: 'Download .ts' }],
+      actions: [{ id: 'load_source', label: 'Load into editor' }],
     }
   }
   if (part.type === 'specification') {
@@ -951,7 +951,6 @@ function partToViewBlock(
     stale: !part.applied && props.contractSource !== part.originalSource,
     actions: [
       { id: 'apply_edit', label: 'Review changes' },
-      { id: 'download', label: 'Download .ts' },
     ],
   }
 }
