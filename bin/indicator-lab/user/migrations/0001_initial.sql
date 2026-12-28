@@ -1,5 +1,3 @@
-CREATE SCHEMA IF NOT EXISTS indicator_lab;
-
 CREATE TABLE indicator_lab.scripts (
     id UUID PRIMARY KEY,
     name TEXT NOT NULL CHECK (name = btrim(name) AND char_length(name) BETWEEN 1 AND 120),
