@@ -186,6 +186,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .editor-panel {
   display: flex;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   flex-direction: column;
@@ -204,6 +205,7 @@ onBeforeUnmount(() => {
 }
 
 .editor-status {
+  flex: 0 0 auto;
   max-height: 120px;
   overflow: auto;
   padding: 8px 14px;
