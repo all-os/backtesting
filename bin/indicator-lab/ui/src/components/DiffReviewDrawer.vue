@@ -123,7 +123,7 @@ function confirmReplace(): void {
           icon="i-lucide-download"
           @click="emit('download')"
         >
-          Download proposal
+          Download
         </UButton>
         <UButton color="neutral" variant="outline" @click="open = false">
           Close
@@ -134,7 +134,7 @@ function confirmReplace(): void {
           :disabled="!canApplyChanges"
           @click="emit('apply')"
         >
-          Apply changes
+          Apply
         </UButton>
         <UButton
           v-if="canReplace"
@@ -142,7 +142,7 @@ function confirmReplace(): void {
           variant="outline"
           @click="requestReplace"
         >
-          Replace current code
+          Replace
         </UButton>
       </div>
     </template>
@@ -169,7 +169,7 @@ function confirmReplace(): void {
           Cancel
         </UButton>
         <UButton color="error" @click="confirmReplace">
-          Replace current code
+          Replace
         </UButton>
       </div>
     </template>
