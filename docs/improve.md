@@ -28,6 +28,10 @@ interface IndicatorSeriesOutput {
 }
 ```
 
+### Schema version scope
+
+`schemaVersion` versions the `IndicatorContractResult` format and its validation rules. It does not version an indicator's implementation, formula, or parameters. Incompatible changes to the result shape or shared output semantics must increment `schemaVersion`. Consumers must reject unsupported versions; no fallback or implicit downgrade is allowed. Changes to an individual indicator's calculation semantics without a result-schema change require separate indicator or contract versioning.
+
 Example:
 
 ```ts
