@@ -55,6 +55,14 @@ La escritura debe ser atómica. La política de retención debe limitar el
 crecimiento de SQLite y permitir eliminar entradas antiguas sin afectar los
 resultados de backtests ya persistidos.
 
+Los errores exclusivos de la caché deben tratarse como *fail-open*: una entrada
+ilegible, inválida o incompatible se considera un miss y se recalcula; si falla
+la lectura general de la caché, se desactiva para esa ejecución y se calculan
+los indicadores sin reutilizar entradas; si falla una escritura, se conserva el
+resultado calculado y continúa la ejecución. Registrar una advertencia, sin
+ocultar errores de cálculo ni fallos en la persistencia obligatoria del
+backtest.
+
 ## Seguridad y determinismo
 
 Todos los indicadores son deterministas sobre su OHLCVT de entrada: con las
