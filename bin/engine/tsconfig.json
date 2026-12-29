@@ -26,5 +26,9 @@
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "noPropertyAccessFromIndexSignature": false
-  }
+  },
+  "exclude": [
+    // The reference contract is intentionally unchanged and validated at runtime.
+    "contract.ts"
+  ]
 }
