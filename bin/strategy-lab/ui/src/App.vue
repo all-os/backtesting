@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, markRaw, onMounted, ref } from 'vue'
 import {
   Background,
   Controls,
@@ -79,7 +79,7 @@ const nodes = ref<StrategyFlowNode[]>([
 
 const edges = ref<Edge[]>([])
 
-const nodeTypes = { strategy: StrategyNode }
+const nodeTypes = { strategy: markRaw(StrategyNode) }
 const selectedNode = computed(() => nodes.value.find((node) => node.selected))
 const nodeCount = computed(() => String(nodes.value.length).padStart(2, '0'))
 const datasets = ref<string[]>([])
