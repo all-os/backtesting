@@ -17,9 +17,11 @@ parte de la identidad del cálculo.
 `bin/engine/contract.ts` se considera inmutable y no debe modificarse para
 implementar la caché. Los parámetros existentes permanecen tal como están.
 
-La única interfaz del contrato es `run`: recibe las entradas del cálculo y
-genera los outputs del indicador, incluido `visual` cuando corresponda. No hay
-otra API del contrato.
+Todos los indicadores exponen `run()`. El engine invoca esa función con las
+entradas de ejecución necesarias, pero no proporciona ni modifica parámetros del
+indicador. Estos permanecen hardcodeados, definidos y validados dentro del
+contrato. `run` genera los outputs y, cuando corresponda, el `visual` producido
+por `ChartGenerator`. No hay otra API del contrato.
 
 Cada indicador es independiente: su resultado depende de las velas OHLCVT de su
 timeframe y de sus propios parámetros. No recibe ni consume outputs de otros
@@ -35,8 +37,8 @@ La clave de cada resultado debe identificar exactamente el cálculo e incluir:
 
 - huella del dataset de entrada y versión del algoritmo de resampleo;
 - timeframe e identidad estable del indicador;
-- identidad del contrato y sus parámetros, serializados de forma canónica;
-- huella del código ejecutable del indicador y de sus dependencias de código;
+- huella del artefacto ejecutable del contrato y de sus dependencias de código;
+  esta huella cubre también los parámetros hardcodeados en el contrato;
 - versión del contrato de indicador y de cualquier dependencia del motor que
   pueda afectar al resultado, incluido el runtime;
 - versión de `/open-charts` y de `ChartGenerator`, ya que `visual` también se
@@ -47,26 +49,27 @@ se puede calcular una huella fiable del artefacto ejecutable y sus dependencias,
 no reutilizar esa entrada. Un cambio en un indicador debe invalidar su resultado,
 sin invalidar los resultados de otros indicadores independientes.
 
-Los parámetros definidos dentro del contrato deben quedar cubiertos por su
-identidad serializada de forma canónica y por la validación del contrato. Cada
-clave depende de los datos OHLCVT de entrada, el timeframe, el contrato y sus
-parámetros, y el código y dependencias que puedan afectar al resultado. No hay
-dependencias entre tareas de indicadores.
+El engine no inspecciona, serializa ni permite sobrescribir los parámetros del
+indicador. Sus cambios quedan reflejados en la huella del código ejecutable del
+contrato. La configuración de estrategia y ejecución no forma parte de esta
+clave porque no afecta al cálculo del indicador. No hay dependencias entre
+tareas de indicadores.
 
 ## Almacenamiento y flujo
 
 - Añadir a SQLite una tabla independiente para la caché, sin cambiar el historial
   de ejecuciones completas en `backtest_runs`.
-- Guardar por entrada la clave, metadatos de cálculo, outputs, `visual` y fecha
-  de creación/uso.
+- Guardar por entrada la clave, metadatos de cálculo, outputs, el `visual`
+  devuelto por `ChartGenerator` y fecha de creación/uso. `visual` es opaco: se
+  persiste y recupera tal cual, sin validarlo, normalizarlo ni modificarlo.
 - Consultar por clave después de cargar y resamplear el dataset.
-- Validar las entradas recuperadas con el mismo esquema y reglas de salida del
-  contrato que los resultados nuevos, incluidos `outputs` y `visual`. Una
-  entrada ilegible, inválida o incompatible se trata como un fallo de caché y se
-  recalcula.
-- Guardar y comprobar un checksum del payload serializado de forma canónica para
-  detectar corrupción accidental. El checksum no demuestra que un resultado
-  válido estructuralmente se haya producido realmente ejecutando `run`.
+- Validar los `outputs` recuperados con el mismo esquema y reglas del contrato
+  que los resultados nuevos. No validar ni transformar `visual`. Un payload
+  ilegible o unos `outputs` inválidos se tratan como un fallo de caché y se
+  recalculan.
+- Guardar y comprobar un checksum del payload serializado tal como se persiste,
+  sin normalizar `visual`, para detectar corrupción accidental. El checksum no
+  demuestra que un resultado se haya producido realmente ejecutando `run`.
 - Enviar a workers únicamente las tareas sin una entrada válida. Combinar los
   resultados cacheados y recién calculados en el orden de configuración.
 - Guardar solo resultados nuevos que hayan terminado correctamente y pasado la
@@ -89,12 +92,12 @@ backtest.
 ## Seguridad y determinismo
 
 Todos los indicadores son deterministas sobre su OHLCVT de entrada: con las
-mismas velas, timeframe, contrato, parámetros, código y dependencias, producen
-el mismo resultado. Los parámetros quedan cubiertos por la identidad
-serializada del contrato y se validan dentro de este. No pueden depender de
-outputs de otros indicadores. Por tanto, un resultado cacheado válido equivale
-a recalcular el indicador. La clave debe cubrir todos esos inputs para impedir
-reutilizar cálculos obsoletos.
+mismas velas, timeframe, contrato, código y dependencias, producen el mismo
+resultado. Los parámetros están hardcodeados y se validan dentro del contrato;
+el engine no los recibe ni los altera, y su código queda cubierto por la huella
+del artefacto ejecutable. No pueden depender de outputs de otros indicadores.
+Por tanto, un resultado cacheado válido equivale a recalcular el indicador. La
+clave debe cubrir todos esos inputs para impedir reutilizar cálculos obsoletos.
 
 La caché no convierte los indicadores en código seguro ni los aísla: los
 workers siguen sin ser un sandbox. Todo contrato aceptado debe ser inmutable y
@@ -104,22 +107,24 @@ no debe depender del reloj, aleatoriedad, estado mutable compartido, entorno,
 archivos ni red. Las dependencias declaradas, incluida `/open-charts`, deben ser
 deterministas para la versión incluida en la clave.
 
-Se deben validar outputs tanto al calcularlos como al leerlos de SQLite. La
-validación de esquema y el checksum detectan resultados mal formados o
-corrupción accidental, pero no autentican un resultado plausible alterado. La
-base de datos debe tener controles de escritura adecuados; si no se confía en su
-integridad, no se deben reutilizar entradas sin autenticación verificable fuera
-de la propia base de datos. La caché se trata como datos, nunca como código
-ejecutable.
+Se deben validar los outputs tanto al calcularlos como al leerlos de SQLite.
+`visual` se conserva opaco, tal como lo devuelve `ChartGenerator`; no se valida
+ni se normaliza al leerlo o escribirlo. El checksum detecta corrupción
+accidental, pero no autentica un resultado plausible alterado. La base de datos
+debe tener controles de escritura adecuados; si no se confía en su integridad,
+no se deben reutilizar entradas sin autenticación verificable fuera de la propia
+base de datos. La caché se trata como datos, nunca como código ejecutable.
 
 ## Cambios de implementación
 
-- `bin/engine/types.ts`: definir los metadatos necesarios para identificar el
-  cálculo, sin un flag de cacheabilidad por indicador; eliminar o rechazar la
-  configuración externa que pudiera modificar parámetros de indicadores.
+- `bin/engine/types.ts` y `bin/engine/config.ts`: definir los metadatos necesarios
+  para identificar el cálculo, sin un flag de cacheabilidad por indicador ni
+  configuración externa de parámetros de indicadores.
 - `bin/engine/indicators.ts`: generar huellas de las entradas y del artefacto
-  ejecutable y sus dependencias, incluida `/open-charts`; validar resultados
-  nuevos y recuperados con el esquema del contrato.
+  ejecutable y sus dependencias, incluida `/open-charts`; validar outputs nuevos
+  y recuperados, manteniendo `visual` opaco.
+- `bin/engine/worker-pool.ts` y `bin/engine/worker.ts`: no pasar configuración
+  externa de indicadores a `run`.
 - `bin/engine/persistence.ts`: añadir la tabla y las operaciones de lectura,
   escritura y eliminación de entradas de caché.
 - `bin/engine/index.ts`: consultar la caché, ejecutar solo misses, combinar
@@ -127,7 +132,8 @@ ejecutable.
 - Pruebas: comprobar determinismo de `run` para los mismos OHLCVT y versiones de
   dependencias; hits, misses e invalidación al cambiar datos, timeframe,
   contrato, código o dependencias (incluida `/open-charts`); fallback ante datos
-  dañados; que la configuración externa no altere parámetros hardcodeados; y
-  equivalencia entre ejecuciones con caché fría y caliente.
+  dañados; que `visual` se recupere sin validación ni transformación; que no se
+  pase configuración externa de parámetros a los indicadores; y equivalencia
+  entre ejecuciones con caché fría y caliente.
 - `bin/engine/README.md`: documentar la clave, invalidación, retención y límite
   de seguridad.
