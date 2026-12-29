@@ -7,6 +7,9 @@ algunos indicadores, reutilizar sus resultados y ejecutar solo los indicadores
 que cambiaron. Todos los indicadores se consideran deterministas y cacheables;
 no se necesita una opción de opt-in por indicador.
 
+Cada indicador es independiente: recibe las velas OHLCVT de su timeframe y su
+propia configuración. No recibe ni consume outputs de otros indicadores.
+
 La caché solo evita cálculos de indicadores. Cada solicitud vuelve a ejecutar
 la estrategia y el backtest completo para generar decisiones, órdenes, trades,
 equity y métricas coherentes con la configuración actual.
@@ -18,18 +21,18 @@ La clave de cada resultado debe identificar exactamente el cálculo e incluir:
 - huella del dataset de entrada y versión del algoritmo de resampleo;
 - timeframe e identidad estable del indicador;
 - configuración del indicador, serializada de forma canónica;
-- huella del código ejecutable del indicador y de sus dependencias;
+- huella del código ejecutable del indicador y de sus dependencias de código;
 - versión del contrato de indicador y de cualquier dependencia del motor que
   pueda afectar al resultado.
 
 No usar solamente el nombre o la ruta del módulo como huella de código. Si no
 se puede calcular una huella fiable del artefacto ejecutable y sus dependencias,
-no reutilizar esa entrada. Los cambios en un indicador deben invalidar solo su
-propio resultado y los cálculos que dependan de él.
+no reutilizar esa entrada. Un cambio en un indicador debe invalidar su resultado,
+sin invalidar los resultados de otros indicadores independientes.
 
-Si un indicador consume outputs de otros indicadores, sus claves deben incluir
-las claves o las huellas de esos outputs. Los indicadores que solo consumen
-OHLCVT no necesitan esa dependencia adicional.
+Cada clave se calcula solo con los datos OHLCVT de entrada, el timeframe, la
+configuración propia del indicador y el código y dependencias que puedan afectar
+a ese indicador. No hay dependencias entre tareas de indicadores.
 
 ## Almacenamiento y flujo
 
@@ -54,11 +57,11 @@ resultados de backtests ya persistidos.
 
 ## Seguridad y determinismo
 
-Todos los indicadores son deterministas sobre OHLCVT: con las mismas velas de
-entrada, timeframe, configuración, código y dependencias, producen el mismo
-resultado. Por tanto, un resultado cacheado válido equivale a recalcular el
-indicador. La clave debe cubrir todos esos inputs para impedir reutilizar
-cálculos obsoletos.
+Todos los indicadores son deterministas sobre su OHLCVT de entrada: con las
+mismas velas, timeframe, configuración propia, código y dependencias, producen
+el mismo resultado. No pueden depender de outputs de otros indicadores. Por
+tanto, un resultado cacheado válido equivale a recalcular el indicador. La clave
+debe cubrir todos esos inputs para impedir reutilizar cálculos obsoletos.
 
 La caché no convierte los indicadores en código seguro ni los aísla: los
 workers siguen sin ser un sandbox. Se deben validar outputs tanto al calcularlos
@@ -76,7 +79,7 @@ no como código ejecutable.
 - `bin/engine/index.ts`: consultar la caché, ejecutar solo misses, combinar
   resultados y volver a ejecutar `runBacktest`.
 - Pruebas: comprobar hits, misses, invalidación al cambiar datos, timeframe,
-  configuración, código o dependencias; fallback ante datos dañados; y
+  configuración, código o dependencias de código; fallback ante datos dañados; y
   equivalencia entre ejecuciones con caché fría y caliente.
 - `bin/engine/README.md`: documentar la clave, invalidación, retención y límite
   de seguridad.
