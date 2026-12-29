@@ -37,17 +37,20 @@ La clave de cada resultado debe identificar exactamente el cálculo e incluir:
 
 - huella del dataset de entrada y versión del algoritmo de resampleo;
 - timeframe e identidad estable del indicador;
-- huella del artefacto ejecutable del contrato y de sus dependencias de código;
-  esta huella cubre también los parámetros hardcodeados en el contrato;
+- SHA-256 del contenido de `contract.ts` y huellas del artefacto ejecutable de
+  sus dependencias de código; el hash del contrato cubre también los parámetros
+  hardcodeados en él;
 - versión del contrato de indicador y de cualquier dependencia del motor que
   pueda afectar al resultado, incluido el runtime;
 - versión de `/open-charts` y de `ChartGenerator`, ya que `visual` también se
   guarda y forma parte del resultado cacheado.
 
-No usar solamente el nombre o la ruta del módulo como huella de código. Si no
-se puede calcular una huella fiable del artefacto ejecutable y sus dependencias,
-no reutilizar esa entrada. Un cambio en un indicador debe invalidar su resultado,
-sin invalidar los resultados de otros indicadores independientes.
+No usar solamente el nombre o la ruta del módulo como huella de código. El hash
+de `contract.ts` debe calcularse sobre su contenido, de modo que cualquier cambio
+en el archivo cambie la clave. Si no se puede calcular una huella fiable del
+contrato ejecutado y sus dependencias, no reutilizar esa entrada. Un cambio en un
+indicador debe invalidar su resultado, sin invalidar los resultados de otros
+indicadores independientes.
 
 El engine no inspecciona, serializa ni permite sobrescribir los parámetros del
 indicador. Sus cambios quedan reflejados en la huella del código ejecutable del
