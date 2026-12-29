@@ -2,7 +2,7 @@
 
 The engine reads a UTC 1-minute OHLCV Parquet dataset, validates it, derives
 complete UTC-aligned 30-minute and 1-hour candles, runs the indicator modules,
-evaluates configured strategy rules, and atomically stores complete results in
+evaluates the configured strategy, and atomically stores complete results in
 SQLite. It does not execute orders.
 
 ```sh
@@ -15,18 +15,20 @@ The CLI reads its configuration from `config.json` in this directory and writes
 `backtests.sqlite` inside `bin/engine`. The required `dataset` value is a
 filename without a path or extension, read from `bin/engine/dataset/<name>.parquet`.
 Only entries explicitly listed in `config.json` are loaded; omitted indicators
-and strategy rules are not run. Each configured id must match a module filename
-and its declared id. For example, to select the 30-minute RSI indicator and its
-strategy rule:
+and an omitted strategy is not run. Each configured id must match a module
+filename and its declared id. For example, to select the 30-minute RSI indicator
+and one strategy rule:
 
 ```json
 {
   "dataset": "binance-futures-BTCUSDT-1m",
   "indicators": {
-    "30m": [{ "id": "rsi" }]
+    "30m": [{ "id": "rsi" }],
+    "1h": [{ "id": "rsi" }]
   },
   "strategy": {
-    "rules": [{ "id": "rsi-30m-cross", "version": "1.0.0" }]
+    "id": "rsi-30m-confirmed-by-1h",
+    "version": "1.0.0"
   }
 }
 ```
@@ -49,14 +51,15 @@ current and previous outputs; `isNewCandle` is true only on a decision step
 that can see a newly closed candle. This lets rules use causal, cross-timeframe
 values without reading future candles.
 
-Configured strategy rules run in the configured order, and their selected
-metadata is reused when creating the backtest identity. An unknown configured
-id (or a module whose declared id does not match) is an error. Rules are
-dispatched only when one of their declared `evaluateOn` timeframes closes. An
-explicit empty list disables indicators or strategy rules. Indicator modules
-calculate their aligned series for the dataset; the engine supplies strategies
-with only the values available at each decision step. Custom indicators must
-not use future candles when calculating earlier series values.
+Only one strategy rule can be configured at a time; it runs when one of its
+declared `evaluateOn` timeframes closes. Its selected metadata is reused when
+creating the backtest identity. An unknown configured id (or a module whose
+declared id does not match) is an error. Omitting `strategy` disables strategy
+evaluation; explicit empty lists remain available to disable indicators.
+Indicator modules calculate their aligned series for the dataset; the engine
+supplies the strategy with only the values available at each decision step.
+Custom indicators must not use future candles when calculating earlier series
+values.
 
 The replay API is separate from calculation:
 

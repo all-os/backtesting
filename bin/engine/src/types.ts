@@ -72,7 +72,9 @@ export interface BacktestConfig {
   dataset?: string;
   indicators?: Partial<Record<Timeframe, Array<{ id: string; parameters?: unknown }>>>;
   strategy?: {
-    rules?: Array<{ id: string; version: string; parameters?: unknown }>;
+    id: string;
+    version: string;
+    parameters?: unknown;
   };
 }
 

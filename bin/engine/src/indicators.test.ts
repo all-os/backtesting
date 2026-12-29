@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { assertSerializableConfig, runIndicators, valueAtIndex } from "./indicators.ts";
-import type { Candle } from "./types.ts";
+import type { BacktestConfig, Candle } from "./types.ts";
 
 function candles(count: number, timeframeMs: number): Candle[] {
   return Array.from({ length: count }, (_, index) => ({
@@ -22,6 +22,32 @@ describe("indicator contract", () => {
   test("rejects dataset paths and extensions", () => {
     expect(() => assertSerializableConfig({ dataset: "../dataset/data.parquet" })).toThrow(
       "config.dataset must be a filename without a path or extension.",
+    );
+  });
+
+  test("accepts one directly configured strategy", () => {
+    expect(() => assertSerializableConfig({
+      strategy: { id: "rsi-30m-confirmed-by-1h", version: "1.0.0" },
+    })).not.toThrow();
+  });
+
+  test("rejects the legacy multiple-strategy rules list", () => {
+    const legacyConfig = {
+      strategy: {
+        rules: [
+          { id: "rsi-30m-confirmed-by-1h", version: "1.0.0" },
+          { id: "another-rule", version: "1.0.0" },
+        ],
+      },
+    } as unknown as BacktestConfig;
+    expect(() => assertSerializableConfig(legacyConfig)).toThrow(
+      "config.strategy only supports id, version, and parameters fields.",
+    );
+  });
+
+  test("requires a strategy id and version when strategy is configured", () => {
+    expect(() => assertSerializableConfig({ strategy: {} } as unknown as BacktestConfig)).toThrow(
+      "config.strategy needs a stable id and version.",
     );
   });
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { definition as rsi30mCross } from "../Strategy/rsi-30m-cross.ts";
+import { definition as rsi30mConfirmedBy1h } from "../Strategy/rsi-30m-confirmed-by-1h.ts";
 import {
   evaluateStrategy,
   outputSnapshot,
@@ -107,10 +107,11 @@ describe("causal output availability", () => {
     });
   });
 
-  test("RSI strategy emits only a new 30m threshold crossing", () => {
+  test("RSI strategy emits a new 30m threshold crossing confirmed by 1h", () => {
     const timeframes = (
       current: number | null,
       previous: number | null,
+      hourly: number | null,
       isNewCandle = true,
     ): ReadonlyMap<Timeframe, TimeframeSnapshot> => new Map([
       ["30m", {
@@ -123,38 +124,48 @@ describe("causal output availability", () => {
           }],
         ]),
       }],
+      ["1h", {
+        candle: null,
+        isNewCandle: false,
+        indicators: new Map([
+          ["rsi", {
+            current: hourly === null ? null : { rsi: hourly },
+            previous: null,
+          }],
+        ]),
+      }],
     ]);
 
-    expect(rsi30mCross.run({
+    expect(rsi30mConfirmedBy1h.run({
       index: 0,
       candle: bars("1m", [0])[0]!,
-      timeframes: timeframes(29, 31),
+      timeframes: timeframes(31, 29, 60),
     })).toBe("BUY");
-    expect(rsi30mCross.run({
+    expect(rsi30mConfirmedBy1h.run({
       index: 1,
       candle: bars("1m", [60_000])[0]!,
-      timeframes: timeframes(29, 31, false),
+      timeframes: timeframes(31, 29, 60, false),
     })).toBeUndefined();
-    expect(rsi30mCross.run({
+    expect(rsi30mConfirmedBy1h.run({
       index: 2,
       candle: bars("1m", [120_000])[0]!,
-      timeframes: timeframes(71, 69),
+      timeframes: timeframes(69, 71, 40),
     })).toBe("SELL");
-    expect(rsi30mCross.run({
+    expect(rsi30mConfirmedBy1h.run({
       index: 3,
       candle: bars("1m", [180_000])[0]!,
-      timeframes: timeframes(null, null),
+      timeframes: timeframes(null, null, null),
     })).toBeUndefined();
   });
 
-  test("evaluates a 30m RSI crossing once on the minute that closes the new 30m candle", async () => {
+  test("evaluates the configured 30m and 1h RSI strategy on a new 30m close", async () => {
     const candles = {
       "1m": bars(
         "1m",
         Array.from({ length: 60 }, (_, index) => index * 60_000),
       ),
       "30m": bars("30m", [0, 30 * 60_000]),
-      "1h": [],
+      "1h": bars("1h", [0]),
     };
     const indicators: IndicatorOutput[] = [{
       id: "rsi",
@@ -162,49 +173,44 @@ describe("causal output availability", () => {
       timeframe: "30m",
       parameters: {},
       schemaVersion: 1,
-      outputs: { rsi: { kind: "series", values: [31, 29] } },
+      outputs: { rsi: { kind: "series", values: [29, 31] } },
+      visual: {},
+    }, {
+      id: "rsi",
+      version: "1",
+      timeframe: "1h",
+      parameters: {},
+      schemaVersion: 1,
+      outputs: { rsi: { kind: "series", values: [60] } },
       visual: {},
     }];
 
     const strategy = await prepareStrategy({
       strategy: {
-        rules: [{ id: "rsi-30m-cross", version: "1.0.0" }],
+        id: "rsi-30m-confirmed-by-1h",
+        version: "1.0.0",
       },
     });
     expect(await evaluateStrategy(candles, indicators, strategy)).toEqual([
-      { index: 59, ruleId: "rsi-30m-cross", value: "BUY" },
+      { index: 59, ruleId: "rsi-30m-confirmed-by-1h", value: "BUY" },
     ]);
   });
 
-  test("dispatches rules only on their declared closes and once when triggers coincide", async () => {
+  test("dispatches the single strategy on its declared closes once when triggers coincide", async () => {
     const calls: string[] = [];
     const strategy: PreparedStrategy = {
-      rules: [
-        {
-          evaluateOn: ["30m"],
-          parameters: {},
-          definition: {
-            id: "count-30m-closes",
-            version: "1.0.0",
-            evaluateOn: ["30m"],
-            run({ index }) {
-              calls.push(`30m:${index}`);
-            },
+      rule: {
+        evaluateOn: ["30m", "1h"],
+        parameters: {},
+        definition: {
+          id: "count-timeframe-closes",
+          version: "1.0.0",
+          evaluateOn: ["30m", "1h"],
+          run({ index }) {
+            calls.push(`close:${index}`);
           },
         },
-        {
-          evaluateOn: ["1h"],
-          parameters: {},
-          definition: {
-            id: "count-1h-closes",
-            version: "1.0.0",
-            evaluateOn: ["1h"],
-            run({ index }) {
-              calls.push(`1h:${index}`);
-            },
-          },
-        },
-      ],
+      },
       identity: [],
     };
     const candles = {
@@ -214,29 +220,34 @@ describe("causal output availability", () => {
     };
 
     expect(await evaluateStrategy(candles, [], strategy)).toEqual([]);
-    expect(calls).toEqual(["30m:29", "30m:59", "1h:59"]);
+    expect(calls).toEqual(["close:29", "close:59"]);
   });
 
-  test("loads only configured strategy rules", async () => {
+  test("loads only the configured strategy", async () => {
     const defaultStrategy = await prepareStrategy({});
     expect(strategyIdentity(defaultStrategy)).toEqual([]);
 
     const configuredStrategy = await prepareStrategy({
       strategy: {
-        rules: [{ id: "rsi-30m-cross", version: "1.0.0" }],
+        id: "rsi-30m-confirmed-by-1h",
+        version: "1.0.0",
       },
     });
     expect(strategyIdentity(configuredStrategy)).toEqual([
-      { id: "rsi-30m-cross", version: "1.0.0", parameters: {}, evaluateOn: ["30m"] },
+      {
+        id: "rsi-30m-confirmed-by-1h",
+        version: "1.0.0",
+        parameters: {},
+        evaluateOn: ["30m"],
+      },
     ]);
-    const disabledStrategy = await prepareStrategy({ strategy: { rules: [] } });
-    expect(strategyIdentity(disabledStrategy)).toEqual([]);
   });
 
-  test("rejects configured strategy rules that do not exist", async () => {
+  test("rejects a configured strategy that does not exist", async () => {
     await expect(prepareStrategy({
       strategy: {
-        rules: [{ id: "missing", version: "1.0.0" }],
+        id: "missing",
+        version: "1.0.0",
       },
     })).rejects.toThrow("Unknown strategy rule 'missing'.");
   });

@@ -35,7 +35,7 @@ export interface StrategyIdentityEntry {
 }
 
 export interface PreparedStrategy {
-  rules: readonly PreparedStrategyRule[];
+  rule: PreparedStrategyRule | null;
   identity: readonly StrategyIdentityEntry[];
 }
 
@@ -85,36 +85,31 @@ async function loadConfiguredRule(id: string): Promise<LoadedRule> {
   throw new Error(`Unknown strategy rule '${id}'.`);
 }
 
-async function selectedRules(config: BacktestConfig): Promise<PreparedStrategyRule[]> {
-  const requested = config.strategy?.rules;
-  if (requested === undefined) return [];
-  const seen = new Set<string>();
-  const selected: PreparedStrategyRule[] = [];
-  for (const item of requested) {
-    if (seen.has(item.id)) throw new Error(`Duplicate strategy rule id '${item.id}'.`);
-    seen.add(item.id);
-    const rule = await loadConfiguredRule(item.id);
-    if (item.version !== rule.definition.version) {
-      throw new Error(`Strategy rule '${item.id}' version mismatch.`);
-    }
-    selected.push({
-      definition: rule.definition,
-      evaluateOn: rule.evaluateOn,
-      parameters: item.parameters === undefined ? {} : item.parameters,
-    });
+async function selectedRule(config: BacktestConfig): Promise<PreparedStrategyRule | null> {
+  const requested = config.strategy;
+  if (requested === undefined) return null;
+  const rule = await loadConfiguredRule(requested.id);
+  if (requested.version !== rule.definition.version) {
+    throw new Error(`Strategy rule '${requested.id}' version mismatch.`);
   }
-  return selected;
+  return {
+    definition: rule.definition,
+    evaluateOn: rule.evaluateOn,
+    parameters: requested.parameters === undefined ? {} : requested.parameters,
+  };
 }
 
 export async function prepareStrategy(config: BacktestConfig): Promise<PreparedStrategy> {
-  const rules = await selectedRules(config);
-  const identity = rules.map(({ definition, evaluateOn, parameters }) => ({
-    id: definition.id,
-    version: definition.version,
-    parameters,
-    evaluateOn,
-  }));
-  return { rules, identity };
+  const rule = await selectedRule(config);
+  const identity = rule === null
+    ? []
+    : [{
+      id: rule.definition.id,
+      version: rule.definition.version,
+      parameters: rule.parameters,
+      evaluateOn: rule.evaluateOn,
+    }];
+  return { rule, identity };
 }
 
 export function strategyIdentity(strategy: PreparedStrategy): unknown {
@@ -244,58 +239,28 @@ function createSnapshotCursor(
   };
 }
 
-function createDispatchSchedule(
-  rules: readonly PreparedStrategyRule[],
-): ReadonlyMap<number, readonly number[]> {
-  const schedule = new Map<number, readonly number[]>();
-  // There are only seven non-empty combinations of the three supported
-  // timeframe closes, so precompute ordered rule lists for constant-time dispatch.
-  const maskLimit = 1 << TIMEFRAMES.length;
-  for (let closeMask = 1; closeMask < maskLimit; closeMask += 1) {
-    const ruleIndices: number[] = [];
-    for (let index = 0; index < rules.length; index += 1) {
-      if (rules[index]!.evaluateOn.some((timeframe) => {
-        const bit = 1 << TIMEFRAMES.indexOf(timeframe);
-        return (closeMask & bit) !== 0;
-      })) {
-        ruleIndices.push(index);
-      }
-    }
-    schedule.set(closeMask, ruleIndices);
-  }
-  return schedule;
-}
-
 export async function evaluateStrategy(
   candles: Record<Timeframe, Candle[]>,
   indicators: readonly IndicatorOutput[],
   strategy: PreparedStrategy,
 ): Promise<Array<{ index: number; ruleId: string; value: unknown }>> {
-  if (strategy.rules.length === 0) return [];
-  const dispatchSchedule = createDispatchSchedule(strategy.rules);
+  const rule = strategy.rule;
+  if (rule === null) return [];
   const snapshotCursor = createSnapshotCursor(candles, indicators);
   const decisions: Array<{ index: number; ruleId: string; value: unknown }> = [];
   for (const candle of candles["1m"]) {
-    const decisionTime = candle.time + TIMEFRAME_MS["1m"];
-    const newlyClosed = snapshotCursor.advance(decisionTime);
-    let closeMask = 0;
-    for (const timeframe of newlyClosed) {
-      closeMask |= 1 << TIMEFRAMES.indexOf(timeframe);
-    }
-    const ruleIndices = dispatchSchedule.get(closeMask);
-    if (!ruleIndices?.length) continue;
+    const newlyClosed = snapshotCursor.advance(candle.time + TIMEFRAME_MS["1m"]);
+    if (!rule.evaluateOn.some((timeframe) => newlyClosed.has(timeframe))) continue;
 
     const timeframes = snapshotCursor.snapshot(newlyClosed);
-    for (const ruleIndex of ruleIndices) {
-      const { definition, parameters } = strategy.rules[ruleIndex]!;
-      const value = await definition.run({ index: candle.index, candle, timeframes, parameters });
-      if (value !== undefined && value !== null && value !== false) {
-        decisions.push({
-          index: candle.index,
-          ruleId: definition.id,
-          value: JSON.parse(canonicalJson(value)) as unknown,
-        });
-      }
+    const { definition, parameters } = rule;
+    const value = await definition.run({ index: candle.index, candle, timeframes, parameters });
+    if (value !== undefined && value !== null && value !== false) {
+      decisions.push({
+        index: candle.index,
+        ruleId: definition.id,
+        value: JSON.parse(canonicalJson(value)) as unknown,
+      });
     }
   }
   return decisions;

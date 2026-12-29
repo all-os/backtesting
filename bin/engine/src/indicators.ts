@@ -314,33 +314,16 @@ export function assertSerializableConfig(config: BacktestConfig): void {
       throw new TypeError("config.strategy must be an object.");
     }
     const strategyRecord = strategy as Record<string, unknown>;
-    if (Object.keys(strategyRecord).some((key) => key !== "rules")) {
-      throw new TypeError("config.strategy only supports the rules field.");
+    if (Object.keys(strategyRecord).some((key) => !["id", "version", "parameters"].includes(key))) {
+      throw new TypeError("config.strategy only supports id, version, and parameters fields.");
     }
-    if (strategyRecord.rules !== undefined) {
-      if (!Array.isArray(strategyRecord.rules)) {
-        throw new TypeError("config.strategy.rules must be an array.");
-      }
-      const ruleIds = new Set<string>();
-      for (const rule of strategyRecord.rules) {
-        if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
-          throw new TypeError("Strategy rules must be objects.");
-        }
-        const record = rule as Record<string, unknown>;
-        if (
-          typeof record.id !== "string" ||
-          !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(record.id) ||
-          typeof record.version !== "string" ||
-          record.version.length === 0
-        ) {
-          throw new TypeError("Strategy rules need a stable id and version.");
-        }
-        if (ruleIds.has(record.id)) throw new Error(`Duplicate strategy rule id '${record.id}'.`);
-        ruleIds.add(record.id);
-        if (Object.keys(record).some((key) => !["id", "version", "parameters"].includes(key))) {
-          throw new TypeError(`Strategy rule '${record.id}' has an unknown configuration field.`);
-        }
-      }
+    if (
+      typeof strategyRecord.id !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(strategyRecord.id) ||
+      typeof strategyRecord.version !== "string" ||
+      strategyRecord.version.length === 0
+    ) {
+      throw new TypeError("config.strategy needs a stable id and version.");
     }
   }
   canonicalJson(config);

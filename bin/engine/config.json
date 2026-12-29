@@ -9,11 +9,7 @@
     ]
   },
   "strategy": {
-    "rules": [
-      {
-        "id": "rsi-30m-confirmed-by-1h",
-        "version": "1.0.0"
-      }
-    ]
+    "id": "rsi-30m-confirmed-by-1h",
+    "version": "1.0.0"
   }
 }
