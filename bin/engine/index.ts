@@ -8,24 +8,9 @@ export { resampleCandles } from "./src/resample.ts";
 export { persistBacktest } from "./src/persistence.ts";
 export type * from "./src/types.ts";
 
-function argument(args: string[], name: string, fallback: string): string {
-  const index = args.indexOf(name);
-  if (index < 0) return fallback;
-  const value = args[index + 1];
-  if (!value || value.startsWith("--")) throw new Error(`Missing value for ${name}.`);
-  return value;
-}
-
-async function main(args: string[]): Promise<void> {
-  const datasetPath = resolve(argument(
-    args,
-    "--dataset",
-    resolve(import.meta.dir, "../dataset/binance/futures/um/BTCUSDT/merged/BTCUSDT-1m.parquet"),
-  ));
-  const configPath = args.includes("--config") ? resolve(argument(args, "--config", "")) : undefined;
-  const config = configPath
-    ? JSON.parse(await Bun.file(configPath).text()) as BacktestConfig
-    : {};
+async function main(): Promise<void> {
+  const datasetPath = resolve(import.meta.dir, "../dataset/binance/futures/um/BTCUSDT/merged/BTCUSDT-1m.parquet");
+  const config: BacktestConfig = {};
 
   const result = await runBacktest({ datasetPath, config });
   console.log(JSON.stringify({
@@ -41,7 +26,7 @@ async function main(args: string[]): Promise<void> {
 }
 
 if (import.meta.main) {
-  main(Bun.argv.slice(2)).catch((error: unknown) => {
+  main().catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
   });
