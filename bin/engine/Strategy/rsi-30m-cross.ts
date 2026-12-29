@@ -3,6 +3,7 @@ import type { StrategyRuleDefinition } from "../src/types.ts";
 export const definition: StrategyRuleDefinition = {
   id: "rsi-30m-cross",
   version: "1.0.0",
+  evaluateOn: ["30m"],
   run({ timeframes }) {
     const timeframe30m = timeframes.get("30m");
     if (!timeframe30m?.isNewCandle) return;

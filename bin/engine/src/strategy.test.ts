@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { definition as rsi30mCross } from "../Strategy/rsi-30m-cross.ts";
-import { evaluateStrategy, outputSnapshot, strategyIdentity } from "./strategy.ts";
+import {
+  evaluateStrategy,
+  outputSnapshot,
+  prepareStrategy,
+  strategyIdentity,
+  type PreparedStrategy,
+} from "./strategy.ts";
 import type {
   Candle,
   IndicatorOutput,
@@ -160,15 +166,59 @@ describe("causal output availability", () => {
       visual: {},
     }];
 
-    expect(await evaluateStrategy(candles, indicators, {})).toEqual([
+    const strategy = await prepareStrategy({});
+    expect(await evaluateStrategy(candles, indicators, strategy)).toEqual([
       { index: 59, ruleId: "rsi-30m-cross", value: "BUY" },
     ]);
   });
 
+  test("dispatches rules only on their declared closes and once when triggers coincide", async () => {
+    const calls: string[] = [];
+    const strategy: PreparedStrategy = {
+      rules: [
+        {
+          evaluateOn: ["30m"],
+          parameters: {},
+          definition: {
+            id: "count-30m-closes",
+            version: "1.0.0",
+            evaluateOn: ["30m"],
+            run({ index }) {
+              calls.push(`30m:${index}`);
+            },
+          },
+        },
+        {
+          evaluateOn: ["1h"],
+          parameters: {},
+          definition: {
+            id: "count-1h-closes",
+            version: "1.0.0",
+            evaluateOn: ["1h"],
+            run({ index }) {
+              calls.push(`1h:${index}`);
+            },
+          },
+        },
+      ],
+      identity: [],
+    };
+    const candles = {
+      "1m": bars("1m", Array.from({ length: 60 }, (_, index) => index * 60_000)),
+      "30m": bars("30m", [0, 30 * 60_000]),
+      "1h": bars("1h", [0]),
+    };
+
+    expect(await evaluateStrategy(candles, [], strategy)).toEqual([]);
+    expect(calls).toEqual(["30m:29", "30m:59", "1h:59"]);
+  });
+
   test("uses discovered strategy rules by default and allows explicitly disabling them", async () => {
-    expect(await strategyIdentity({})).toEqual([
-      { id: "rsi-30m-cross", version: "1.0.0", parameters: {} },
+    const defaultStrategy = await prepareStrategy({});
+    expect(strategyIdentity(defaultStrategy)).toEqual([
+      { id: "rsi-30m-cross", version: "1.0.0", parameters: {}, evaluateOn: ["30m"] },
     ]);
-    expect(await strategyIdentity({ strategy: { rules: [] } })).toEqual([]);
+    const disabledStrategy = await prepareStrategy({ strategy: { rules: [] } });
+    expect(strategyIdentity(disabledStrategy)).toEqual([]);
   });
 });

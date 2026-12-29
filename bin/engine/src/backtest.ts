@@ -4,7 +4,7 @@ import { hashFile, readParquetCandles } from "./dataset.ts";
 import { runIndicators, assertSerializableConfig, indicatorIdentity } from "./indicators.ts";
 import { persistBacktest } from "./persistence.ts";
 import { resampleCandles } from "./resample.ts";
-import { evaluateStrategy, strategyIdentity } from "./strategy.ts";
+import { evaluateStrategy, prepareStrategy, strategyIdentity } from "./strategy.ts";
 import { ENGINE_VERSION, PERSISTENCE_SCHEMA_VERSION } from "./constants.ts";
 import {
   TIMEFRAMES,
@@ -35,8 +35,9 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
     "30m": resampleCandles(candles1m, "30m"),
     "1h": resampleCandles(candles1m, "1h"),
   };
+  const strategy = await prepareStrategy(config);
   const indicators = await runIndicators(candles, config);
-  const decisions = await evaluateStrategy(candles, indicators, config);
+  const decisions = await evaluateStrategy(candles, indicators, strategy);
 
   const identity = {
     datasetHash,
@@ -44,7 +45,7 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
     engineVersion: ENGINE_VERSION,
     persistenceSchemaVersion: PERSISTENCE_SCHEMA_VERSION,
     indicators: indicatorIdentity(indicators),
-    strategy: await strategyIdentity(config),
+    strategy: strategyIdentity(strategy),
     timeframes: TIMEFRAMES,
     resampling: { "30m": 30, "1h": 60, alignment: "UTC", incomplete: "discard" },
   };

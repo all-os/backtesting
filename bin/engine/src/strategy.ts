@@ -5,6 +5,7 @@ import {
   TIMEFRAME_MS,
   type BacktestConfig,
   type Candle,
+  type IndicatorSnapshot,
   type IndicatorOutput,
   type StrategyRuleDefinition,
   type Timeframe,
@@ -17,6 +18,25 @@ const STRATEGY_ROOT = new URL("../Strategy/", import.meta.url);
 
 interface LoadedRule {
   definition: StrategyRuleDefinition;
+  evaluateOn: readonly Timeframe[];
+}
+
+export interface PreparedStrategyRule {
+  definition: StrategyRuleDefinition;
+  evaluateOn: readonly Timeframe[];
+  parameters: unknown;
+}
+
+export interface StrategyIdentityEntry {
+  id: string;
+  version: string;
+  parameters: unknown;
+  evaluateOn: readonly Timeframe[];
+}
+
+export interface PreparedStrategy {
+  rules: readonly PreparedStrategyRule[];
+  identity: readonly StrategyIdentityEntry[];
 }
 
 async function discoverRules(): Promise<LoadedRule[]> {
@@ -38,7 +58,20 @@ async function discoverRules(): Promise<LoadedRule[]> {
     ) {
       throw new TypeError(`Strategy rule ${file} has invalid stable metadata.`);
     }
-    rules.push({ definition: module.definition });
+
+    const requestedSchedule: unknown = module.definition.evaluateOn;
+    const evaluateOn = requestedSchedule === undefined ? ["1m"] : requestedSchedule;
+    if (
+      !Array.isArray(evaluateOn) ||
+      evaluateOn.length === 0 ||
+      evaluateOn.some((timeframe) => !TIMEFRAMES.includes(timeframe as Timeframe)) ||
+      new Set(evaluateOn).size !== evaluateOn.length
+    ) {
+      throw new TypeError(
+        `Strategy rule ${file} must declare a non-empty evaluateOn list of unique supported timeframes.`,
+      );
+    }
+    rules.push({ definition: module.definition, evaluateOn: [...evaluateOn] as Timeframe[] });
   }
   const ids = rules.map((rule) => rule.definition.id);
   if (new Set(ids).size !== ids.length) {
@@ -47,13 +80,17 @@ async function discoverRules(): Promise<LoadedRule[]> {
   return rules;
 }
 
-function selectedRules(config: BacktestConfig, rules: readonly LoadedRule[]): Array<{
-  definition: StrategyRuleDefinition;
-  parameters: unknown;
-}> {
+function selectedRules(
+  config: BacktestConfig,
+  rules: readonly LoadedRule[],
+): PreparedStrategyRule[] {
   const requested = config.strategy?.rules;
   if (requested === undefined) {
-    return rules.map(({ definition }) => ({ definition, parameters: {} }));
+    return rules.map(({ definition, evaluateOn }) => ({
+      definition,
+      evaluateOn,
+      parameters: {},
+    }));
   }
   const seen = new Set<string>();
   return requested.map((item) => {
@@ -66,9 +103,48 @@ function selectedRules(config: BacktestConfig, rules: readonly LoadedRule[]): Ar
     }
     return {
       definition: rule.definition,
+      evaluateOn: rule.evaluateOn,
       parameters: item.parameters === undefined ? {} : item.parameters,
     };
   });
+}
+
+export async function prepareStrategy(config: BacktestConfig): Promise<PreparedStrategy> {
+  const rules = config.strategy?.rules?.length === 0
+    ? []
+    : selectedRules(config, await discoverRules());
+  const identity = rules.map(({ definition, evaluateOn, parameters }) => ({
+    id: definition.id,
+    version: definition.version,
+    parameters,
+    evaluateOn,
+  }));
+  return { rules, identity };
+}
+
+export function strategyIdentity(strategy: PreparedStrategy): unknown {
+  return strategy.identity;
+}
+
+function indicatorSnapshotsAtIndex(
+  indicators: readonly IndicatorOutput[],
+  candles: readonly Candle[],
+  timeframe: Timeframe,
+  latestIndex: number,
+): ReadonlyMap<string, IndicatorSnapshot> {
+  const result = new Map<string, IndicatorSnapshot>();
+  const previousIndex = latestIndex - 1;
+  for (const indicator of indicators) {
+    if (indicator.timeframe !== timeframe) continue;
+    const current = latestIndex < 0
+      ? null
+      : valueAtIndex(indicator.outputs, latestIndex, candles.length) as Record<string, unknown>;
+    const previous = previousIndex < 0
+      ? null
+      : valueAtIndex(indicator.outputs, previousIndex, candles.length) as Record<string, unknown>;
+    result.set(indicator.id, { current, previous });
+  }
+  return result;
 }
 
 export function outputSnapshot(
@@ -91,27 +167,11 @@ export function outputSnapshot(
       else high = middle;
     }
     const latestIndex = low - 1;
-    const previousIndex = latestIndex - 1;
-    const timeframeIndicators = new Map<string, {
-      current: Record<string, unknown> | null;
-      previous: Record<string, unknown> | null;
-    }>();
-
-    for (const indicator of indicators) {
-      if (indicator.timeframe !== timeframe) continue;
-      const current = latestIndex < 0
-        ? null
-        : valueAtIndex(indicator.outputs, latestIndex, available.length) as Record<string, unknown>;
-      const previous = previousIndex < 0
-        ? null
-        : valueAtIndex(indicator.outputs, previousIndex, available.length) as Record<string, unknown>;
-      timeframeIndicators.set(indicator.id, { current, previous });
-    }
 
     result.set(timeframe, {
       candle: latestIndex < 0 ? null : available[latestIndex]!,
       isNewCandle: latestIndex >= 0 && previousIndices.get(timeframe) !== latestIndex,
-      indicators: timeframeIndicators,
+      indicators: indicatorSnapshotsAtIndex(indicators, available, timeframe, latestIndex),
     });
     previousIndices.set(timeframe, latestIndex);
   }
@@ -119,23 +179,120 @@ export function outputSnapshot(
   return result;
 }
 
+interface SnapshotCursorState {
+  nextIndex: number;
+  latestIndex: number;
+  observedIndex: number;
+  candle: Candle | null;
+  indicators: ReadonlyMap<string, IndicatorSnapshot>;
+}
+
+function createSnapshotCursor(
+  candles: Record<Timeframe, Candle[]>,
+  indicators: readonly IndicatorOutput[],
+): {
+  advance(decisionTime: number): Set<Timeframe>;
+  snapshot(newlyClosed: ReadonlySet<Timeframe>): ReadonlyMap<Timeframe, TimeframeSnapshot>;
+} {
+  const states = new Map<Timeframe, SnapshotCursorState>();
+  for (const timeframe of TIMEFRAMES) {
+    states.set(timeframe, {
+      nextIndex: 0,
+      latestIndex: -1,
+      observedIndex: -1,
+      candle: null,
+      indicators: indicatorSnapshotsAtIndex(indicators, candles[timeframe], timeframe, -1),
+    });
+  }
+
+  return {
+    advance(decisionTime) {
+      const newlyClosed = new Set<Timeframe>();
+      for (const timeframe of TIMEFRAMES) {
+        const available = candles[timeframe];
+        const state = states.get(timeframe)!;
+        // Move forward through each timeframe once instead of searching its
+        // full candle array for every 1m decision.
+        while (
+          state.nextIndex < available.length &&
+          available[state.nextIndex]!.time + TIMEFRAME_MS[timeframe] <= decisionTime
+        ) {
+          state.latestIndex = state.nextIndex;
+          state.nextIndex += 1;
+        }
+
+        if (state.latestIndex === state.observedIndex) continue;
+        state.observedIndex = state.latestIndex;
+        if (state.latestIndex < 0) continue;
+
+        state.candle = available[state.latestIndex]!;
+        state.indicators = indicatorSnapshotsAtIndex(
+          indicators,
+          available,
+          timeframe,
+          state.latestIndex,
+        );
+        newlyClosed.add(timeframe);
+      }
+      return newlyClosed;
+    },
+    snapshot(newlyClosed) {
+      return new Map(TIMEFRAMES.map((timeframe) => {
+        const state = states.get(timeframe)!;
+        return [timeframe, {
+          candle: state.candle,
+          isNewCandle: newlyClosed.has(timeframe),
+          indicators: state.indicators,
+        }] as const;
+      }));
+    },
+  };
+}
+
+function createDispatchSchedule(
+  rules: readonly PreparedStrategyRule[],
+): ReadonlyMap<number, readonly number[]> {
+  const schedule = new Map<number, readonly number[]>();
+  // There are only seven non-empty combinations of the three supported
+  // timeframe closes, so precompute ordered rule lists for constant-time dispatch.
+  const maskLimit = 1 << TIMEFRAMES.length;
+  for (let closeMask = 1; closeMask < maskLimit; closeMask += 1) {
+    const ruleIndices: number[] = [];
+    for (let index = 0; index < rules.length; index += 1) {
+      if (rules[index]!.evaluateOn.some((timeframe) => {
+        const bit = 1 << TIMEFRAMES.indexOf(timeframe);
+        return (closeMask & bit) !== 0;
+      })) {
+        ruleIndices.push(index);
+      }
+    }
+    schedule.set(closeMask, ruleIndices);
+  }
+  return schedule;
+}
+
 export async function evaluateStrategy(
   candles: Record<Timeframe, Candle[]>,
   indicators: readonly IndicatorOutput[],
-  config: BacktestConfig,
+  strategy: PreparedStrategy,
 ): Promise<Array<{ index: number; ruleId: string; value: unknown }>> {
-  if (config.strategy?.rules?.length === 0) return [];
-  const rules = selectedRules(config, await discoverRules());
+  if (strategy.rules.length === 0) return [];
+  const dispatchSchedule = createDispatchSchedule(strategy.rules);
+  const snapshotCursor = createSnapshotCursor(candles, indicators);
   const decisions: Array<{ index: number; ruleId: string; value: unknown }> = [];
-  const previousIndices = new Map<Timeframe, number>();
   for (const candle of candles["1m"]) {
-    const timeframes = outputSnapshot(
-      indicators,
-      candles,
-      candle.time + TIMEFRAME_MS["1m"],
-      previousIndices,
-    );
-    for (const { definition, parameters } of rules) {
+    const decisionTime = candle.time + TIMEFRAME_MS["1m"];
+    const newlyClosed = snapshotCursor.advance(decisionTime);
+    let closeMask = 0;
+    for (const timeframe of newlyClosed) {
+      closeMask |= 1 << TIMEFRAMES.indexOf(timeframe);
+    }
+    const ruleIndices = dispatchSchedule.get(closeMask);
+    if (!ruleIndices?.length) continue;
+
+    const timeframes = snapshotCursor.snapshot(newlyClosed);
+    for (const ruleIndex of ruleIndices) {
+      const { definition, parameters } = strategy.rules[ruleIndex]!;
       const value = await definition.run({ index: candle.index, candle, timeframes, parameters });
       if (value !== undefined && value !== null && value !== false) {
         decisions.push({
@@ -147,13 +304,4 @@ export async function evaluateStrategy(
     }
   }
   return decisions;
-}
-
-export async function strategyIdentity(config: BacktestConfig): Promise<unknown> {
-  const rules = selectedRules(config, await discoverRules());
-  return rules.map(({ definition, parameters }) => ({
-    id: definition.id,
-    version: definition.version,
-    parameters,
-  }));
 }

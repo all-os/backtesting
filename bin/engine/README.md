@@ -36,21 +36,26 @@ exports the fixed contract `run({ ChartGenerator, ohlcvData })`. Engine-side
 metadata in `src/indicator-metadata.ts` provides stable versions, parameters,
 and output nullability without editing indicator contract files. Strategy
 modules in `Strategy/` export a `definition` containing an `id`, `version`, and
-`run({ index, candle, timeframes, parameters })`. The `timeframes` map contains
-the latest closed candle and indicator snapshots for each timeframe. Indicator
-snapshots preserve each indicator's output names and include current and
-previous values; `isNewCandle` is true only on the first decision step that can
-see a newly closed candle. This lets rules use causal, cross-timeframe values
-without reading future candles or repeating a signal for the same higher-timeframe
-close.
+`run({ index, candle, timeframes, parameters })`. Rules may also declare
+`evaluateOn`, a list of timeframe closes that trigger evaluation. For example,
+`evaluateOn: ["30m"]` runs a rule only when a new 30-minute candle closes.
+Unspecified schedules default to `["1m"]` for compatibility with existing
+rules. The `timeframes` map contains the latest closed candle and indicator
+values for each timeframe. Indicator values include current and previous
+outputs; `isNewCandle` is true only on a decision step that can see a newly
+closed candle. This lets rules use causal, cross-timeframe values without
+reading future candles.
 
 By default, all discovered indicators and strategy rules are used. The JSON
 configuration can select indicators and strategy rules; listed strategy rules
-run in the configured order. An explicit empty list disables them for that
-timeframe or strategy. Indicator modules still calculate their aligned series
-for the dataset; the engine supplies strategies with only the values available
-at each decision step. Custom indicators must not use future candles when
-calculating earlier series values.
+run in the configured order. Strategy modules are discovered and selected once
+per backtest; the selected metadata is reused when creating the backtest
+identity. Rules are dispatched only when one of their declared `evaluateOn`
+timeframes closes. An explicit empty list disables indicators or strategy
+rules. Indicator modules still calculate their aligned series for the dataset;
+the engine supplies strategies with only the values available at each decision
+step. Custom indicators must not use future candles when calculating earlier
+series values.
 
 The replay API is separate from calculation:
 

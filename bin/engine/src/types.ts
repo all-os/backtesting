@@ -44,6 +44,11 @@ export interface IndicatorModule {
 export interface StrategyRuleDefinition {
   id: string;
   version: string;
+  /**
+   * Timeframes whose candle close triggers this rule.
+   * Rules without an explicit schedule retain the legacy 1m cadence.
+   */
+  evaluateOn?: readonly Timeframe[];
   run: (input: {
     index: number;
     candle: Candle;
