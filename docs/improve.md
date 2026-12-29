@@ -36,7 +36,21 @@ Cada timeframe puede tener cero o varios indicadores publicados.
 
 2. **Selección en `bin/ui`**
    - Consultar el catálogo publicado y mostrar sus indicadores disponibles.
-   - Permitir agregar y quitar IDs en cada timeframe.
+   - Usar el botón `Indicators` del header de cada gráfico para abrir el
+     selector del timeframe de ese gráfico y permitir agregar o quitar IDs
+     publicados.
+   - Eliminar por completo el botón `Editor` y todo lo que contiene; no basta
+     con ocultarlo o desactivarlo. Retirar su componente y toda la implementación
+     exclusiva en `bin/ui`, incluidos Monaco y sus workers, pestañas y presets
+     de código, chat/propuestas del agente, validación, aplicación y
+     deshacer/rehacer. Eliminar también los componentes, servicios, estado,
+     imports y dependencias que queden sin uso por retirar el Editor. Conservar
+     únicamente la funcionalidad compartida o necesaria para el backtest.
+   - Reemplazarlo por un botón `Strategy` que abra un drawer. El drawer muestra
+     los timeframes seleccionados y los indicadores publicados seleccionados,
+     agrupados por timeframe, y refleja los cambios hechos desde cada gráfico.
+   - Dejar vacía la sección de estrategia del drawer como placeholder: no
+     incluir editor de código ni implementar o ejecutar Strategy en esta fase.
    - Enviar la configuración de IDs y la estrategia actual al backend.
    - No ejecutar ni compilar contratos en el navegador.
 
@@ -101,7 +115,9 @@ de órdenes en esta fase. Mantener una implementación placeholder no-op que
 cumpla la interfaz que el runtime actual requiere (`update`,
 `applyOldState` y `getOldState`); `update` devuelve `[]`. No eliminar el módulo
 ni conectar los outputs de los indicadores a Strategy. Esa integración se
-resolverá en una fase futura.
+resolverá en una fase futura. El drawer `Strategy` de la UI es solo un resumen
+de la selección de timeframes e indicadores; su sección de estrategia queda
+vacía.
 
 ## Pruebas de aceptación
 
@@ -115,4 +131,9 @@ resolverá en una fase futura.
 - Reutilización de resultados al avanzar, retroceder y reproducir un backtest.
 - Visuales nulos, múltiples `ChartDocument` y actualización correcta de
   `ChartClient`.
+- Selección de indicadores publicados desde el botón `Indicators` del gráfico
+  correspondiente y reflejo de la selección en el drawer `Strategy`.
+- El botón y todo el contenido e implementación exclusiva de `Editor` se han
+  eliminado (no quedan ocultos ni desactivados); el drawer `Strategy` muestra la
+  selección y deja vacía la sección de estrategia.
 - Confirmar que Strategy permanece sin cambios y no consume outputs.
