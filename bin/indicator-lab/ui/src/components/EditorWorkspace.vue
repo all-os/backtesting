@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useToast } from '@nuxt/ui/composables'
 import type { ChartDocument } from 'open-charts/generator'
 import {
   UserServiceError,
@@ -56,12 +57,12 @@ const isPublishing = ref(false)
 const publishName = ref('')
 const publishDescription = ref('')
 const publishError = ref('')
-const publishSuccess = ref('')
 const pendingDiscardAction = ref<PendingDiscardAction | null>(null)
 const scriptDialogMode = ref<ScriptDialogMode>('create')
 const scriptNameInput = ref('')
 const scriptNameError = ref('')
 const monacoEditor = ref<InstanceType<typeof MonacoEditor> | null>(null)
+const toast = useToast()
 
 const saveStatus = {
   empty: 'No script selected',
@@ -386,7 +387,6 @@ async function openPublishDialog(): Promise<void> {
   publishName.value = selectedScript.value?.name ?? ''
   publishDescription.value = ''
   publishError.value = ''
-  publishSuccess.value = ''
   isPublishDialogOpen.value = true
 }
 
@@ -421,8 +421,10 @@ async function submitPublish(): Promise<void> {
       description,
       contractTs: source.value,
     })
-    publishSuccess.value = `Published “${published.name}” to the indicator catalog.`
-    status.value = `${publishSuccess.value} ID: ${published.id}`
+    toast.add({
+      title: `Published “${published.name}” to the indicator catalog.`,
+      color: 'success',
+    })
     isPublishDialogOpen.value = false
   } catch (error) {
     if (error instanceof IndicatorsServiceError && error.status === 409) {
@@ -674,9 +676,6 @@ function errorMessage(error: unknown): string {
           Retry save
         </UButton>
       </div>
-      <p v-if="publishSuccess" class="publish-success text-small" role="status">
-        {{ publishSuccess }}
-      </p>
       <MonacoEditor
         ref="monacoEditor"
         v-model="source"
