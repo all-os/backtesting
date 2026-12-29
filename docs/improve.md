@@ -54,9 +54,11 @@ resultados de backtests ya persistidos.
 
 ## Seguridad y determinismo
 
-El diseño asume que, dados los mismos OHLCVT, configuración, código y
-dependencias, un indicador produce el mismo resultado. La clave debe cubrir
-todos esos inputs para impedir reutilizar cálculos obsoletos.
+Todos los indicadores son deterministas sobre OHLCVT: con las mismas velas de
+entrada, timeframe, configuración, código y dependencias, producen el mismo
+resultado. Por tanto, un resultado cacheado válido equivale a recalcular el
+indicador. La clave debe cubrir todos esos inputs para impedir reutilizar
+cálculos obsoletos.
 
 La caché no convierte los indicadores en código seguro ni los aísla: los
 workers siguen sin ser un sandbox. Se deben validar outputs tanto al calcularlos
