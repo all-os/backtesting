@@ -55,23 +55,35 @@ Cada timeframe puede tener cero o varios indicadores publicados.
    - No ejecutar ni compilar contratos en el navegador.
 
 3. **Resolución desde `bin/indicators`**
+   - El servicio `bin/indicators` solo publica contratos que superan la
+     verificación del compilador de `indicator-lab`. Los contratos publicados
+     no se actualizan ni borran mediante la API.
    - El engine obtiene cada contrato publicado mediante
-     `GET /api/indicators/{id}`.
+     `GET /api/indicators/{id}`, que devuelve la fuente `contractTs` y su
+     `sha256`.
    - El listado `GET /api/indicators` se usa para los metadatos de selección;
      contiene información resumida, no la fuente del contrato.
-   - Resolver los contratos al activar o validar una revisión, no en cada vela.
-   - Fijar en la revisión la identidad del indicador, su hash y la fuente
-     resuelta (o una referencia inmutable equivalente), para que la ejecución
-     sea reproducible aunque el servicio no esté disponible posteriormente.
+   - El `sha256` identifica los bytes UTF-8 exactos de `contractTs`.
+   - Resolver los contratos al activar o validar una revisión, no en cada vela,
+     y comprobar que el `sha256` corresponde a la fuente recibida.
+   - Guardar en la revisión la identidad del indicador, su `sha256`, la versión
+     del esquema, el timeframe y una copia exacta de cada fuente `contract.ts`
+     resuelta. Ejecutar desde esa copia para que el backtest pueda reproducirse
+     aunque el catálogo no esté disponible posteriormente.
    - Como el API actual resuelve un indicador por solicitud, considerar
      solicitudes paralelas con límites o un endpoint de resolución por lotes si
      el número de IDs lo requiere.
 
 4. **Ejecución batch en `bin/engine`**
-   - Adaptar `Indicators` para recibir contratos publicados ya resueltos, junto
-     con su ID y timeframe.
+   - Adaptar `Indicators` para recibir las fuentes de contratos publicadas y
+     fijadas en la revisión, junto con su ID y timeframe.
+   - Transpilar `contract.ts` una vez al cargar la revisión, usando la misma
+     versión y configuración del compilador que `indicator-lab`, y cachear el
+     resultado por hash. No transpilar de nuevo al mover el cursor.
    - Ejecutar el `run({ ChartGenerator, ohlcvData })` normal de `contract.ts`
      sobre la serie completa OHLCV de cada timeframe.
+   - Proporcionar `ChartGenerator` desde `open-charts/generator`; el engine no
+     importa `ChartClient` ni código de renderizado de navegador.
    - No convertir los contratos a `update(bar, state)` ni mantener estado
      incremental de contrato.
    - Ejecutar cada contrato una vez por dataset/configuración y reutilizar el
@@ -101,10 +113,14 @@ Cada timeframe puede tener cero o varios indicadores publicados.
      `indicators.ts` o si se mantiene temporalmente por compatibilidad. La nueva
      configuración de indicadores publicados no debe permitir eludir el
      catálogo.
-   - Usar el mismo contrato de ejecución y validación que `indicator-lab` para
-     TypeScript, `ChartGenerator`, outputs y visuales.
+   - `indicator-lab` verifica y publica el contrato TypeScript; el engine
+     transpila la fuente fijada para ejecutarla y valida los resultados
+     producidos durante el backtest.
    - Establecer límites para cantidad de indicadores, tamaño de resultados,
      duración de ejecución y errores de contratos.
+   - Validar en runtime el esquema, tamaño y alineación de `outputs` y `visual`
+     con los datos del backtest; la verificación de publicación no sustituye
+     estas comprobaciones.
    - Revisar que los contratos usados para backtesting no introduzcan
      look-ahead al calcular series completas.
 
@@ -125,6 +141,8 @@ vacía.
 - Indicadores repetidos en timeframes distintos y rechazo de duplicados en el
   mismo timeframe.
 - ID inexistente, fuente no disponible o revisión con hash incompatible.
+- Rechazo de una fuente cuyo `sha256` no coincida y reproducción de una revisión
+  desde la fuente guardada aunque el catálogo no esté disponible.
 - Ejecución batch con un output y con múltiples outputs, incluyendo valores
   `null`.
 - Alineación de outputs con barras fuente y agregadas.
