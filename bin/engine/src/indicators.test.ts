@@ -58,8 +58,8 @@ describe("indicator contract", () => {
       "1h": candles(16, 60 * 60_000),
     }, {
       indicators: {
-        "30m": [{ id: "rsi" }],
-        "1h": [{ id: "rsi" }],
+        "30m": ["rsi"],
+        "1h": ["rsi"],
       },
     });
 
@@ -86,7 +86,7 @@ describe("indicator contract", () => {
       "30m": [],
       "1h": [],
     }, {
-      indicators: { "30m": [{ id: "missing" }] },
+      indicators: { "30m": ["missing"] },
     })).rejects.toThrow("Unknown indicator");
   });
 
@@ -100,14 +100,17 @@ describe("indicator contract", () => {
     expect(result).toEqual([]);
   });
 
-  test("rejects runtime parameter changes not supported by indicator contracts", async () => {
-    await expect(runIndicators({
-      "1m": [],
-      "30m": [],
-      "1h": [],
-    }, {
-      indicators: { "30m": [{ id: "rsi", parameters: { period: 10 } }] },
-    })).rejects.toThrow("does not accept runtime parameter overrides");
+  test("indicator config accepts IDs only, with no parameter overrides", () => {
+    expect(() => assertSerializableConfig({
+      indicators: { "30m": ["rsi"] },
+    })).not.toThrow();
+    expect(() => assertSerializableConfig({
+      indicators: {
+        "30m": [{ id: "rsi", parameters: { period: 10 } }],
+      },
+    } as unknown as BacktestConfig)).toThrow(
+      "Indicators configured for 30m must be stable id strings.",
+    );
   });
 
   test("configured indicator outputs do not change when future candles are appended", async () => {
@@ -124,8 +127,8 @@ describe("indicator contract", () => {
     };
     const config = {
       indicators: {
-        "30m": [{ id: "rsi" }],
-        "1h": [{ id: "rsi" }],
+        "30m": ["rsi"],
+        "1h": ["rsi"],
       },
     };
     const fullResults = await runIndicators(fullCandles, config);

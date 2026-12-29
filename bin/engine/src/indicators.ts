@@ -1,9 +1,7 @@
 import { stat } from "node:fs/promises";
-import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalJson } from "./canonical.ts";
 import { toOhlcvData } from "./dataset.ts";
-import { INDICATOR_METADATA } from "./indicator-metadata.ts";
 import {
   TIMEFRAMES,
   type BacktestConfig,
@@ -13,31 +11,33 @@ import {
   type Timeframe,
 } from "./types.ts";
 
-const INDICATOR_ROOT = new URL("../Timeframes/", import.meta.url);
+const INDICATOR_ROOT = new URL("../Indicators/", import.meta.url);
 
 interface LoadedIndicator {
-  timeframe: Timeframe;
   metadata: IndicatorMetadata;
   run: IndicatorModule["run"];
 }
 
-async function loadDefinition(
-  timeframe: Timeframe,
-  path: string,
-): Promise<LoadedIndicator> {
+interface SelectedIndicator {
+  timeframe: Timeframe;
+  indicator: LoadedIndicator;
+}
+
+async function loadDefinition(path: string): Promise<LoadedIndicator> {
   const module = (await import(path)) as IndicatorModule;
   if (typeof module.run !== "function") {
     throw new TypeError(`Indicator ${path} must export run().`);
   }
-  const fallbackId = basename(path).replace(/\.(ts|js)$/, "");
   const declaredMetadata = module.definition;
-  const fallbackMetadata = INDICATOR_METADATA[timeframe]?.[fallbackId];
+  if (!declaredMetadata || typeof declaredMetadata !== "object") {
+    throw new TypeError(`Indicator ${path} must export stable definition metadata.`);
+  }
   const metadata: IndicatorMetadata = {
-    id: declaredMetadata?.id ?? fallbackMetadata?.id ?? fallbackId,
-    version: declaredMetadata?.version ?? fallbackMetadata?.version ?? "0.0.0",
-    parameters: declaredMetadata?.parameters ?? fallbackMetadata?.parameters ?? {},
-    outputNullability: declaredMetadata?.outputNullability ?? fallbackMetadata?.outputNullability ?? {},
-    visualAllowsNull: declaredMetadata?.visualAllowsNull ?? fallbackMetadata?.visualAllowsNull ?? false,
+    id: declaredMetadata.id,
+    version: declaredMetadata.version,
+    parameters: declaredMetadata.parameters ?? {},
+    outputNullability: declaredMetadata.outputNullability ?? {},
+    visualAllowsNull: declaredMetadata.visualAllowsNull ?? false,
   };
   if (
     typeof metadata.id !== "string" ||
@@ -47,18 +47,18 @@ async function loadDefinition(
   ) {
     throw new TypeError(`Indicator ${path} has invalid stable metadata.`);
   }
-  return { timeframe, metadata, run: module.run };
+  canonicalJson(metadata.parameters);
+  return { metadata, run: module.run };
 }
 
 async function loadConfiguredIndicator(
-  timeframe: Timeframe,
   id: string,
 ): Promise<LoadedIndicator> {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)) {
-    throw new Error(`Unknown indicator '${id}' for ${timeframe}.`);
+    throw new Error(`Unknown indicator '${id}'.`);
   }
   for (const extension of [".ts", ".js"]) {
-    const url = new URL(`${timeframe}/Indicators/${id}${extension}`, INDICATOR_ROOT);
+    const url = new URL(`${id}${extension}`, INDICATOR_ROOT);
     const file = fileURLToPath(url);
     try {
       if (!(await stat(file)).isFile()) continue;
@@ -66,56 +66,40 @@ async function loadConfiguredIndicator(
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
-    const indicator = await loadDefinition(timeframe, file);
+    const indicator = await loadDefinition(file);
     if (indicator.metadata.id !== id) {
       throw new Error(
-        `Configured indicator '${id}' for ${timeframe} does not match module id '${indicator.metadata.id}'.`,
+        `Configured indicator '${id}' does not match module id '${indicator.metadata.id}'.`,
       );
     }
     return indicator;
   }
-  throw new Error(`Unknown indicator '${id}' for ${timeframe}.`);
+  throw new Error(`Unknown indicator '${id}'.`);
 }
 
 async function requestedIndicators(
   config: BacktestConfig,
-): Promise<Array<{ indicator: LoadedIndicator; parameters: unknown }>> {
+): Promise<SelectedIndicator[]> {
   const requested = config.indicators;
-  const selected: Array<{ indicator: LoadedIndicator; parameters: unknown }> = [];
-  const loadedByTimeframe = new Map<Timeframe, Map<string, LoadedIndicator>>();
+  const selected: SelectedIndicator[] = [];
+  const loaded = new Map<string, LoadedIndicator>();
   for (const timeframe of TIMEFRAMES) {
     const entries = requested?.[timeframe];
     if (entries === undefined) continue;
     const seen = new Set<string>();
-    for (const entry of entries) {
-      if (seen.has(entry.id)) throw new Error(`Duplicate indicator id '${entry.id}' for ${timeframe}.`);
-      seen.add(entry.id);
-      let timeframeIndicators = loadedByTimeframe.get(timeframe);
-      if (!timeframeIndicators) {
-        timeframeIndicators = new Map();
-        loadedByTimeframe.set(timeframe, timeframeIndicators);
-      }
-      let indicator = timeframeIndicators.get(entry.id);
+    for (const id of entries) {
+      if (seen.has(id)) throw new Error(`Duplicate indicator id '${id}' for ${timeframe}.`);
+      seen.add(id);
+      let indicator = loaded.get(id);
       if (!indicator) {
-        indicator = await loadConfiguredIndicator(timeframe, entry.id);
-        timeframeIndicators.set(entry.id, indicator);
+        indicator = await loadConfiguredIndicator(id);
+        loaded.set(id, indicator);
       }
-      const parameters = entry.parameters === undefined
-        ? indicator.metadata.parameters ?? {}
-        : entry.parameters;
-      if (canonicalJson(parameters) !== canonicalJson(indicator.metadata.parameters ?? {})) {
-        throw new Error(
-          `Indicator '${entry.id}' does not accept runtime parameter overrides; parameters must match its metadata.`,
-        );
-      }
-      selected.push({
-        indicator,
-        parameters,
-      });
+      selected.push({ timeframe, indicator });
     }
   }
   for (const timeframe of TIMEFRAMES) {
-    const ids = selected.filter((item) => item.indicator.timeframe === timeframe)
+    const ids = selected.filter((item) => item.timeframe === timeframe)
       .map((item) => item.indicator.metadata.id);
     if (new Set(ids).size !== ids.length) {
       throw new Error(`Duplicate indicator ids are not allowed in ${timeframe}.`);
@@ -123,7 +107,7 @@ async function requestedIndicators(
   }
   return selected.sort((left, right) => {
     const timeframeDifference =
-      TIMEFRAMES.indexOf(left.indicator.timeframe) - TIMEFRAMES.indexOf(right.indicator.timeframe);
+      TIMEFRAMES.indexOf(left.timeframe) - TIMEFRAMES.indexOf(right.timeframe);
     if (timeframeDifference !== 0) return timeframeDifference;
     const leftId = left.indicator.metadata.id;
     const rightId = right.indicator.metadata.id;
@@ -188,7 +172,12 @@ function validateAlignedSeries(
   }
 }
 
-function canonicalizeOutput(result: unknown, indicator: LoadedIndicator, length: number): IndicatorOutput {
+function canonicalizeOutput(
+  result: unknown,
+  indicator: LoadedIndicator,
+  timeframe: Timeframe,
+  length: number,
+): IndicatorOutput {
   if (!result || typeof result !== "object") throw new TypeError(`Indicator ${indicator.metadata.id} returned no result.`);
   const output = result as Record<string, unknown>;
   if (output.schemaVersion !== 1 || !output.outputs || typeof output.outputs !== "object" || Array.isArray(output.outputs)) {
@@ -210,7 +199,7 @@ function canonicalizeOutput(result: unknown, indicator: LoadedIndicator, length:
   return {
     id: indicator.metadata.id,
     version: indicator.metadata.version,
-    timeframe: indicator.timeframe,
+    timeframe,
     parameters: {},
     schemaVersion: 1,
     outputs: JSON.parse(JSON.stringify(outputs)) as Record<string, unknown>,
@@ -241,14 +230,16 @@ export async function runIndicators(
   const chartModulePath = new URL("../../open-charts/src/generator/index.ts", import.meta.url).href;
   const { ChartGenerator } = await import(chartModulePath) as { ChartGenerator: unknown };
   const results: IndicatorOutput[] = [];
-  for (const { indicator, parameters } of selected) {
-    const timeframeCandles = candles[indicator.timeframe];
+  for (const { timeframe, indicator } of selected) {
+    const timeframeCandles = candles[timeframe];
     const raw = await indicator.run({
       ChartGenerator,
       ohlcvData: toOhlcvData(timeframeCandles),
     });
-    const canonical = canonicalizeOutput(raw, indicator, timeframeCandles.length);
-    canonical.parameters = JSON.parse(canonicalJson(parameters)) as unknown;
+    const canonical = canonicalizeOutput(raw, indicator, timeframe, timeframeCandles.length);
+    canonical.parameters = JSON.parse(
+      canonicalJson(indicator.metadata.parameters ?? {}),
+    ) as unknown;
     results.push(canonical);
   }
   return results;
@@ -294,16 +285,11 @@ export function assertSerializableConfig(config: BacktestConfig): void {
       if (!Array.isArray(entries)) {
         throw new TypeError(`config.indicators.${timeframe} must be an array.`);
       }
-      for (const entry of entries) {
-        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-          throw new TypeError(`Indicators configured for ${timeframe} must be objects.`);
-        }
-        const record = entry as Record<string, unknown>;
-        if (typeof record.id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(record.id)) {
-          throw new TypeError(`Indicators configured for ${timeframe} need a stable id.`);
-        }
-        if (Object.keys(record).some((key) => key !== "id" && key !== "parameters")) {
-          throw new TypeError(`Indicator '${record.id}' has an unknown configuration field.`);
+      for (const id of entries) {
+        if (typeof id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)) {
+          throw new TypeError(
+            `Indicators configured for ${timeframe} must be stable id strings.`,
+          );
         }
       }
     }

@@ -16,15 +16,16 @@ The CLI reads its configuration from `config.json` in this directory and writes
 filename without a path or extension, read from `bin/engine/dataset/<name>.parquet`.
 Only entries explicitly listed in `config.json` are loaded; omitted indicators
 and an omitted strategy is not run. Each configured id must match a module
-filename and its declared id. For example, to select the 30-minute RSI indicator
-and one strategy rule:
+filename and its declared id. Indicator IDs are listed under each timeframe;
+their parameters are fixed by their contracts, not overridden by config. For
+example, to run RSI on 30-minute and 1-hour candles and select one strategy rule:
 
 ```json
 {
   "dataset": "binance-futures-BTCUSDT-1m",
   "indicators": {
-    "30m": [{ "id": "rsi" }],
-    "1h": [{ "id": "rsi" }]
+    "30m": ["rsi"],
+    "1h": ["rsi"]
   },
   "strategy": {
     "id": "rsi-30m-confirmed-by-1h",
@@ -35,11 +36,10 @@ and one strategy rule:
 
 The dataset path remains configured in `index.ts`.
 
-Indicators are loaded directly from
-`Timeframes/<timeframe>/Indicators/<id>.ts` (or `.js`). Each module exports the
-fixed contract `run({ ChartGenerator, ohlcvData })`. Engine-side metadata in
-`src/indicator-metadata.ts` provides stable versions, parameters, and output
-nullability without editing indicator contract files. Strategy modules are
+Indicators are loaded directly from `Indicators/<id>.ts` (or `.js`) and reused
+for every configured timeframe. Each module exports `definition` metadata
+(stable id/version, fixed parameters, and output nullability) and the fixed
+contract `run({ ChartGenerator, ohlcvData })`. Strategy modules are
 loaded from `Strategy/<id>.ts` (or `.js`) and export a `definition` containing
 an `id`, `version`, and `run({ index, candle, timeframes, parameters })`. Rules
 may also declare `evaluateOn`, a list of timeframe closes that trigger

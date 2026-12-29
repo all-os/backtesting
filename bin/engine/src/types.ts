@@ -34,7 +34,7 @@ export interface IndicatorResult {
 }
 
 export interface IndicatorModule {
-  definition?: Partial<IndicatorMetadata>;
+  definition: IndicatorMetadata;
   run: (input: {
     ChartGenerator: unknown;
     ohlcvData: readonly OhlcvBar[];
@@ -70,7 +70,7 @@ export interface TimeframeSnapshot {
 
 export interface BacktestConfig {
   dataset?: string;
-  indicators?: Partial<Record<Timeframe, Array<{ id: string; parameters?: unknown }>>>;
+  indicators?: Partial<Record<Timeframe, string[]>>;
   strategy?: {
     id: string;
     version: string;

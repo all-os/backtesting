@@ -1,12 +1,8 @@
 {
   "dataset": "binance-futures-BTCUSDT-1m",
   "indicators": {
-    "30m": [
-      { "id": "rsi" }
-    ],
-    "1h": [
-      { "id": "rsi" }
-    ]
+    "30m": ["rsi"],
+    "1h": ["rsi"]
   },
   "strategy": {
     "id": "rsi-30m-confirmed-by-1h",
