@@ -80,7 +80,12 @@ tareas de indicadores.
   `NaN`, `Infinity`, `BigInt`, funciones o referencias cíclicas. Al recuperarlo
   se obtiene el mismo valor JSON, no la identidad ni los prototipos del objeto
   original. Se aplica la misma regla al `visual` de `BacktestResult` persistido
-  en `backtest_runs`.
+  en `backtest_runs`. `ChartGenerator.build()` declara su resultado como
+  serializable a JSON: con llamadas conformes a la API, genera un `ChartDocument`
+  de datos y comandos, sin guardar los callbacks como funciones; los valores
+  escalares no finitos de las series se representan como `null`. Esto garantiza
+  serialización, no saneamiento de seguridad: código JavaScript que pase valores
+  inválidos en runtime puede eludir las restricciones de tipos.
 - Consultar por clave después de cargar y resamplear el dataset.
 - Validar los `outputs` recuperados con el mismo esquema y reglas del contrato
   que los resultados nuevos. No validar `visual` contra un esquema de charts ni
