@@ -166,7 +166,11 @@ describe("causal output availability", () => {
       visual: {},
     }];
 
-    const strategy = await prepareStrategy({});
+    const strategy = await prepareStrategy({
+      strategy: {
+        rules: [{ id: "rsi-30m-cross", version: "1.0.0" }],
+      },
+    });
     expect(await evaluateStrategy(candles, indicators, strategy)).toEqual([
       { index: 59, ruleId: "rsi-30m-cross", value: "BUY" },
     ]);
@@ -213,12 +217,27 @@ describe("causal output availability", () => {
     expect(calls).toEqual(["30m:29", "30m:59", "1h:59"]);
   });
 
-  test("uses discovered strategy rules by default and allows explicitly disabling them", async () => {
+  test("loads only configured strategy rules", async () => {
     const defaultStrategy = await prepareStrategy({});
-    expect(strategyIdentity(defaultStrategy)).toEqual([
+    expect(strategyIdentity(defaultStrategy)).toEqual([]);
+
+    const configuredStrategy = await prepareStrategy({
+      strategy: {
+        rules: [{ id: "rsi-30m-cross", version: "1.0.0" }],
+      },
+    });
+    expect(strategyIdentity(configuredStrategy)).toEqual([
       { id: "rsi-30m-cross", version: "1.0.0", parameters: {}, evaluateOn: ["30m"] },
     ]);
     const disabledStrategy = await prepareStrategy({ strategy: { rules: [] } });
     expect(strategyIdentity(disabledStrategy)).toEqual([]);
+  });
+
+  test("rejects configured strategy rules that do not exist", async () => {
+    await expect(prepareStrategy({
+      strategy: {
+        rules: [{ id: "missing", version: "1.0.0" }],
+      },
+    })).rejects.toThrow("Unknown strategy rule 'missing'.");
   });
 });

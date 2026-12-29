@@ -30,7 +30,12 @@ describe("indicator contract", () => {
       "1m": candles(4, 60_000),
       "30m": candles(16, 30 * 60_000),
       "1h": candles(16, 60 * 60_000),
-    }, {});
+    }, {
+      indicators: {
+        "30m": [{ id: "rsi" }],
+        "1h": [{ id: "rsi" }],
+      },
+    });
 
     expect(result.map(({ timeframe, id }) => `${timeframe}/${id}`)).toEqual([
       "30m/rsi",
@@ -59,6 +64,16 @@ describe("indicator contract", () => {
     })).rejects.toThrow("Unknown indicator");
   });
 
+  test("does not load indicators that are not configured", async () => {
+    const result = await runIndicators({
+      "1m": candles(4, 60_000),
+      "30m": candles(16, 30 * 60_000),
+      "1h": candles(16, 60 * 60_000),
+    }, {});
+
+    expect(result).toEqual([]);
+  });
+
   test("rejects runtime parameter changes not supported by indicator contracts", async () => {
     await expect(runIndicators({
       "1m": [],
@@ -69,7 +84,7 @@ describe("indicator contract", () => {
     })).rejects.toThrow("does not accept runtime parameter overrides");
   });
 
-  test("discovered indicator outputs do not change when future candles are appended", async () => {
+  test("configured indicator outputs do not change when future candles are appended", async () => {
     const fullCandles = {
       "1m": candles(20, 60_000),
       "30m": candles(20, 30 * 60_000),
@@ -81,8 +96,14 @@ describe("indicator contract", () => {
       "30m": fullCandles["30m"].slice(0, prefixLength),
       "1h": fullCandles["1h"].slice(0, prefixLength),
     };
-    const fullResults = await runIndicators(fullCandles, {});
-    const prefixResults = await runIndicators(prefixCandles, {});
+    const config = {
+      indicators: {
+        "30m": [{ id: "rsi" }],
+        "1h": [{ id: "rsi" }],
+      },
+    };
+    const fullResults = await runIndicators(fullCandles, config);
+    const prefixResults = await runIndicators(prefixCandles, config);
 
     expect(prefixResults.map(({ timeframe, id }) => `${timeframe}/${id}`)).toEqual(
       fullResults.map(({ timeframe, id }) => `${timeframe}/${id}`),

@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalJson } from "./canonical.ts";
@@ -50,55 +50,56 @@ async function loadDefinition(
   return { timeframe, metadata, run: module.run };
 }
 
-export async function discoverIndicators(): Promise<LoadedIndicator[]> {
-  const loaded: LoadedIndicator[] = [];
-  for (const timeframe of TIMEFRAMES) {
-    const directory = new URL(`${timeframe}/Indicators/`, INDICATOR_ROOT);
-    let entries;
+async function loadConfiguredIndicator(
+  timeframe: Timeframe,
+  id: string,
+): Promise<LoadedIndicator> {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)) {
+    throw new Error(`Unknown indicator '${id}' for ${timeframe}.`);
+  }
+  for (const extension of [".ts", ".js"]) {
+    const url = new URL(`${timeframe}/Indicators/${id}${extension}`, INDICATOR_ROOT);
+    const file = fileURLToPath(url);
     try {
-      entries = await readdir(directory, { withFileTypes: true });
+      if (!(await stat(file)).isFile()) continue;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
-    const files = entries
-      .filter((entry) => entry.isFile() && /\.(ts|js)$/.test(entry.name) && !entry.name.endsWith(".test.ts"))
-      .map((entry) => fileURLToPath(new URL(`${timeframe}/Indicators/${entry.name}`, INDICATOR_ROOT)))
-      .sort();
-    for (const file of files) {
-      loaded.push(await loadDefinition(timeframe, file));
+    const indicator = await loadDefinition(timeframe, file);
+    if (indicator.metadata.id !== id) {
+      throw new Error(
+        `Configured indicator '${id}' for ${timeframe} does not match module id '${indicator.metadata.id}'.`,
+      );
     }
-    const ids = loaded.filter((item) => item.timeframe === timeframe)
-      .map((item) => item.metadata.id);
-    if (new Set(ids).size !== ids.length) {
-      throw new Error(`Duplicate indicator ids are not allowed in ${timeframe}.`);
-    }
+    return indicator;
   }
-  return loaded;
+  throw new Error(`Unknown indicator '${id}' for ${timeframe}.`);
 }
 
-function requestedIndicators(
+async function requestedIndicators(
   config: BacktestConfig,
-  discovered: readonly LoadedIndicator[],
-): Array<{ indicator: LoadedIndicator; parameters: unknown }> {
+): Promise<Array<{ indicator: LoadedIndicator; parameters: unknown }>> {
   const requested = config.indicators;
   const selected: Array<{ indicator: LoadedIndicator; parameters: unknown }> = [];
+  const loadedByTimeframe = new Map<Timeframe, Map<string, LoadedIndicator>>();
   for (const timeframe of TIMEFRAMES) {
-    const available = discovered.filter((item) => item.timeframe === timeframe);
     const entries = requested?.[timeframe];
-    if (entries === undefined) {
-      selected.push(...available.map((indicator) => ({
-        indicator,
-        parameters: indicator.metadata.parameters ?? {},
-      })));
-      continue;
-    }
+    if (entries === undefined) continue;
     const seen = new Set<string>();
     for (const entry of entries) {
       if (seen.has(entry.id)) throw new Error(`Duplicate indicator id '${entry.id}' for ${timeframe}.`);
       seen.add(entry.id);
-      const indicator = available.find((item) => item.metadata.id === entry.id);
-      if (!indicator) throw new Error(`Unknown indicator '${entry.id}' for ${timeframe}.`);
+      let timeframeIndicators = loadedByTimeframe.get(timeframe);
+      if (!timeframeIndicators) {
+        timeframeIndicators = new Map();
+        loadedByTimeframe.set(timeframe, timeframeIndicators);
+      }
+      let indicator = timeframeIndicators.get(entry.id);
+      if (!indicator) {
+        indicator = await loadConfiguredIndicator(timeframe, entry.id);
+        timeframeIndicators.set(entry.id, indicator);
+      }
       const parameters = entry.parameters === undefined
         ? indicator.metadata.parameters ?? {}
         : entry.parameters;
@@ -234,7 +235,7 @@ export async function runIndicators(
   candles: Record<Timeframe, import("./types.ts").Candle[]>,
   config: BacktestConfig,
 ): Promise<IndicatorOutput[]> {
-  const selected = requestedIndicators(config, await discoverIndicators());
+  const selected = await requestedIndicators(config);
   // Keep the chart library as a runtime dependency here so engine typechecking
   // does not pull the library's separate source tree into this package.
   const chartModulePath = new URL("../../open-charts/src/generator/index.ts", import.meta.url).href;

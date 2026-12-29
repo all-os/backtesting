@@ -1,4 +1,4 @@
-import { readdir } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import {
   TIMEFRAMES,
@@ -39,27 +39,36 @@ export interface PreparedStrategy {
   identity: readonly StrategyIdentityEntry[];
 }
 
-async function discoverRules(): Promise<LoadedRule[]> {
-  const entries = await readdir(STRATEGY_ROOT, { withFileTypes: true });
-  const files = entries
-    .filter((entry) => entry.isFile() && /\.(ts|js)$/.test(entry.name) && entry.name !== "index.ts")
-    .map((entry) => fileURLToPath(new URL(entry.name, STRATEGY_ROOT)))
-    .sort();
-  const rules: LoadedRule[] = [];
-  for (const file of files) {
+async function loadConfiguredRule(id: string): Promise<LoadedRule> {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)) {
+    throw new Error(`Unknown strategy rule '${id}'.`);
+  }
+  for (const extension of [".ts", ".js"]) {
+    const file = fileURLToPath(new URL(`${id}${extension}`, STRATEGY_ROOT));
+    try {
+      if (!(await stat(file)).isFile()) continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+
     const module = await import(file) as { definition?: StrategyRuleDefinition };
-    if (!module.definition) continue;
+    const definition = module.definition;
     if (
-      typeof module.definition.run !== "function" ||
-      typeof module.definition.id !== "string" ||
-      !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(module.definition.id) ||
-      typeof module.definition.version !== "string" ||
-      module.definition.version.length === 0
+      !definition ||
+      typeof definition.run !== "function" ||
+      typeof definition.id !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(definition.id) ||
+      typeof definition.version !== "string" ||
+      definition.version.length === 0
     ) {
       throw new TypeError(`Strategy rule ${file} has invalid stable metadata.`);
     }
+    if (definition.id !== id) {
+      throw new Error(`Configured strategy rule '${id}' does not match module id '${definition.id}'.`);
+    }
 
-    const requestedSchedule: unknown = module.definition.evaluateOn;
+    const requestedSchedule: unknown = definition.evaluateOn;
     const evaluateOn = requestedSchedule === undefined ? ["1m"] : requestedSchedule;
     if (
       !Array.isArray(evaluateOn) ||
@@ -71,48 +80,34 @@ async function discoverRules(): Promise<LoadedRule[]> {
         `Strategy rule ${file} must declare a non-empty evaluateOn list of unique supported timeframes.`,
       );
     }
-    rules.push({ definition: module.definition, evaluateOn: [...evaluateOn] as Timeframe[] });
+    return { definition, evaluateOn: [...evaluateOn] as Timeframe[] };
   }
-  const ids = rules.map((rule) => rule.definition.id);
-  if (new Set(ids).size !== ids.length) {
-    throw new Error("Duplicate strategy rule ids are not allowed.");
-  }
-  return rules;
+  throw new Error(`Unknown strategy rule '${id}'.`);
 }
 
-function selectedRules(
-  config: BacktestConfig,
-  rules: readonly LoadedRule[],
-): PreparedStrategyRule[] {
+async function selectedRules(config: BacktestConfig): Promise<PreparedStrategyRule[]> {
   const requested = config.strategy?.rules;
-  if (requested === undefined) {
-    return rules.map(({ definition, evaluateOn }) => ({
-      definition,
-      evaluateOn,
-      parameters: {},
-    }));
-  }
+  if (requested === undefined) return [];
   const seen = new Set<string>();
-  return requested.map((item) => {
+  const selected: PreparedStrategyRule[] = [];
+  for (const item of requested) {
     if (seen.has(item.id)) throw new Error(`Duplicate strategy rule id '${item.id}'.`);
     seen.add(item.id);
-    const rule = rules.find((candidate) => candidate.definition.id === item.id);
-    if (!rule) throw new Error(`Unknown strategy rule '${item.id}'.`);
+    const rule = await loadConfiguredRule(item.id);
     if (item.version !== rule.definition.version) {
       throw new Error(`Strategy rule '${item.id}' version mismatch.`);
     }
-    return {
+    selected.push({
       definition: rule.definition,
       evaluateOn: rule.evaluateOn,
       parameters: item.parameters === undefined ? {} : item.parameters,
-    };
-  });
+    });
+  }
+  return selected;
 }
 
 export async function prepareStrategy(config: BacktestConfig): Promise<PreparedStrategy> {
-  const rules = config.strategy?.rules?.length === 0
-    ? []
-    : selectedRules(config, await discoverRules());
+  const rules = await selectedRules(config);
   const identity = rules.map(({ definition, evaluateOn, parameters }) => ({
     id: definition.id,
     version: definition.version,
