@@ -42,13 +42,19 @@ la decisión.
 │ Evalúa al cierre de cada vela de 1m      │
 │ Emite decisiones por índice de vela     │
 └─────────────────────┬────────────────────┘
-                      ▼
+                       ▼
+┌──────────────────────────────────────────┐
+│ Backtest completo en memoria             │
+│ Aún no escribe resultados en SQLite      │
+└─────────────────────┬────────────────────┘
+                       ▼
 ┌──────────────────────────────────────────┐
 │ SQLite                                   │
-│ Persiste identidad, velas, outputs,      │
-│ visuales y decisiones                   │
+│ Al finalizar, persiste atómicamente      │
+│ identidad, velas, outputs, visuales y    │
+│ decisiones                              │
 └─────────────────────┬────────────────────┘
-                      ▼
+                       ▼
 ┌──────────────────────────────────────────┐
 │ Servicio de replay (separado del engine)│
 │ Lee el backtest y recorre las velas 1m  │
@@ -175,7 +181,9 @@ Los resultados se guardan en SQLite e incluyen, como mínimo:
 - el visual JSON de cada indicador;
 - decisiones de estrategia asociadas al índice de vela de 1m.
 
-La escritura de un backtest es atómica: el replay solo puede leer ejecuciones
+La escritura en SQLite comienza únicamente cuando el backtest ha terminado de
+calcularse. El motor conserva en memoria los resultados durante el cálculo y,
+al finalizar, los persiste atómicamente. El replay solo puede leer ejecuciones
 completas, nunca resultados parciales. Persistir las velas, los outputs y las
 decisiones permite reproducir el resultado sin volver a cargar el Parquet ni
 recalcular los indicadores.
