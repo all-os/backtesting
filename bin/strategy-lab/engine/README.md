@@ -11,6 +11,11 @@ bun run index.ts
 bun test
 ```
 
+The local API server is a separate process from the backtest CLI. Start it from
+this directory with `./local.sh server`; it listens on `127.0.0.1:8787` and exposes
+`GET /api/datasets`, which lists `.parquet` files from `dataset/` and includes
+the dataset currently selected in `config.json`.
+
 The CLI reads its configuration from `config.json` in this directory and writes
 `backtests.sqlite` inside `bin/engine`. The required `dataset` value is a
 filename without a path or extension, read from `bin/engine/dataset/<name>.parquet`.

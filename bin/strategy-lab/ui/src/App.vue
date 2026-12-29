@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Background, Controls, MiniMap, VueFlow, type Edge, type Node } from '@xyflow/vue'
 import StrategyNode from './components/StrategyNode.vue'
 
@@ -117,7 +117,49 @@ const edges = ref<Edge[]>([
 const nodeTypes = { strategy: StrategyNode }
 const selectedNode = computed(() => nodes.value.find((node) => node.selected))
 const nodeCount = computed(() => String(nodes.value.length).padStart(2, '0'))
+const datasets = ref<string[]>([])
+const selectedDataset = ref('')
+const datasetsLoading = ref(true)
+const datasetError = ref('')
 let nextNodeId = 5
+
+type DatasetCatalog = {
+  datasets: string[]
+  selected: string | null
+}
+
+async function loadDatasets() {
+  datasetsLoading.value = true
+  datasetError.value = ''
+
+  try {
+    const response = await fetch('/api/datasets')
+    if (!response.ok) throw new Error(`Dataset API returned ${response.status}`)
+
+    const catalog = (await response.json()) as DatasetCatalog
+    if (
+      !Array.isArray(catalog.datasets) ||
+      !catalog.datasets.every((dataset) => typeof dataset === 'string') ||
+      (catalog.selected !== null && typeof catalog.selected !== 'string')
+    ) {
+      throw new Error('Dataset API returned an invalid catalog')
+    }
+
+    datasets.value = catalog.datasets
+    selectedDataset.value =
+      catalog.selected && catalog.datasets.includes(catalog.selected)
+        ? catalog.selected
+        : (catalog.datasets[0] ?? '')
+  } catch (error) {
+    datasetError.value = error instanceof Error ? error.message : 'Unable to load datasets'
+  } finally {
+    datasetsLoading.value = false
+  }
+}
+
+onMounted(() => {
+  void loadDatasets()
+})
 
 function addBlock(block: BlockDefinition) {
   const index = nextNodeId++
@@ -340,11 +382,18 @@ function addBlock(block: BlockDefinition) {
           <label class="field-label" for="strategy-name">Strategy name</label>
           <input id="strategy-name" class="text-input" value="Untitled strategy" />
 
-          <label class="field-label field-label-spaced" for="market">Market</label>
-          <button id="market" class="select-input" type="button"><span>BTC / USD</span><span class="select-chevron">⌄</span></button>
-
-          <label class="field-label field-label-spaced" for="timeframe">Timeframe</label>
-          <button id="timeframe" class="select-input" type="button"><span>1 hour</span><span class="select-chevron">⌄</span></button>
+          <label class="field-label field-label-spaced" for="dataset">Dataset</label>
+          <select
+            id="dataset"
+            v-model="selectedDataset"
+            class="select-input"
+            :disabled="datasetsLoading || datasets.length === 0"
+          >
+            <option v-for="dataset in datasets" :key="dataset" :value="dataset">{{ dataset }}</option>
+          </select>
+          <p v-if="datasetsLoading" class="dataset-message">Loading datasets…</p>
+          <p v-else-if="datasetError" class="dataset-message dataset-error">{{ datasetError }}</p>
+          <p v-else-if="datasets.length === 0" class="dataset-message">No datasets found.</p>
 
           <label class="field-label field-label-spaced" for="capital">Initial capital</label>
           <div class="input-with-suffix"><span class="currency-prefix">$</span><input id="capital" value="10,000" /><span class="currency-suffix">USD</span></div>
@@ -513,8 +562,11 @@ kbd { display: grid; width: 17px; height: 18px; place-items: center; border: 1px
 .text-input, .select-input, .input-with-suffix { width: 100%; height: 34px; padding: 0 10px; border: 1px solid #30343a; border-radius: 5px; outline: 0; background: #17191c; color: #c9cbd0; font-family: inherit; font-size: 10px; }
 .text-input:focus, .input-with-suffix:focus-within { border-color: #555a62; }
 .text-area { height: 66px; padding-top: 9px; resize: vertical; line-height: 1.5; }
-.select-input { display: flex; align-items: center; justify-content: space-between; text-align: left; cursor: pointer; }
-.select-chevron { color: #888d93; font-size: 15px; }
+.select-input { display: block; appearance: auto; cursor: pointer; }
+.select-input:disabled { color: #777b82; cursor: wait; }
+.select-input option { background: #17191c; color: #d7d9dc; }
+.dataset-message { margin: 7px 0 0; color: #777b82; font-size: 9px; line-height: 1.4; }
+.dataset-error { color: #c58f8f; }
 .input-with-suffix { display: flex; align-items: center; gap: 7px; padding: 0 9px; }
 .input-with-suffix input { width: 100%; border: 0; outline: 0; background: transparent; color: #d1d3d6; font: inherit; }
 .currency-prefix, .currency-suffix { color: #7e8389; font-size: 10px; }
