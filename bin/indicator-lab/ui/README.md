@@ -34,7 +34,7 @@ npm install
 Start the compiler server in one terminal:
 
 ```sh
-npm --prefix ../open-charts install
+npm --prefix ../../shared/open-charts install
 npm --prefix compiler install
 npm --prefix compiler start
 ```

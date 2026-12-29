@@ -59,7 +59,8 @@ The service can be configured with:
 ## Development UI
 
 Vite proxies `/api/user/*` to this service. Publishing a compiled contract also
-requires the catalog service in [`bin/indicators`](../../indicators/README.md);
+requires the catalog service in
+[`bin/indicator-lab/indicators`](../indicators/README.md);
 Vite proxies `/api/indicators` and `/api/indicators/{id}` to that service. Start
 both services alongside PostgreSQL, the existing agent API, the compiler, and
 the UI. The UI starts with an empty script/chat list on a fresh database and

@@ -21,7 +21,7 @@ least-privilege `indicators_app` role and `indicators` schema and start the
 service:
 
 ```sh
-./bin/indicators/local.sh
+./bin/indicator-lab/indicators/local.sh
 ```
 
 Start the compiler from `bin/indicator-lab/compiler`:

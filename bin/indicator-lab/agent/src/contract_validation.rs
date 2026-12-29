@@ -29,6 +29,7 @@ pub(crate) async fn build_open_charts_package(compiler_directory: &Path) -> Resu
     let open_charts_directory = indicator_lab_directory
         .parent()
         .context("the /indicator-lab directory has no bin parent")?
+        .join("shared")
         .join("open-charts");
     if !open_charts_directory.is_dir() {
         bail!("the local open-charts package is not available");

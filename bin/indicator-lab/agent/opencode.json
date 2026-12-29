@@ -1,4 +1,4 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "skills": ["../../open-charts/.agents/skills"]
+  "skills": ["../../shared/open-charts/.agents/skills"]
 }
