@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { runBacktest } from "./src/backtest.ts";
+import { BACKTEST_DATABASE_FILE, runBacktest } from "./src/backtest.ts";
 import type { BacktestConfig } from "./src/types.ts";
 
 export { calculateBacktest, runBacktest } from "./src/backtest.ts";
@@ -22,13 +22,12 @@ async function main(args: string[]): Promise<void> {
     "--dataset",
     resolve(import.meta.dir, "../dataset/binance/futures/um/BTCUSDT/merged/BTCUSDT-1m.parquet"),
   ));
-  const databasePath = resolve(argument(args, "--database", resolve(import.meta.dir, "../../backtests.sqlite")));
   const configPath = args.includes("--config") ? resolve(argument(args, "--config", "")) : undefined;
   const config = configPath
     ? JSON.parse(await Bun.file(configPath).text()) as BacktestConfig
     : {};
 
-  const result = await runBacktest({ datasetPath, databasePath, config });
+  const result = await runBacktest({ datasetPath, config });
   console.log(JSON.stringify({
     id: result.id,
     datasetHash: result.datasetHash,
@@ -37,7 +36,7 @@ async function main(args: string[]): Promise<void> {
     ),
     indicators: result.indicators.map(({ timeframe, id, version }) => ({ timeframe, id, version })),
     decisions: result.decisions.length,
-    databasePath,
+    database: BACKTEST_DATABASE_FILE,
   }, null, 2));
 }
 

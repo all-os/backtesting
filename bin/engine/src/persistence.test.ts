@@ -21,7 +21,7 @@ describe("SQLite persistence and replay", () => {
   test("stores a complete result and replays only outputs closed by the candle", () => {
     const directory = mkdtempSync("/tmp/opencode/engine-replay-");
     temporaryDirectories.push(directory);
-    const databasePath = join(directory, "backtests.sqlite");
+    const sqliteFile = join(directory, "backtests.sqlite");
     const result: BacktestResult = {
       id: "test-backtest",
       createdAt: "2026-01-01T00:00:00.000Z",
@@ -45,8 +45,8 @@ describe("SQLite persistence and replay", () => {
       decisions: [{ index: 1, ruleId: "test-rule", value: { action: "hold" } }],
     };
 
-    persistBacktest(databasePath, result);
-    const replay = openReplay(databasePath, result.id);
+    persistBacktest(sqliteFile, result);
+    const replay = openReplay(sqliteFile, result.id);
     try {
       expect(replay.prev()).toBeNull();
       expect(replay.next()?.outputs["30m"]).toBeNull();

@@ -13,11 +13,11 @@ bun test
 
 By default the CLI reads
 `../dataset/binance/futures/um/BTCUSDT/merged/BTCUSDT-1m.parquet` and writes
-`backtests.sqlite` at the repository root. Override paths or provide a JSON
-configuration with:
+`backtests.sqlite` inside `bin/engine`. The dataset path and JSON configuration
+can be overridden with:
 
 ```sh
-bun run index.ts --dataset /path/data.parquet --database /path/results.sqlite --config config.json
+bun run index.ts --dataset /path/data.parquet --config config.json
 ```
 
 For example, `config.json` can select an indicator and declare rules (in order):
