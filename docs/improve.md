@@ -97,8 +97,10 @@ Cada timeframe puede tener cero o varios indicadores publicados.
 ## Strategy fuera de alcance
 
 No modificar Strategy, su contrato, su ciclo de actualización ni la ejecución
-de órdenes en esta fase. Mantener Strategy vacía/adaptada como placeholder.
-Los outputs de los indicadores no se entregan a Strategy; esa integración se
+de órdenes en esta fase. Mantener una implementación placeholder no-op que
+cumpla la interfaz que el runtime actual requiere (`update`,
+`applyOldState` y `getOldState`); `update` devuelve `[]`. No eliminar el módulo
+ni conectar los outputs de los indicadores a Strategy. Esa integración se
 resolverá en una fase futura.
 
 ## Pruebas de aceptación
