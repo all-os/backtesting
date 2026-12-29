@@ -1,0 +1,80 @@
+# Diseño: caché de indicadores
+
+## Objetivo
+
+Cuando una ejecución conserva los mismos datos, configuración y código para
+algunos indicadores, reutilizar sus resultados y ejecutar solo los indicadores
+que cambiaron. Todos los indicadores se consideran deterministas y cacheables;
+no se necesita una opción de opt-in por indicador.
+
+La caché solo evita cálculos de indicadores. Cada solicitud vuelve a ejecutar
+la estrategia y el backtest completo para generar decisiones, órdenes, trades,
+equity y métricas coherentes con la configuración actual.
+
+## Clave e invalidación
+
+La clave de cada resultado debe identificar exactamente el cálculo e incluir:
+
+- huella del dataset de entrada y versión del algoritmo de resampleo;
+- timeframe e identidad estable del indicador;
+- configuración del indicador, serializada de forma canónica;
+- huella del código ejecutable del indicador y de sus dependencias;
+- versión del contrato de indicador y de cualquier dependencia del motor que
+  pueda afectar al resultado.
+
+No usar solamente el nombre o la ruta del módulo como huella de código. Si no
+se puede calcular una huella fiable del artefacto ejecutable y sus dependencias,
+no reutilizar esa entrada. Los cambios en un indicador deben invalidar solo su
+propio resultado y los cálculos que dependan de él.
+
+Si un indicador consume outputs de otros indicadores, sus claves deben incluir
+las claves o las huellas de esos outputs. Los indicadores que solo consumen
+OHLCVT no necesitan esa dependencia adicional.
+
+## Almacenamiento y flujo
+
+- Añadir a SQLite una tabla independiente para la caché, sin cambiar el historial
+  de ejecuciones completas en `backtest_runs`.
+- Guardar por entrada la clave, metadatos de cálculo, outputs, `visual` y fecha
+  de creación/uso.
+- Consultar por clave después de cargar y resamplear el dataset.
+- Validar las entradas recuperadas con el mismo contrato que los resultados
+  nuevos. Una entrada ilegible, inválida o incompatible se trata como un fallo
+  de caché y se recalcula.
+- Enviar a workers únicamente las tareas sin una entrada válida. Combinar los
+  resultados cacheados y recién calculados en el orden de configuración.
+- Guardar solo resultados nuevos que hayan terminado correctamente y pasado la
+  validación. No cachear fallos parciales.
+- Volver a ejecutar siempre el backtest completo con el conjunto final de
+  outputs de indicadores.
+
+La escritura debe ser atómica. La política de retención debe limitar el
+crecimiento de SQLite y permitir eliminar entradas antiguas sin afectar los
+resultados de backtests ya persistidos.
+
+## Seguridad y determinismo
+
+El diseño asume que, dados los mismos OHLCVT, configuración, código y
+dependencias, un indicador produce el mismo resultado. La clave debe cubrir
+todos esos inputs para impedir reutilizar cálculos obsoletos.
+
+La caché no convierte los indicadores en código seguro ni los aísla: los
+workers siguen sin ser un sandbox. Se deben validar outputs tanto al calcularlos
+como al leerlos de SQLite; la base de datos de caché debe tratarse como datos,
+no como código ejecutable.
+
+## Cambios de implementación
+
+- `bin/engine/types.ts`: definir los metadatos necesarios para identificar el
+  cálculo, sin un flag de cacheabilidad por indicador.
+- `bin/engine/indicators.ts`: generar huellas de las entradas y del artefacto
+  ejecutable; validar resultados recuperados.
+- `bin/engine/persistence.ts`: añadir la tabla y las operaciones de lectura,
+  escritura y eliminación de entradas de caché.
+- `bin/engine/index.ts`: consultar la caché, ejecutar solo misses, combinar
+  resultados y volver a ejecutar `runBacktest`.
+- Pruebas: comprobar hits, misses, invalidación al cambiar datos, timeframe,
+  configuración, código o dependencias; fallback ante datos dañados; y
+  equivalencia entre ejecuciones con caché fría y caliente.
+- `bin/engine/README.md`: documentar la clave, invalidación, retención y límite
+  de seguridad.
