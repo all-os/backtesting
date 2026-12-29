@@ -463,7 +463,6 @@ async function compile(): Promise<boolean> {
   const sourceSnapshot = source.value
   isCompiling.value = true
   compiledSource.value = null
-  contractResult.value = null
   status.value = 'Compiling contract…'
   errors.value = []
 
@@ -723,7 +722,12 @@ function errorMessage(error: unknown): string {
               color="neutral"
             />
           </UFormField>
-          <p v-if="publishError" class="script-error-copy text-small" role="alert">
+          <p
+            v-show="publishError"
+            class="script-error-copy text-small"
+            role="alert"
+            aria-live="polite"
+          >
             {{ publishError }}
           </p>
         </div>
