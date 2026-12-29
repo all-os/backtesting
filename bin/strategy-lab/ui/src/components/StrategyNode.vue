@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Handle, Position, type Node, type NodeProps } from '@xyflow/vue'
+import { Handle, Position, type Node, type NodeProps, useVueFlow } from '@xyflow/vue'
+import type { ContextMenuItem } from '@nuxt/ui'
 
 type StrategyNode = Node<
   {
@@ -13,30 +14,46 @@ type StrategyNode = Node<
   'strategy'
 >
 
-defineProps<NodeProps<StrategyNode>>()
+const props = defineProps<NodeProps<StrategyNode>>()
+const { deleteElements } = useVueFlow()
+
+const contextMenuItems: ContextMenuItem[][] = [
+  [
+    {
+      label: 'Eliminar bloque',
+      icon: 'i-lucide-x',
+      color: 'error',
+      onSelect: () => {
+        void deleteElements({ nodes: [{ id: props.id }] })
+      },
+    },
+  ],
+]
 </script>
 
 <template>
-  <div class="strategy-node" :class="{ 'is-selected': selected }">
-    <Handle type="target" :position="Position.Left" />
-    <div class="node-topline">
-      <span class="node-type">{{ data.eyebrow }}</span>
-      <span class="node-number">{{ data.value }}</span>
-    </div>
-    <div class="node-main">
-      <span class="node-icon">{{ data.icon }}</span>
-      <div class="node-copy">
-        <strong>{{ data.title }}</strong>
-        <small>{{ data.subtitle }}</small>
+  <UContextMenu :items="contextMenuItems" :ui="{ content: 'strategy-context-menu' }">
+    <div class="strategy-node" :class="{ 'is-selected': selected }">
+      <Handle type="target" :position="Position.Left" />
+      <div class="node-topline">
+        <span class="node-type">{{ data.eyebrow }}</span>
+        <span class="node-number">{{ data.value }}</span>
       </div>
+      <div class="node-main">
+        <span class="node-icon">{{ data.icon }}</span>
+        <div class="node-copy">
+          <strong>{{ data.title }}</strong>
+          <small>{{ data.subtitle }}</small>
+        </div>
+      </div>
+      <div class="node-bottom">
+        <span class="node-status"></span>
+        <span>{{ data.tag }}</span>
+        <span class="node-more">•••</span>
+      </div>
+      <Handle type="source" :position="Position.Right" />
     </div>
-    <div class="node-bottom">
-      <span class="node-status"></span>
-      <span>{{ data.tag }}</span>
-      <span class="node-more">•••</span>
-    </div>
-    <Handle type="source" :position="Position.Right" />
-  </div>
+  </UContextMenu>
 </template>
 
 <style scoped>

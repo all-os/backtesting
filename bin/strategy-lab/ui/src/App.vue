@@ -67,52 +67,9 @@ const nodes = ref<StrategyFlowNode[]>([
       value: '01',
     },
   },
-  {
-    id: 'average',
-    type: 'strategy',
-    position: { x: 370, y: 145 },
-    data: {
-      eyebrow: 'INDICATOR',
-      title: 'Moving average',
-      subtitle: 'Simple · Close',
-      icon: '∿',
-      tag: 'SMA · 20',
-      value: '02',
-    },
-  },
-  {
-    id: 'signal',
-    type: 'strategy',
-    position: { x: 660, y: 145 },
-    data: {
-      eyebrow: 'LOGIC',
-      title: 'Price crossover',
-      subtitle: 'Close crosses above',
-      icon: '⇄',
-      tag: 'CONDITION',
-      value: '03',
-    },
-  },
-  {
-    id: 'order',
-    type: 'strategy',
-    position: { x: 950, y: 145 },
-    data: {
-      eyebrow: 'EXECUTION',
-      title: 'Place order',
-      subtitle: 'Buy · 100% equity',
-      icon: '⌁',
-      tag: 'MARKET ORDER',
-      value: '04',
-    },
-  },
 ])
 
-const edges = ref<Edge[]>([
-  { id: 'price-average', source: 'price', target: 'average', animated: true },
-  { id: 'average-signal', source: 'average', target: 'signal', animated: true },
-  { id: 'signal-order', source: 'signal', target: 'order', animated: true },
-])
+const edges = ref<Edge[]>([])
 
 const nodeTypes = { strategy: StrategyNode }
 const selectedNode = computed(() => nodes.value.find((node) => node.selected))
@@ -121,7 +78,7 @@ const datasets = ref<string[]>([])
 const selectedDataset = ref('')
 const datasetsLoading = ref(true)
 const datasetError = ref('')
-let nextNodeId = 5
+let nextNodeId = 2
 
 type DatasetCatalog = {
   datasets: string[]
@@ -168,7 +125,10 @@ function addBlock(block: BlockDefinition) {
     {
       id: `block-${index}`,
       type: 'strategy',
-      position: { x: 130 + ((index - 5) % 3) * 90, y: 350 + Math.floor((index - 5) / 3) * 130 },
+      position: {
+        x: 370 + ((index - 2) % 3) * 290,
+        y: 145 + Math.floor((index - 2) / 3) * 180,
+      },
       data: {
         eyebrow: block.eyebrow,
         title: block.title,

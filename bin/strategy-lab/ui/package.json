@@ -11,8 +11,10 @@
     "type-check": "vue-tsc --build"
   },
   "dependencies": {
+    "@nuxt/ui": "^4.13.3",
     "@xyflow/vue": "^2.1.0",
     "pinia": "^4.1.0",
+    "tailwindcss": "^4.3.5",
     "vue": "^3.5.47"
   },
   "devDependencies": {
