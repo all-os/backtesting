@@ -88,7 +88,7 @@ async fn list_indicators(
     let indicators = sqlx::query_as::<_, IndicatorSummary>(
         "SELECT id, name, description, source_sha256 AS sha256, \
          contract_schema_version, created_at::text AS created_at \
-         FROM indicators.catalog ORDER BY created_at DESC, id",
+         FROM indicator_lab.catalog ORDER BY created_at DESC, id",
     )
     .fetch_all(&state.pool)
     .await
@@ -117,7 +117,7 @@ async fn publish_indicator(
     validate_with_compiler(&state, &request.contract_ts).await?;
     let sha256 = hash_source(&request.contract_ts);
     let indicator = sqlx::query_as::<_, IndicatorSummary>(
-        "INSERT INTO indicators.catalog \
+        "INSERT INTO indicator_lab.catalog \
          (id, name, description, contract_ts, source_sha256, contract_schema_version) \
          VALUES ($1, $2, $3, $4, $5, $6) \
          RETURNING id, name, description, source_sha256 AS sha256, \
@@ -144,7 +144,7 @@ async fn get_indicator(
     let indicator = sqlx::query_as::<_, IndicatorRecord>(
         "SELECT id, name, description, source_sha256 AS sha256, \
          contract_schema_version, contract_ts, created_at::text AS created_at \
-         FROM indicators.catalog WHERE id = $1",
+         FROM indicator_lab.catalog WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&state.pool)

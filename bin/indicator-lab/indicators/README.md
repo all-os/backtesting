@@ -1,10 +1,10 @@
 # Indicators catalog service
 
 This Rust service stores validated, published Indicator Lab contracts in the
-existing PostgreSQL `backtest` database, under its own `indicators` schema. It
-does not replace Indicator Lab's saved editor scripts. The service listens on
-`127.0.0.1:3003` by default and asks the Indicator Lab compiler to validate each
-contract before saving it.
+existing PostgreSQL `backtest` database, in the `indicator_lab` schema alongside
+Indicator Lab's saved editor scripts. It does not replace those scripts. The
+service listens on `127.0.0.1:3003` by default and asks the Indicator Lab
+compiler to validate each contract before saving it.
 
 ## PostgreSQL setup
 
@@ -18,7 +18,8 @@ The local launcher creates `.env` from `.env.example` if it does not exist.
 Review its development database settings if your PostgreSQL credentials differ
 from the repository defaults. Then run the launcher to provision the
 least-privilege `indicators_app` role and `indicators` schema and start the
-service:
+service. The role gets access to `indicator_lab.catalog`; `indicators` is kept
+only for this service's SQLx migration history:
 
 ```sh
 ./bin/indicator-lab/indicators/local.sh
@@ -30,9 +31,12 @@ Start the compiler from `bin/indicator-lab/compiler`:
 npm start
 ```
 
-The service applies its versioned migrations on startup. `INDICATORS_DATABASE_URL`
-can override the default app connection. `INDICATORS_COMPILER_URL` configures the
-compiler endpoint; it defaults to `http://127.0.0.1:4174/api/compile`.
+The service applies its versioned migrations on startup, moving an existing
+`indicators.catalog` table into `indicator_lab` when upgrading. The separate
+migration history schema prevents conflicts with the user service's SQLx
+migrations. `INDICATORS_DATABASE_URL` can override the default app connection.
+`INDICATORS_COMPILER_URL` configures the compiler endpoint; it defaults to
+`http://127.0.0.1:4174/api/compile`.
 The Lab Vite proxy target can be changed with `INDICATORS_URL`; it defaults to
 `http://127.0.0.1:3003`.
 
