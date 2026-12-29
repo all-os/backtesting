@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { Background, Controls, MiniMap, VueFlow, type Edge, type Node } from '@xyflow/vue'
+import {
+  Background,
+  Controls,
+  MiniMap,
+  VueFlow,
+  type Edge,
+  type Node,
+  type VueFlowInstance,
+} from '@xyflow/vue'
 import StrategyNode from './components/StrategyNode.vue'
 
 type StrategyData = {
@@ -117,6 +125,10 @@ async function loadDatasets() {
 onMounted(() => {
   void loadDatasets()
 })
+
+function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
+  void flow.fitView()
+}
 
 function addBlock(block: BlockDefinition) {
   const index = nextNodeId++
@@ -283,7 +295,7 @@ function addBlock(block: BlockDefinition) {
           :min-zoom="0.25"
           :max-zoom="1.5"
           :default-viewport="{ x: 40, y: 80, zoom: 0.78 }"
-          fit-view-on-init
+          @init="fitLoadedLayout"
           :nodes-connectable="true"
           :elements-selectable="true"
           :delete-key-code="['Backspace', 'Delete']"
