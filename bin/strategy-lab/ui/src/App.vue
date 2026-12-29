@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, markRaw, onMounted, ref } from 'vue'
+import { computed, markRaw, onMounted, ref, watch } from 'vue'
 import {
   Background,
   Controls,
@@ -18,6 +18,7 @@ type StrategyData = {
   icon: string
   tag: string
   value: string
+  acceptsInput: boolean
 }
 
 type StrategyFlowNode = Node<StrategyData, 'strategy'>
@@ -28,11 +29,12 @@ type BlockDefinition = Omit<StrategyData, 'value'> & {
 
 const blockLibrary: BlockDefinition[] = [
   {
-    eyebrow: 'MARKET DATA',
-    title: 'Price feed',
+    eyebrow: 'DATA',
+    title: 'Dataset',
     subtitle: 'OHLCV market data',
-    icon: '↗',
-    tag: 'INPUT',
+    icon: 'database',
+    tag: 'DATASET',
+    acceptsInput: false,
     description: 'Load candle data for a selected market and timeframe.',
   },
   {
@@ -41,6 +43,7 @@ const blockLibrary: BlockDefinition[] = [
     subtitle: 'Trend calculation',
     icon: '∿',
     tag: 'SMA · 20',
+    acceptsInput: true,
     description: 'Calculate a moving average from the incoming price series.',
   },
   {
@@ -49,6 +52,7 @@ const blockLibrary: BlockDefinition[] = [
     subtitle: 'Compare two series',
     icon: '⇄',
     tag: 'CONDITION',
+    acceptsInput: true,
     description: 'Create a signal when the fast and slow series cross.',
   },
   {
@@ -57,6 +61,7 @@ const blockLibrary: BlockDefinition[] = [
     subtitle: 'Manage position',
     icon: '⌁',
     tag: 'ACTION',
+    acceptsInput: true,
     description: 'Define how the strategy enters or exits a position.',
   },
 ]
@@ -67,12 +72,13 @@ const nodes = ref<StrategyFlowNode[]>([
     type: 'strategy',
     position: { x: 80, y: 145 },
     data: {
-      eyebrow: 'MARKET DATA',
+      eyebrow: 'DATA',
       title: 'BTC / USD',
       subtitle: '1h · Coinbase',
-      icon: '↗',
-      tag: 'PRICE FEED',
+      icon: 'database',
+      tag: 'DATASET',
       value: '01',
+      acceptsInput: false,
     },
   },
 ])
@@ -86,6 +92,8 @@ const datasets = ref<string[]>([])
 const selectedDataset = ref('')
 const datasetsLoading = ref(true)
 const datasetError = ref('')
+const isStrategySettingsOpen = ref(false)
+const strategySettingsDialog = ref<HTMLDialogElement | null>(null)
 let nextNodeId = 2
 
 type DatasetCatalog = {
@@ -126,11 +134,25 @@ onMounted(() => {
   void loadDatasets()
 })
 
+watch(isStrategySettingsOpen, (isOpen) => {
+  const dialog = strategySettingsDialog.value
+  if (!dialog) return
+
+  if (isOpen && !dialog.open) dialog.showModal()
+  if (!isOpen && dialog.open) dialog.close()
+})
+
+function closeStrategySettings() {
+  isStrategySettingsOpen.value = false
+}
+
 function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
   void flow.fitView()
 }
 
 function addBlock(block: BlockDefinition) {
+  if (!canAddBlock(block)) return
+
   const index = nextNodeId++
   nodes.value = [
     ...nodes.value,
@@ -148,9 +170,17 @@ function addBlock(block: BlockDefinition) {
         icon: block.icon,
         tag: block.tag,
         value: String(index).padStart(2, '0'),
+        acceptsInput: block.acceptsInput,
       },
     },
   ]
+}
+
+function canAddBlock(block: BlockDefinition) {
+  return (
+    block.tag !== 'DATASET' ||
+    !nodes.value.some((node) => node.data.tag === 'DATASET')
+  )
 }
 </script>
 
@@ -167,6 +197,20 @@ function addBlock(block: BlockDefinition) {
         <span>Workspace</span>
         <span class="breadcrumb-slash">/</span>
         <strong>Untitled strategy</strong>
+        <button
+          class="strategy-settings-button"
+          type="button"
+          aria-label="Open strategy settings"
+          aria-haspopup="dialog"
+          aria-controls="strategy-settings-dialog"
+          :aria-expanded="isStrategySettingsOpen"
+          @click="isStrategySettingsOpen = true"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0a2.34 2.34 0 0 0 3.319 1.915a2.34 2.34 0 0 1 2.33 4.033a2.34 2.34 0 0 0 0 3.831a2.34 2.34 0 0 1-2.33 4.033a2.34 2.34 0 0 0-3.319 1.915a2.34 2.34 0 0 1-4.659 0a2.34 2.34 0 0 0-3.32-1.915a2.34 2.34 0 0 1-2.33-4.033a2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
+            <circle cx="12" cy="12" r="3" />
+          </svg>
+        </button>
         <span class="draft-pill">DRAFT</span>
       </div>
 
@@ -218,9 +262,17 @@ function addBlock(block: BlockDefinition) {
           :key="block.title"
           class="library-block"
           type="button"
+          :disabled="!canAddBlock(block)"
           @click="addBlock(block)"
         >
-          <span class="block-icon data-icon">{{ block.icon }}</span>
+          <span class="block-icon data-icon">
+            <svg v-if="block.icon === 'database'" viewBox="0 0 24 24" aria-hidden="true">
+              <ellipse cx="12" cy="5" rx="9" ry="3" />
+              <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+              <path d="M3 12a9 3 0 0 0 18 0" />
+            </svg>
+            <template v-else>{{ block.icon }}</template>
+          </span>
           <span class="block-copy"><strong>{{ block.title }}</strong><small>Market input</small></span>
           <span class="add-symbol">+</span>
         </button>
@@ -321,17 +373,23 @@ function addBlock(block: BlockDefinition) {
     </main>
 
     <aside class="inspector">
-      <div class="inspector-heading">
-        <div>
-          <p class="eyebrow">CONFIGURATION</p>
-          <h2>{{ selectedNode ? 'Block settings' : 'Strategy settings' }}</h2>
-        </div>
-        <button class="subtle-icon-button" type="button" aria-label="More settings">•••</button>
-      </div>
-
       <template v-if="selectedNode">
+        <div class="inspector-heading">
+          <div>
+            <p class="eyebrow">CONFIGURATION</p>
+            <h2>Block settings</h2>
+          </div>
+          <button class="subtle-icon-button" type="button" aria-label="More settings">•••</button>
+        </div>
         <div class="selected-block">
-          <span class="selected-icon">{{ selectedNode.data.icon }}</span>
+          <span class="selected-icon">
+            <svg v-if="selectedNode.data.icon === 'database'" viewBox="0 0 24 24" aria-hidden="true">
+              <ellipse cx="12" cy="5" rx="9" ry="3" />
+              <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+              <path d="M3 12a9 3 0 0 0 18 0" />
+            </svg>
+            <template v-else>{{ selectedNode.data.icon }}</template>
+          </span>
           <div><small>{{ selectedNode.data.eyebrow }}</small><strong>{{ selectedNode.data.title }}</strong></div>
         </div>
         <div class="settings-section">
@@ -339,36 +397,24 @@ function addBlock(block: BlockDefinition) {
           <input id="block-name" class="text-input" :value="selectedNode.data.title" readonly />
           <label class="field-label field-label-spaced" for="block-description">Description</label>
           <textarea id="block-description" class="text-input text-area" :value="selectedNode.data.subtitle" readonly></textarea>
+          <template v-if="selectedNode.data.tag === 'DATASET'">
+            <label class="field-label field-label-spaced" for="dataset">Dataset</label>
+            <select
+              id="dataset"
+              v-model="selectedDataset"
+              class="select-input"
+              :disabled="datasetsLoading || datasets.length === 0"
+            >
+              <option v-for="dataset in datasets" :key="dataset" :value="dataset">{{ dataset }}</option>
+            </select>
+            <p v-if="datasetsLoading" class="dataset-message">Loading datasets…</p>
+            <p v-else-if="datasetError" class="dataset-message dataset-error">{{ datasetError }}</p>
+            <p v-else-if="datasets.length === 0" class="dataset-message">No datasets found.</p>
+          </template>
         </div>
         <div class="inspector-note">
           <span class="note-icon">i</span>
           <p>Connect this block to another node to build your strategy workflow.</p>
-        </div>
-      </template>
-      <template v-else>
-        <div class="strategy-summary">
-          <div class="summary-icon">⌘</div>
-          <div><strong>New strategy</strong><small>Not connected to a backtest</small></div>
-        </div>
-        <div class="settings-section">
-          <label class="field-label" for="strategy-name">Strategy name</label>
-          <input id="strategy-name" class="text-input" value="Untitled strategy" />
-
-          <label class="field-label field-label-spaced" for="dataset">Dataset</label>
-          <select
-            id="dataset"
-            v-model="selectedDataset"
-            class="select-input"
-            :disabled="datasetsLoading || datasets.length === 0"
-          >
-            <option v-for="dataset in datasets" :key="dataset" :value="dataset">{{ dataset }}</option>
-          </select>
-          <p v-if="datasetsLoading" class="dataset-message">Loading datasets…</p>
-          <p v-else-if="datasetError" class="dataset-message dataset-error">{{ datasetError }}</p>
-          <p v-else-if="datasets.length === 0" class="dataset-message">No datasets found.</p>
-
-          <label class="field-label field-label-spaced" for="capital">Initial capital</label>
-          <div class="input-with-suffix"><span class="currency-prefix">$</span><input id="capital" value="10,000" /><span class="currency-suffix">USD</span></div>
         </div>
       </template>
 
@@ -379,6 +425,39 @@ function addBlock(block: BlockDefinition) {
         <div class="overview-row"><span>Slippage</span><strong>0.05%</strong></div>
       </div>
     </aside>
+
+    <dialog
+      id="strategy-settings-dialog"
+      ref="strategySettingsDialog"
+      class="strategy-settings-dialog"
+      aria-labelledby="strategy-settings-title"
+      @close="isStrategySettingsOpen = false"
+      @click.self="closeStrategySettings"
+    >
+      <div class="strategy-settings-heading">
+        <div>
+          <p class="eyebrow">CONFIGURATION</p>
+          <h2 id="strategy-settings-title">Strategy settings</h2>
+        </div>
+        <button
+          class="subtle-icon-button"
+          type="button"
+          aria-label="Close strategy settings"
+          @click="closeStrategySettings"
+        >×</button>
+      </div>
+      <div class="strategy-summary">
+        <div class="summary-icon">⌘</div>
+        <div><strong>New strategy</strong><small>Not connected to a backtest</small></div>
+      </div>
+      <div class="settings-section">
+        <label class="field-label" for="strategy-name">Strategy name</label>
+        <input id="strategy-name" class="text-input" value="Untitled strategy" />
+
+        <label class="field-label field-label-spaced" for="capital">Initial capital</label>
+        <div class="input-with-suffix"><span class="currency-prefix">$</span><input id="capital" value="10,000" /><span class="currency-suffix">USD</span></div>
+      </div>
+    </dialog>
   </div>
 </template>
 
@@ -448,6 +527,10 @@ function addBlock(block: BlockDefinition) {
 .topbar-divider { width: 1px; height: 24px; background: var(--border-subtle); }
 .breadcrumb { display: flex; align-items: center; gap: 10px; min-width: 0; padding-left: 23px; color: var(--ui-text-dimmed); font-size: 12px; }
 .breadcrumb strong { overflow: hidden; color: var(--ui-text); font-weight: 550; text-overflow: ellipsis; white-space: nowrap; }
+.strategy-settings-button { display: grid; width: 24px; height: 24px; flex: 0 0 auto; place-items: center; padding: 0; border: 1px solid #34383e; border-radius: 5px; background: transparent; color: #92979e; cursor: pointer; }
+.strategy-settings-button:hover { border-color: #50555d; background: #202226; color: #e0e2e5; }
+.strategy-settings-button:focus-visible { outline: 2px solid #aeb3ba; outline-offset: 2px; }
+.strategy-settings-button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 .breadcrumb-slash { color: #52565c; }
 .draft-pill { padding: 3px 6px; border: 1px solid #363a40; border-radius: 4px; color: var(--text-muted); font-size: 9px; font-weight: 700; letter-spacing: .65px; }
 .topbar-actions { display: flex; align-items: center; gap: 13px; margin-left: auto; }
@@ -486,7 +569,10 @@ kbd { display: grid; width: 17px; height: 18px; place-items: center; border: 1px
 .group-label { margin: 17px 8px 7px; color: #70747a; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
 .library-block { display: flex; width: 100%; align-items: center; gap: 9px; padding: 8px 7px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ui-text); text-align: left; cursor: pointer; }
 .library-block:hover { border-color: #30343a; background: #191b1e; }
+.library-block:disabled { opacity: .48; cursor: not-allowed; }
+.library-block:disabled:hover { border-color: transparent; background: transparent; }
 .block-icon { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border: 1px solid #383c42; border-radius: 6px; background: #202226; color: #c1c4c8; font-size: 16px; }
+.block-icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 .indicator-icon { color: #b7bbc1; }
 .logic-icon { color: #d0d2d5; }
 .execution-icon { color: #d2d4d7; }
@@ -525,6 +611,7 @@ kbd { display: grid; width: 17px; height: 18px; place-items: center; border: 1px
 .inspector-heading h2 { font-size: 13px; }
 .strategy-summary, .selected-block { display: flex; align-items: center; gap: 10px; margin: 0 14px 19px; padding: 12px 10px; border: 1px solid #30343a; border-radius: 7px; background: #181a1d; }
 .summary-icon, .selected-icon { display: grid; width: 31px; height: 31px; flex: 0 0 auto; place-items: center; border: 1px solid #3c4046; border-radius: 6px; background: #23262a; color: #c7cacf; font-size: 16px; }
+.selected-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 .strategy-summary div:last-child, .selected-block div { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
 .strategy-summary strong, .selected-block strong { color: #d6d8db; font-size: 11px; font-weight: 580; }
 .strategy-summary small, .selected-block small { color: #7d8289; font-size: 9px; }
@@ -552,6 +639,14 @@ kbd { display: grid; width: 17px; height: 18px; place-items: center; border: 1px
 .overview-row { display: flex; justify-content: space-between; padding: 7px 15px; color: #858a90; font-size: 9px; }
 .overview-row strong { color: #c0c3c7; font-weight: 500; }
 
+.strategy-settings-dialog { width: min(440px, calc(100vw - 32px)); max-width: unset; max-height: calc(100vh - 40px); margin: auto; padding: 0; overflow: auto; border: 1px solid #383c42; border-radius: 10px; background: #141619; color: var(--ui-text); box-shadow: 0 24px 80px #000a; }
+.strategy-settings-dialog::backdrop { background: rgba(5, 6, 8, .72); backdrop-filter: blur(3px); }
+.strategy-settings-heading { display: flex; align-items: center; justify-content: space-between; padding: 22px 20px 18px; border-bottom: 1px solid #292c30; }
+.strategy-settings-heading .eyebrow { margin-bottom: 6px; }
+.strategy-settings-heading h2 { font-size: 15px; }
+.strategy-settings-dialog .strategy-summary { margin: 18px 20px; }
+.strategy-settings-dialog .settings-section { padding: 0 20px 22px; }
+
 :deep(.vue-flow__controls) { bottom: 17px; left: 16px; display: flex; gap: 4px; overflow: hidden; padding: 3px; border: 1px solid #30343a; border-radius: 6px; background: #191b1e; box-shadow: 0 5px 18px #0005; }
 :deep(.vue-flow__controls-button) { width: 24px; height: 24px; border: 0; border-radius: 4px; background: transparent; fill: #a7abb0; }
 :deep(.vue-flow__controls-button:hover) { background: #2b2e33; }
@@ -578,9 +673,10 @@ kbd { display: grid; width: 17px; height: 18px; place-items: center; border: 1px
 
 @media (max-width: 650px) {
   .strategy-app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr); }
-  .activity-rail, .block-sidebar, .topbar-divider, .breadcrumb, .keyboard-button, .avatar { display: none; }
+  .activity-rail, .block-sidebar, .topbar-divider, .breadcrumb > span, .keyboard-button, .avatar { display: none; }
   .topbar { padding: 0 12px; }
   .brand { width: auto; }
+  .breadcrumb { flex: 1; gap: 7px; padding-left: 10px; }
   .topbar-actions { gap: 0; }
   .run-button { padding: 8px 10px; }
   .canvas-hint, :deep(.vue-flow__minimap) { display: none; }

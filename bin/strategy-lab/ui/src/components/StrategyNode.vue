@@ -10,6 +10,7 @@ type StrategyNode = Node<
     icon: string
     tag: string
     value: string
+    acceptsInput: boolean
   },
   'strategy'
 >
@@ -34,13 +35,20 @@ const contextMenuItems: ContextMenuItem[][] = [
 <template>
   <UContextMenu :items="contextMenuItems" :ui="{ content: 'strategy-context-menu' }">
     <div class="strategy-node" :class="{ 'is-selected': selected }">
-      <Handle type="target" :position="Position.Left" />
+      <Handle v-if="data.acceptsInput" type="target" :position="Position.Left" />
       <div class="node-topline">
         <span class="node-type">{{ data.eyebrow }}</span>
         <span class="node-number">{{ data.value }}</span>
       </div>
       <div class="node-main">
-        <span class="node-icon">{{ data.icon }}</span>
+        <span class="node-icon">
+          <svg v-if="data.icon === 'database'" viewBox="0 0 24 24" aria-hidden="true">
+            <ellipse cx="12" cy="5" rx="9" ry="3" />
+            <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+            <path d="M3 12a9 3 0 0 0 18 0" />
+          </svg>
+          <template v-else>{{ data.icon }}</template>
+        </span>
         <div class="node-copy">
           <strong>{{ data.title }}</strong>
           <small>{{ data.subtitle }}</small>
@@ -86,6 +94,7 @@ const contextMenuItems: ContextMenuItem[][] = [
 .node-number { color: #62676e; font-size: 8px; font-variant-numeric: tabular-nums; }
 .node-main { display: flex; align-items: center; gap: 10px; padding-bottom: 11px; }
 .node-icon { display: grid; width: 34px; height: 34px; flex: 0 0 auto; place-items: center; border: 1px solid #41454b; border-radius: 6px; background: #25282c; color: #d2d5d9; font-size: 18px; }
+.node-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 .node-copy { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
 .node-copy strong { overflow: hidden; color: #e0e2e5; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
 .node-copy small { overflow: hidden; color: #90949a; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
