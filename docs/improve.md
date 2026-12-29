@@ -204,11 +204,24 @@ mercado mediante esa referencia. Si no existe un almacén compartido e inmutable
 se deberá persistir también una copia de los datos de mercado usados para que la
 referencia no quede rota.
 
-La persistencia se encapsula detrás de una interfaz de repositorio, separada del
-cálculo. La escritura debe ser atómica: el servicio no debe ver resultados
-parciales si el proceso falla. El backend y el formato físico se eligen al
-implementar según la infraestructura existente; el contrato lógico del
-`BacktestResult` debe ser versionado e independiente del backend.
+La persistencia se implementa en SQLite y se encapsula detrás de una interfaz de
+repositorio, separada del cálculo. En Bun se usa la API integrada `bun:sqlite`;
+no se añade un servidor de base de datos ni una dependencia SQLite externa. La
+ruta del archivo SQLite se configura mediante `BACKTEST_DB_PATH` y debe
+resolver a un archivo persistente, no a una base de datos en memoria.
+
+Cada `runId` se guarda como una fila completa en una tabla `backtest_runs`, con
+`run_id` como clave primaria, `schema_version`, metadatos consultables del motor
+y del dataset, y el `BacktestResult` versionado serializado en una columna
+`result_json`. La carga debe reconstruir un resultado equivalente al calculado;
+los metadatos y el JSON deben validarse para que no diverjan. El contrato lógico
+del `BacktestResult` sigue versionado e independiente del esquema físico de
+SQLite.
+
+La escritura se realiza en una transacción: no se confirma la fila hasta que el
+resultado completo se haya serializado y validado. Si ocurre un error, se hace
+rollback; el servicio consumidor nunca debe ver una ejecución parcial. La
+interfaz de repositorio ofrece al menos guardar y recuperar por `runId`.
 
 El servicio de replay es propietario de la navegación, el cursor y la
 visualización. El engine no crea checkpoints de navegación ni expone APIs de
@@ -227,7 +240,8 @@ Mantener la implementación dentro de `bin/engine`, además de este documento:
 - `worker.ts`: worker que ejecuta una tarea de indicador.
 - `worker-pool.ts` (o equivalente): límite de concurrencia, IDs estables,
   propagación de errores y ensamblado determinista.
-- `persistence.ts`: contrato de repositorio y escritura atómica de resultados.
+- `persistence.ts`: contrato de repositorio e implementación SQLite con
+  escritura atómica de resultados.
 - Tests con Bun y datos sintéticos, sin requerir el dataset completo.
 
 La dependencia propuesta para leer Parquet es `hyparquet`, instalada desde
@@ -264,6 +278,6 @@ un sustituto ni modificar `contract.ts`.
    timeframe e indicador.
 8. **Determinismo:** mismos datos y configuración producen iguales decisiones,
    operaciones y métricas.
-9. **Persistencia:** resultado versionado, lectura de vuelta equivalente al
-   resultado calculado y ausencia de resultado parcial ante un fallo de
-   escritura.
+9. **Persistencia SQLite:** resultado versionado, lectura de vuelta equivalente
+   al resultado calculado, recuperación por `runId` y ausencia de resultado
+   parcial ante un fallo de escritura/transacción.
