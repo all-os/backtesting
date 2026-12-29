@@ -13,6 +13,10 @@ definidos y validados dentro del propio contrato; OHLCVT es la única entrada de
 datos dinámica. El contrato, su timeframe y sus dependencias también forman
 parte de la identidad del cálculo.
 
+La única interfaz del contrato es `run`: recibe las entradas del cálculo y
+genera los outputs del indicador, incluido `visual` cuando corresponda. No hay
+otra API del contrato.
+
 Cada indicador es independiente: su resultado depende de las velas OHLCVT de su
 timeframe y de sus propios parámetros. No recibe ni consume outputs de otros
 indicadores.
