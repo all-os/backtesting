@@ -9,9 +9,10 @@ memoria el dataset:
 bin/dataset/binance/futures/um/BTCUSDT/merged/BTCUSDT-1m.parquet
 ```
 
-La granularidad base es 1m. Los timeframes superiores se generan a partir de
-esa serie. El usuario configura indicadores por timeframe y una estrategia que
-consume sus outputs.
+La granularidad base y de ejecución es 1m. Los timeframes superiores se generan
+a partir de esa serie. El timeframe principal de la estrategia es **30m**; 1h
+queda disponible como timeframe secundario/de contexto. El usuario configura
+indicadores por timeframe y una estrategia que consume sus outputs.
 
 El archivo `bin/engine/contract.ts` es el contrato de indicador de referencia
 y **no debe modificarse**.
@@ -34,13 +35,20 @@ estrategia que se ejecutará después:
 
 ```ts
 {
+  baseTimeframe: "1m",
+  primaryTimeframe: "30m",
   timeframes: [
-    { timeframe: "1m", indicators: [indicator1, indicator2] },
-    { timeframe: "5m", indicators: [indicator1] },
+    { timeframe: "30m", indicators: [rsi] },
+    { timeframe: "1h", indicators: [rsi] },
   ],
   strategy: strategyContract,
 }
 ```
+
+Las series `30m` y `1h` se resamplean desde la serie base `1m`; cada una tiene
+su propio RSI y sus outputs quedan identificados por timeframe. El RSI de 30m
+gobierna por defecto las señales de la estrategia; el RSI de 1h queda disponible
+como contexto y solo afecta decisiones si se define una regla explícita.
 
 Los identificadores, fuentes/configuración de indicadores y el formato exacto
 del contrato de estrategia se concretarán al implementar. Cada indicador se
@@ -63,8 +71,9 @@ visualización y no interviene en las decisiones ni en la ejecución de órdenes
 4. Mantener la serie 1m como timeline principal y agregar cada timeframe
    configurado.
 5. Ejecutar los indicadores asociados a cada serie y validar sus resultados.
-6. Recorrer las velas 1m cronológicamente, entregar a la estrategia solo los
-   valores multiframe disponibles en ese instante y generar decisiones.
+6. Recorrer las velas 1m cronológicamente para simular fills y stop-loss.
+   Evaluar señales de estrategia al cierre de cada vela 30m completada,
+   entregándole solo valores multiframe disponibles en ese instante.
 7. Ejecutar órdenes, actualizar portfolio/equity y devolver trades, métricas y
    datos necesarios para inspeccionar el backtest.
 
@@ -124,17 +133,36 @@ para ejecutar código de indicadores o estrategias no confiable.
 
 Convención inicial propuesta para evitar lookahead:
 
-- La estrategia evalúa cada decisión al cierre de la vela 1m actual.
-- Una orden de mercado resultante se llena en la apertura de la siguiente vela.
+- La estrategia evalúa señales al cierre de cada vela 30m completada.
+- Una orden de mercado resultante se llena en la apertura de la siguiente vela
+  1m, que es la granularidad de ejecución.
 - No se llena una orden que no tenga una vela posterior disponible.
 - Comisión y slippage son parámetros explícitos; el valor inicial puede ser
   cero para que el comportamiento sea sencillo de verificar.
 - Se mantiene el estado del portfolio y un ledger ordenado de órdenes/fills,
   operaciones y equity.
 
-El alcance exacto de posiciones (long/short), sizing, apalancamiento y reglas de
-liquidación se debe fijar en el contrato de estrategia y la configuración del
-backtest antes de ampliar el simulador.
+### Reglas de la estrategia RSI inicial
+
+- **BUY:** cuando el RSI de 30m sea `<= 30` y no haya una posición abierta. La
+  compra se llena en la apertura de la siguiente vela 1m.
+- **SELL:** cuando el RSI de 30m sea `>= 70` y haya una posición long abierta.
+  La venta cierra esa posición y se llena en la apertura de la siguiente vela
+  1m.
+- **Stop-loss:** colocar el nivel en un `-1%` respecto al precio de entrada
+  efectivo (`entryPrice * 0.99`). Si el mínimo de una vela posterior alcanza o
+  cruza ese nivel, cerrar la posición al precio del stop; si la vela abre por
+  debajo del stop, usar el precio de apertura para reflejar el gap.
+- RSI se calcula en `30m` y `1h`. El de `30m` gobierna BUY/SELL; el de `1h` es
+  contexto y solo debe influir si se añade una regla de filtro explícita.
+- La estrategia inicial es **long-only**: no abre posiciones short ni emite
+  compras adicionales mientras ya haya una posición abierta.
+- El stop-loss tiene prioridad como cierre protector; una posición cerrada por
+  stop no debe generar un segundo SELL por la misma vela.
+
+El sizing, las comisiones y el slippage se configuran explícitamente en el
+backtest. Posiciones short, apalancamiento y reglas de liquidación quedan fuera
+de esta estrategia inicial.
 
 ## Organización sugerida
 
@@ -159,8 +187,8 @@ al contrato dentro del paquete `bin/engine`, sin alterar `contract.ts`.
 2. Resampleo: OHLCV correcto, límites UTC, intervalos incompletos y huecos.
 3. Contratos: esquema inválido, longitud desalineada, `null`, `NaN` e infinitos.
 4. Multiframe: un valor superior no se observa antes del cierre de su vela.
-5. Ejecución: señal al cierre y fill en la siguiente apertura; sin fill en la
-   última vela.
+5. Ejecución: señal RSI evaluada al cierre de 30m y fill en la siguiente
+   apertura 1m; stop-loss y gap; sin fill en la última vela.
 6. Determinismo: resultados idénticos entre ejecuciones y con distinto orden
    de finalización de workers.
 7. Paralelismo: límite de concurrencia respetado y errores de tareas propagados
