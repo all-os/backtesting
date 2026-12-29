@@ -48,7 +48,8 @@ defineProps<NodeProps<StrategyNode>>()
   background: #191b1e;
   color: #d7d9dc;
   box-shadow: 0 8px 24px #0005;
-  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: "InterVariable", Inter, ui-sans-serif, system-ui, sans-serif;
+  font-optical-sizing: auto;
   transition: border-color .15s ease, box-shadow .15s ease;
 }
 

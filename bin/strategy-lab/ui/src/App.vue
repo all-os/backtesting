@@ -386,8 +386,8 @@ function addBlock(block: BlockDefinition) {
   overflow: hidden;
   background: var(--app-background);
   color: var(--ui-text);
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 13px;
+  font-family: "InterVariable", Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: var(--text-small, 0.84rem);
 }
 
 .topbar {
@@ -452,7 +452,7 @@ function addBlock(block: BlockDefinition) {
 .block-sidebar { border-right: 1px solid var(--border-subtle); }
 .sidebar-heading, .inspector-heading { display: flex; align-items: center; justify-content: space-between; padding: 21px 17px 16px; }
 .eyebrow { margin: 0 0 6px; color: var(--ui-text-dimmed); font-size: 9px; font-weight: 700; letter-spacing: 1.25px; }
-h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: 14px; font-weight: 600; letter-spacing: -.15px; }
+h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-small, 0.84rem); font-weight: 600; letter-spacing: -.15px; }
 .subtle-icon-button { display: grid; width: 25px; height: 25px; place-items: center; border: 1px solid #2e3237; border-radius: 5px; background: transparent; color: #858a90; font-size: 16px; cursor: pointer; }
 .search-field { display: flex; align-items: center; gap: 8px; height: 34px; margin: 0 14px 20px; padding: 0 9px; border: 1px solid #303338; border-radius: 6px; background: #17191c; color: #858a90; }
 .search-field svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; }
