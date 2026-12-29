@@ -700,10 +700,11 @@ function errorMessage(error: unknown): string {
     >
       <template #body>
         <div class="script-dialog-body">
-          <UFormField label="Indicator name" required>
+          <UFormField class="w-full" label="Indicator name" required>
             <UInput
               id="publish-indicator-name"
               v-model="publishName"
+              class="w-full"
               autofocus
               maxlength="120"
               placeholder="For example, MACD"
@@ -711,10 +712,11 @@ function errorMessage(error: unknown): string {
               @keydown.enter="void submitPublish()"
             />
           </UFormField>
-          <UFormField label="Description" hint="Optional">
+          <UFormField class="w-full" label="Description (optional)">
             <UTextarea
               id="publish-indicator-description"
               v-model="publishDescription"
+              class="w-full"
               maxlength="2000"
               :rows="4"
               placeholder="Describe what this indicator calculates."
