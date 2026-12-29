@@ -25,10 +25,12 @@ export function run({ ChartGenerator, ohlcvData }) {
 }
 ```
 
-El engine proporciona únicamente `ChartGenerator` y `ohlcvData`; no pasa ni
-modifica parámetros del indicador. Estos permanecen hardcodeados, definidos y
-validados dentro del contrato. `run` genera los outputs y, cuando corresponda,
-el `visual` producido por `ChartGenerator`. No hay otra API del contrato.
+El argumento que el engine entrega a `run` contiene exclusivamente
+`ChartGenerator` y `ohlcvData`. No debe pasar configuración, parámetros,
+metadatos de tarea ni otros valores o dependencias. Los parámetros permanecen
+hardcodeados, definidos y validados dentro del contrato. `run` genera los outputs
+y, cuando corresponda, el `visual` producido por `ChartGenerator`. No hay otra
+API del contrato.
 
 Cada indicador es independiente: su resultado depende de las velas OHLCVT de su
 timeframe y de sus propios parámetros. No recibe ni consume outputs de otros
