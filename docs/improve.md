@@ -177,9 +177,16 @@ Mantener los cambios dentro de `bin/engine`, además de este documento:
 - `worker.ts` (o equivalente): tareas paralelas acotadas y resultados ordenados.
 - Tests con Bun: usar datos sintéticos, sin requerir el dataset completo.
 
-Antes de implementar, elegir y declarar una dependencia Parquet mantenida y
-compatible con Bun. También se debe resolver cómo proporcionar `ChartGenerator`
-al contrato dentro del paquete `bin/engine`, sin alterar `contract.ts`.
+La dependencia Parquet propuesta es `hyparquet`, instalada desde `bin/engine`
+con:
+
+```bash
+npm install hyparquet
+```
+
+Durante la implementación se debe verificar su compatibilidad con Bun y cómo
+proporcionar `ChartGenerator` al contrato dentro de `bin/engine`, sin alterar
+`contract.ts`.
 
 ## Pruebas de aceptación
 
