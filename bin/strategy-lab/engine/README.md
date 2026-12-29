@@ -42,9 +42,11 @@ example, to run RSI on 30-minute and 1-hour candles and select one strategy rule
 The dataset path remains configured in `index.ts`.
 
 Indicators are loaded directly from `Indicators/<id>.ts` (or `.js`) and reused
-for every configured timeframe. Each module exports `definition` metadata
-(stable id/version, fixed parameters, and output nullability) and the fixed
-contract `run({ ChartGenerator, ohlcvData })`. Strategy modules are
+for every configured timeframe. Each indicator exports `definition` metadata
+(stable id/version, fixed parameters, and output nullability) alongside the
+fixed contract `run({ ChartGenerator, ohlcvData })`; when metadata is kept
+outside an immutable implementation, it may be provided by
+`Indicators/<id>.metadata.ts` instead. Strategy modules are
 loaded from `Strategy/<id>.ts` (or `.js`) and export a `definition` containing
 an `id`, `version`, and `run({ index, candle, timeframes, parameters })`. Rules
 may also declare `evaluateOn`, a list of timeframe closes that trigger

@@ -23,14 +23,31 @@ interface SelectedIndicator {
   indicator: LoadedIndicator;
 }
 
-async function loadDefinition(path: string): Promise<LoadedIndicator> {
-  const module = (await import(path)) as IndicatorModule;
+async function loadSidecarMetadata(id: string): Promise<IndicatorMetadata | undefined> {
+  for (const extension of [".ts", ".js"]) {
+    const url = new URL(`${id}.metadata${extension}`, INDICATOR_ROOT);
+    try {
+      if (!(await stat(fileURLToPath(url))).isFile()) continue;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    const sidecar = await import(url.href) as { definition?: IndicatorMetadata };
+    return sidecar.definition;
+  }
+  return undefined;
+}
+
+async function loadDefinition(path: string, id: string): Promise<LoadedIndicator> {
+  const module = (await import(path)) as Partial<IndicatorModule>;
   if (typeof module.run !== "function") {
     throw new TypeError(`Indicator ${path} must export run().`);
   }
-  const declaredMetadata = module.definition;
+  const declaredMetadata = module.definition ?? await loadSidecarMetadata(id);
   if (!declaredMetadata || typeof declaredMetadata !== "object") {
-    throw new TypeError(`Indicator ${path} must export stable definition metadata.`);
+    throw new TypeError(
+      `Indicator ${path} must export stable definition metadata or provide ${id}.metadata.ts.`,
+    );
   }
   const metadata: IndicatorMetadata = {
     id: declaredMetadata.id,
@@ -66,7 +83,7 @@ async function loadConfiguredIndicator(
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw error;
     }
-    const indicator = await loadDefinition(file);
+    const indicator = await loadDefinition(file, id);
     if (indicator.metadata.id !== id) {
       throw new Error(
         `Configured indicator '${id}' does not match module id '${indicator.metadata.id}'.`,

@@ -68,6 +68,7 @@ describe("indicator contract", () => {
       "1h/rsi",
     ]);
     for (const indicator of result) {
+      expect(indicator.version).toBe("1.0.0");
       const series = indicator.outputs.rsi as { kind: string; values: unknown[] };
       expect(series.kind).toBe("series");
       expect(series.values).toHaveLength(16);
