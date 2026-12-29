@@ -238,8 +238,14 @@ npm install hyparquet
 ```
 
 Durante la implementación se debe verificar su compatibilidad con Bun, la
-compatibilidad del worker runtime y cómo proporcionar `ChartGenerator` a los
-contratos dentro de `bin/engine`, sin alterar `contract.ts`.
+compatibilidad del worker runtime y la resolución de dependencias locales.
+
+`ChartGenerator` ya existe en `bin/open-charts` y se exporta por la API pública
+`open-charts/generator`. El engine debe consumir ese paquete local (por ejemplo,
+mediante `file:../open-charts`) e importar `ChartGenerator` desde
+`open-charts/generator`; `ChartGenerator.build()` produce un `ChartDocument`
+serializable. Se verificará la resolución del paquete con Bun. No se debe crear
+un sustituto ni modificar `contract.ts`.
 
 ## Pruebas de aceptación
 
