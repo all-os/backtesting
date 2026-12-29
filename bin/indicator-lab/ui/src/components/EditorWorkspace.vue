@@ -7,6 +7,10 @@ import {
   type ScriptRecord,
   type ScriptSummary,
 } from '../services/user'
+import {
+  IndicatorsServiceError,
+  publishIndicator,
+} from '../services/indicators'
 import MonacoEditor from './MonacoEditor.vue'
 import PreviewPane from './PreviewPane.vue'
 
@@ -34,6 +38,7 @@ type PendingDiscardAction =
 const source = ref('')
 const quickEditApply = ref<{ source: string; id: number } | null>(null)
 const contractResult = ref<IndicatorContractResult | null>(null)
+const compiledSource = ref<string | null>(null)
 const isCompiling = ref(false)
 const status = ref('Create a script to save source code to the server.')
 const errors = ref<string[]>([])
@@ -46,6 +51,12 @@ const scriptError = ref('')
 const isScriptDialogOpen = ref(false)
 const isDeleteDialogOpen = ref(false)
 const isDiscardChangesDialogOpen = ref(false)
+const isPublishDialogOpen = ref(false)
+const isPublishing = ref(false)
+const publishName = ref('')
+const publishDescription = ref('')
+const publishError = ref('')
+const publishSuccess = ref('')
 const pendingDiscardAction = ref<PendingDiscardAction | null>(null)
 const scriptDialogMode = ref<ScriptDialogMode>('create')
 const scriptNameInput = ref('')
@@ -70,6 +81,16 @@ const scriptOptions = computed(() =>
 )
 const isNameValid = computed(
   () => scriptNameInput.value.trim().length > 0 && scriptNameInput.value.trim().length <= 120,
+)
+const canPublish = computed(
+  () =>
+    compiledSource.value !== null &&
+    compiledSource.value === source.value &&
+    !isCompiling.value &&
+    !isPublishing.value,
+)
+const isPublishNameValid = computed(
+  () => publishName.value.trim().length > 0 && publishName.value.trim().length <= 120,
 )
 
 let savedSource: string | null = null
@@ -356,6 +377,70 @@ function downloadSource(): void {
   downloadTypeScript(source.value, 'contract.ts')
 }
 
+async function openPublishDialog(): Promise<void> {
+  if (!canCompile.value || isCompiling.value || isPublishing.value) return
+
+  const compiled = await compile()
+  if (!compiled || !canPublish.value) return
+
+  publishName.value = selectedScript.value?.name ?? ''
+  publishDescription.value = ''
+  publishError.value = ''
+  publishSuccess.value = ''
+  isPublishDialogOpen.value = true
+}
+
+async function submitPublish(): Promise<void> {
+  const name = publishName.value.trim()
+  const description = publishDescription.value.trim()
+  if (
+    isPublishing.value ||
+    !canCompile.value ||
+    !name ||
+    name.length > 120 ||
+    description.length > 2_000
+  ) {
+    return
+  }
+
+  if (!canPublish.value) {
+    publishError.value = ''
+    const compiled = await compile()
+    if (!compiled || !canPublish.value) {
+      publishError.value =
+        errors.value.join('\n') || 'Compile the current contract before publishing.'
+      return
+    }
+  }
+
+  isPublishing.value = true
+  publishError.value = ''
+  try {
+    const published = await publishIndicator({
+      name,
+      description,
+      contractTs: source.value,
+    })
+    publishSuccess.value = `Published “${published.name}” to the indicator catalog.`
+    status.value = `${publishSuccess.value} ID: ${published.id}`
+    isPublishDialogOpen.value = false
+  } catch (error) {
+    if (error instanceof IndicatorsServiceError && error.status === 409) {
+      if (error.code === 'duplicate_name') {
+        publishError.value = 'An indicator with this name is already published.'
+      } else if (error.code === 'duplicate_hash') {
+        publishError.value = 'This contract source is already published.'
+      } else {
+        publishError.value = 'An indicator with this name or source is already published.'
+      }
+    } else {
+      publishError.value = errorMessage(error)
+    }
+  } finally {
+    isPublishing.value = false
+  }
+}
+
 function applyQuickEditSource(editedSource: string): void {
   quickEditApply.value = {
     source: editedSource,
@@ -372,10 +457,13 @@ function downloadTypeScript(contents: string, fileName: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-async function compile(): Promise<void> {
-  if (!canCompile.value || isCompiling.value) return
+async function compile(): Promise<boolean> {
+  if (!canCompile.value || isCompiling.value) return false
 
+  const sourceSnapshot = source.value
   isCompiling.value = true
+  compiledSource.value = null
+  contractResult.value = null
   status.value = 'Compiling contract…'
   errors.value = []
 
@@ -383,7 +471,7 @@ async function compile(): Promise<void> {
     const response = await fetch('/api/compile', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ source: source.value }),
+      body: JSON.stringify({ source: sourceSnapshot }),
     })
     const result = (await response.json()) as CompileResponse | { error: string }
 
@@ -395,14 +483,21 @@ async function compile(): Promise<void> {
     if (!result.ok) {
       errors.value = result.errors
       status.value = 'Compilation failed.'
-      return
+      return false
     }
 
     contractResult.value = result.result
+    compiledSource.value = sourceSnapshot
+    if (source.value !== sourceSnapshot) {
+      status.value = 'The source changed during compilation. Compile it again before publishing.'
+      return false
+    }
     status.value = 'Compiled successfully.'
+    return true
   } catch (error) {
     status.value = 'Could not compile the contract.'
     errors.value = [errorMessage(error)]
+    return false
   } finally {
     isCompiling.value = false
   }
@@ -537,6 +632,18 @@ function errorMessage(error: unknown): string {
             <span class="toolbar-button-label">Save</span>
           </UButton>
           <UButton
+            icon="i-lucide-send"
+            size="xs"
+            color="neutral"
+            variant="outline"
+            aria-label="Compile and publish indicator"
+            :loading="isCompiling"
+            :disabled="!canCompile || isCompiling || isPublishing"
+            @click="void openPublishDialog()"
+          >
+            <span class="toolbar-button-label">Publish</span>
+          </UButton>
+          <UButton
             icon="i-lucide-play"
             size="xs"
             color="neutral"
@@ -568,6 +675,9 @@ function errorMessage(error: unknown): string {
           Retry save
         </UButton>
       </div>
+      <p v-if="publishSuccess" class="publish-success text-small" role="status">
+        {{ publishSuccess }}
+      </p>
       <MonacoEditor
         ref="monacoEditor"
         v-model="source"
@@ -584,6 +694,67 @@ function errorMessage(error: unknown): string {
       @generated-source="source = $event"
       @apply-edit="applyQuickEditSource"
     />
+
+    <UModal
+      v-model:open="isPublishDialogOpen"
+      title="Publish indicator"
+      description="Publish the compiled contract to the ready-to-use indicator catalog."
+    >
+      <template #body>
+        <div class="script-dialog-body">
+          <UFormField label="Indicator name" required>
+            <UInput
+              id="publish-indicator-name"
+              v-model="publishName"
+              autofocus
+              maxlength="120"
+              placeholder="For example, MACD"
+              color="neutral"
+              @keydown.enter="void submitPublish()"
+            />
+          </UFormField>
+          <UFormField label="Description" hint="Optional">
+            <UTextarea
+              id="publish-indicator-description"
+              v-model="publishDescription"
+              maxlength="2000"
+              :rows="4"
+              placeholder="Describe what this indicator calculates."
+              color="neutral"
+            />
+          </UFormField>
+          <p v-if="publishError" class="script-error-copy text-small" role="alert">
+            {{ publishError }}
+          </p>
+        </div>
+      </template>
+      <template #footer>
+        <div class="script-dialog-actions">
+          <UButton
+            color="neutral"
+            variant="outline"
+            :disabled="isPublishing"
+            @click="isPublishDialogOpen = false"
+          >
+            Cancel
+          </UButton>
+          <UButton
+            color="neutral"
+            :loading="isPublishing || isCompiling"
+            :disabled="
+              !isPublishNameValid ||
+              publishDescription.length > 2000 ||
+              !canCompile ||
+              isPublishing ||
+              isCompiling
+            "
+            @click="void submitPublish()"
+          >
+            Publish
+          </UButton>
+        </div>
+      </template>
+    </UModal>
 
     <UModal
       v-model:open="isScriptDialogOpen"
@@ -791,6 +962,13 @@ function errorMessage(error: unknown): string {
   background: #281c1e;
   color: #ffb6bc;
   font-size: 11px;
+}
+
+.publish-success {
+  margin: 0;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--status-success);
 }
 
 .script-error > span {

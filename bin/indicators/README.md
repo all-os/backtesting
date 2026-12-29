@@ -1,0 +1,64 @@
+# Indicators catalog service
+
+This Rust service stores validated, published Indicator Lab contracts in the
+existing PostgreSQL `backtest` database, under its own `indicators` schema. It
+does not replace Indicator Lab's saved editor scripts. The service listens on
+`127.0.0.1:3003` by default and asks the Indicator Lab compiler to validate each
+contract before saving it.
+
+## PostgreSQL setup
+
+Start the repository's PostgreSQL service:
+
+```sh
+docker compose -f docker-compose.infra.yaml up -d postgres
+```
+
+The local launcher creates `.env` from `.env.example` if it does not exist.
+Review its development database settings if your PostgreSQL credentials differ
+from the repository defaults. Then run the launcher to provision the
+least-privilege `indicators_app` role and `indicators` schema and start the
+service:
+
+```sh
+./bin/indicators/local.sh
+```
+
+Start the compiler from `bin/indicator-lab/compiler`:
+
+```sh
+npm start
+```
+
+The service applies its versioned migrations on startup. `INDICATORS_DATABASE_URL`
+can override the default app connection. `INDICATORS_COMPILER_URL` configures the
+compiler endpoint; it defaults to `http://127.0.0.1:4174/api/compile`.
+The Lab Vite proxy target can be changed with `INDICATORS_URL`; it defaults to
+`http://127.0.0.1:3003`.
+
+## API
+
+All catalog endpoints use JSON and are served under `/api/indicators`:
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/health` | Check the database connection. |
+| `POST` | `/api/indicators` | Validate and publish `{ "name": "...", "description": "...", "contractTs": "..." }`. |
+| `GET` | `/api/indicators` | List catalog metadata without contract source. |
+| `GET` | `/api/indicators/{id}` | Return one catalog record, including `contractTs`. |
+
+Names are trimmed and unique without regard to case. The SHA-256 hash of the
+exact UTF-8 contract source is also unique. Duplicate names or source hashes
+return `409 Conflict`; invalid compiler results return `422 Unprocessable
+Entity`. The request body limit is 2 MB. The service does not update or delete
+published entries.
+
+## Routing
+
+The Indicator Lab Vite server proxies `/api/indicators` to this service. The
+future centralized production reverse proxy should route these API paths to the
+service. Keep the service bound to loopback or a private network; do not expose
+it directly. Like the current Indicator Lab user service, this initial
+deployment has no authentication. Keep the publishing UI and POST endpoint
+restricted to a trusted single-user environment; add authentication and
+authorization before allowing untrusted users to publish contracts.

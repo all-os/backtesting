@@ -58,10 +58,13 @@ The service can be configured with:
 
 ## Development UI
 
-Vite proxies `/api/user/*` to this service. Start it alongside PostgreSQL, the
-existing agent API, the compiler, and the UI. The UI starts with an empty
-script/chat list on a fresh database and does not import old editor source or
-chats from browser storage. Prompt input history remains local to the browser.
+Vite proxies `/api/user/*` to this service. Publishing a compiled contract also
+requires the catalog service in [`bin/indicators`](../../indicators/README.md);
+Vite proxies `/api/indicators` and `/api/indicators/{id}` to that service. Start
+both services alongside PostgreSQL, the existing agent API, the compiler, and
+the UI. The UI starts with an empty script/chat list on a fresh database and
+does not import old editor source or chats from browser storage. Prompt input
+history remains local to the browser.
 
 ## API
 

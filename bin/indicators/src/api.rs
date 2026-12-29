@@ -1,0 +1,430 @@
+use axum::{
+    Json, Router,
+    extract::{DefaultBodyLimit, Path as AxumPath, Request, State, rejection::JsonRejection},
+    http::StatusCode,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+const MAX_REQUEST_BYTES: usize = 2_000_000;
+const MAX_NAME_CHARACTERS: usize = 120;
+const MAX_DESCRIPTION_CHARACTERS: usize = 2_000;
+const MAX_CONTRACT_CHARACTERS: usize = 200_000;
+const CONTRACT_SCHEMA_VERSION: i16 = 1;
+
+#[derive(Clone)]
+struct AppState {
+    pool: PgPool,
+    compiler_client: Client,
+    compiler_url: String,
+}
+
+pub fn router(pool: PgPool, compiler_client: Client, compiler_url: String) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route(
+            "/api/indicators",
+            get(list_indicators).post(publish_indicator),
+        )
+        .route("/api/indicators/{id}", get(get_indicator))
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
+        .layer(middleware::from_fn(no_store))
+        .with_state(AppState {
+            pool,
+            compiler_client,
+            compiler_url,
+        })
+}
+
+async fn no_store(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    response
+}
+
+async fn health(State(state): State<AppState>) -> Result<StatusCode, ApiError> {
+    sqlx::query("SELECT 1")
+        .execute(&state.pool)
+        .await
+        .map_err(database_error)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+struct IndicatorSummary {
+    id: Uuid,
+    name: String,
+    description: String,
+    sha256: String,
+    contract_schema_version: i16,
+    created_at: String,
+}
+
+#[derive(Clone, Debug, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+struct IndicatorRecord {
+    id: Uuid,
+    name: String,
+    description: String,
+    sha256: String,
+    contract_schema_version: i16,
+    contract_ts: String,
+    created_at: String,
+}
+
+async fn list_indicators(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<IndicatorSummary>>, ApiError> {
+    let indicators = sqlx::query_as::<_, IndicatorSummary>(
+        "SELECT id, name, description, source_sha256 AS sha256, \
+         contract_schema_version, created_at::text AS created_at \
+         FROM indicators.catalog ORDER BY created_at DESC, id",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(database_error)?;
+    Ok(Json(indicators))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PublishIndicator {
+    name: String,
+    #[serde(default)]
+    description: String,
+    contract_ts: String,
+}
+
+async fn publish_indicator(
+    State(state): State<AppState>,
+    request: Result<Json<PublishIndicator>, JsonRejection>,
+) -> Result<(StatusCode, Json<IndicatorSummary>), ApiError> {
+    let Json(request) = parse_json(request)?;
+    let name = validate_name(request.name)?;
+    let description = validate_description(request.description)?;
+    validate_contract_source(&request.contract_ts)?;
+
+    validate_with_compiler(&state, &request.contract_ts).await?;
+    let sha256 = hash_source(&request.contract_ts);
+    let indicator = sqlx::query_as::<_, IndicatorSummary>(
+        "INSERT INTO indicators.catalog \
+         (id, name, description, contract_ts, source_sha256, contract_schema_version) \
+         VALUES ($1, $2, $3, $4, $5, $6) \
+         RETURNING id, name, description, source_sha256 AS sha256, \
+         contract_schema_version, created_at::text AS created_at",
+    )
+    .bind(Uuid::new_v4())
+    .bind(name)
+    .bind(description)
+    .bind(request.contract_ts)
+    .bind(sha256)
+    .bind(CONTRACT_SCHEMA_VERSION)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(database_error)?;
+
+    Ok((StatusCode::CREATED, Json(indicator)))
+}
+
+async fn get_indicator(
+    State(state): State<AppState>,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Result<Json<IndicatorRecord>, ApiError> {
+    let id = parse_id(&raw_id)?;
+    let indicator = sqlx::query_as::<_, IndicatorRecord>(
+        "SELECT id, name, description, source_sha256 AS sha256, \
+         contract_schema_version, contract_ts, created_at::text AS created_at \
+         FROM indicators.catalog WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(ApiError::not_found)?;
+    Ok(Json(indicator))
+}
+
+async fn validate_with_compiler(state: &AppState, source: &str) -> Result<(), ApiError> {
+    let response = state
+        .compiler_client
+        .post(&state.compiler_url)
+        .json(&serde_json::json!({ "source": source }))
+        .send()
+        .await
+        .map_err(|error| {
+            eprintln!("[indicators-service] compiler request failed: {error}");
+            ApiError::compiler_unavailable()
+        })?;
+
+    if !response.status().is_success() {
+        eprintln!(
+            "[indicators-service] compiler returned HTTP {}",
+            response.status()
+        );
+        return Err(ApiError::compiler_unavailable());
+    }
+
+    let result: serde_json::Value = response.json().await.map_err(|error| {
+        eprintln!("[indicators-service] compiler returned invalid JSON: {error}");
+        ApiError::compiler_unavailable()
+    })?;
+    if result.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+
+    let errors = result
+        .get("errors")
+        .and_then(serde_json::Value::as_array)
+        .map(|errors| {
+            errors
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .filter(|errors| !errors.is_empty())
+        .unwrap_or_else(|| "The contract did not pass compiler validation.".to_owned());
+    Err(ApiError::invalid_contract(errors))
+}
+
+fn validate_name(name: String) -> Result<String, ApiError> {
+    let name = name.trim().to_owned();
+    let length = name.chars().count();
+    if length == 0 || length > MAX_NAME_CHARACTERS {
+        return Err(ApiError::bad_request(
+            "Indicator names must contain between 1 and 120 characters.",
+        ));
+    }
+    Ok(name)
+}
+
+fn validate_description(description: String) -> Result<String, ApiError> {
+    if description.chars().count() > MAX_DESCRIPTION_CHARACTERS {
+        return Err(ApiError::bad_request(
+            "Indicator descriptions cannot exceed 2,000 characters.",
+        ));
+    }
+    Ok(description.trim().to_owned())
+}
+
+fn validate_contract_source(source: &str) -> Result<(), ApiError> {
+    if source.trim().is_empty() {
+        return Err(ApiError::bad_request("Contract source must not be empty."));
+    }
+    if source.chars().count() > MAX_CONTRACT_CHARACTERS {
+        return Err(ApiError::payload_too_large(
+            "Contract source exceeds the 200,000 character limit.",
+        ));
+    }
+    Ok(())
+}
+
+fn hash_source(source: &str) -> String {
+    let digest = Sha256::digest(source.as_bytes());
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn parse_id(raw_id: &str) -> Result<Uuid, ApiError> {
+    Uuid::parse_str(raw_id).map_err(|_| ApiError::bad_request("Indicator IDs must be valid UUIDs."))
+}
+
+fn parse_json<T>(request: Result<Json<T>, JsonRejection>) -> Result<Json<T>, ApiError> {
+    request.map_err(|rejection| {
+        let status = rejection.status();
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
+            ApiError::payload_too_large("Request body exceeds the 2 MB limit.")
+        } else {
+            ApiError::bad_request(format!("Invalid JSON request: {}", rejection.body_text()))
+        }
+    })
+}
+
+fn database_error(error: sqlx::Error) -> ApiError {
+    if let sqlx::Error::Database(database_error) = &error
+        && database_error.code().as_deref() == Some("23505")
+    {
+        return match database_error.constraint() {
+            Some("indicators_name_unique_ci") => ApiError::duplicate_name(),
+            Some("indicators_source_sha256_unique") => ApiError::duplicate_contract(),
+            _ => ApiError::conflict("An indicator with these unique fields already exists."),
+        };
+    }
+
+    let unavailable = matches!(
+        &error,
+        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed
+    ) || matches!(
+        &error,
+        sqlx::Error::Database(database_error)
+            if database_error.code().is_some_and(|code| {
+                code.starts_with("08") || code.as_ref() == "57P03"
+            })
+    );
+    eprintln!("[indicators-service] database request failed: {error}");
+    if unavailable {
+        ApiError::unavailable()
+    } else {
+        ApiError::internal()
+    }
+}
+
+#[derive(Serialize)]
+struct ErrorResponse {
+    code: &'static str,
+    message: String,
+}
+
+#[derive(Debug)]
+struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiError {
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code: "validation_error",
+            message: message.into(),
+        }
+    }
+
+    fn payload_too_large(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::PAYLOAD_TOO_LARGE,
+            code: "payload_too_large",
+            message: message.into(),
+        }
+    }
+
+    fn invalid_contract(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            code: "invalid_contract",
+            message: message.into(),
+        }
+    }
+
+    fn not_found() -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "indicator_not_found",
+            message: "Indicator not found.".to_owned(),
+        }
+    }
+
+    fn duplicate_name() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "duplicate_name",
+            message: "An indicator with this name is already published.".to_owned(),
+        }
+    }
+
+    fn duplicate_contract() -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "duplicate_hash",
+            message: "This contract source is already published.".to_owned(),
+        }
+    }
+
+    fn conflict(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code: "conflict",
+            message: message.into(),
+        }
+    }
+
+    fn compiler_unavailable() -> Self {
+        Self {
+            status: StatusCode::BAD_GATEWAY,
+            code: "compiler_unavailable",
+            message: "The contract compiler is unavailable. The indicator was not published."
+                .to_owned(),
+        }
+    }
+
+    fn unavailable() -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: "database_unavailable",
+            message:
+                "The catalog database is temporarily unavailable. The indicator was not published."
+                    .to_owned(),
+        }
+    }
+
+    fn internal() -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal_error",
+            message: "The indicators service could not complete the request.".to_owned(),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = Json(ErrorResponse {
+            code: self.code,
+            message: self.message,
+        });
+        (self.status, body).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indicator_names_are_trimmed_and_bounded() {
+        assert_eq!(validate_name("  MACD  ".to_owned()).unwrap(), "MACD");
+        assert!(validate_name("  ".to_owned()).is_err());
+        assert!(validate_name("x".repeat(MAX_NAME_CHARACTERS + 1)).is_err());
+    }
+
+    #[test]
+    fn descriptions_are_trimmed_and_bounded() {
+        assert_eq!(
+            validate_description("  Momentum indicator  ".to_owned()).unwrap(),
+            "Momentum indicator"
+        );
+        assert!(validate_description("x".repeat(MAX_DESCRIPTION_CHARACTERS + 1)).is_err());
+    }
+
+    #[test]
+    fn source_must_be_present_and_within_the_limit() {
+        assert!(validate_contract_source("export function run() {}").is_ok());
+        assert!(validate_contract_source("  ").is_err());
+        assert!(validate_contract_source(&"x".repeat(MAX_CONTRACT_CHARACTERS + 1)).is_err());
+    }
+
+    #[test]
+    fn sha256_is_stable_and_uses_exact_source_bytes() {
+        assert_eq!(
+            hash_source("export function run() {}"),
+            "71807b0a2eda29892dac6347e550644f984dbce994506c2400ea108dd49c4f18"
+        );
+        assert_ne!(hash_source("contract"), hash_source("contract\n"));
+    }
+
+    #[test]
+    fn endpoint_ids_are_uuid_typed() {
+        assert!(parse_id("2d9bfdfb-54d8-4eb6-87d1-1dc4a1766da1").is_ok());
+        assert!(parse_id("not-a-uuid").is_err());
+    }
+}
