@@ -227,7 +227,10 @@ export async function runIndicators(
   const selected = await requestedIndicators(config);
   // Keep the chart library as a runtime dependency here so engine typechecking
   // does not pull the library's separate source tree into this package.
-  const chartModulePath = new URL("../../open-charts/src/generator/index.ts", import.meta.url).href;
+  const chartModulePath = new URL(
+    "../../../shared/open-charts/src/generator/index.ts",
+    import.meta.url,
+  ).href;
   const { ChartGenerator } = await import(chartModulePath) as { ChartGenerator: unknown };
   const results: IndicatorOutput[] = [];
   for (const { timeframe, indicator } of selected) {
