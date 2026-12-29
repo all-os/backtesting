@@ -44,22 +44,30 @@ equity y métricas coherentes con la configuración actual.
 
 La clave de cada resultado debe identificar exactamente el cálculo e incluir:
 
-- huella del dataset de entrada y versión del algoritmo de resampleo;
+- huella de las velas OHLCVT exactas entregadas a `run` (incluidos su orden y
+  timeframe), además de la identidad del dataset de origen y la versión del
+  algoritmo de resampleo. La huella debe corresponder a los mismos datos que se
+  leyeron, no a una lectura posterior de un archivo que pudo cambiar;
 - timeframe e identidad estable del indicador;
-- SHA-256 del contenido de `contract.ts` y huellas del artefacto ejecutable de
-  sus dependencias de código; el hash del contrato cubre también los parámetros
-  hardcodeados en él;
-- versión del contrato de indicador y de cualquier dependencia del motor que
-  pueda afectar al resultado, incluido el runtime;
-- versión de `/open-charts` y de `ChartGenerator`, ya que `visual` también se
-  guarda y forma parte del resultado cacheado.
+- SHA-256 del contenido del módulo de contrato realmente ejecutado y huellas de
+  los artefactos ejecutables de todas sus dependencias transitivas; el hash del
+  contrato cubre también los parámetros hardcodeados en él. Si un contrato se
+  garantiza autocontenido, su hash identifica su código, pero no verifica la
+  integridad del resultado guardado;
+- huella o versión inmutable del contrato y de cualquier dependencia del motor
+  que pueda afectar a `outputs`, incluido el runtime;
+- huellas de los artefactos realmente cargados de `/open-charts`,
+  `ChartGenerator` y sus dependencias, ya que `visual` también se guarda y forma
+  parte del resultado cacheado. Una etiqueta de versión por sí sola no basta si
+  el código ejecutado puede cambiar sin cambiar esa etiqueta.
 
 No usar solamente el nombre o la ruta del módulo como huella de código. El hash
-de `contract.ts` debe calcularse sobre su contenido, de modo que cualquier cambio
-en el archivo cambie la clave. Si no se puede calcular una huella fiable del
-contrato ejecutado y sus dependencias, no reutilizar esa entrada. Un cambio en un
-indicador debe invalidar su resultado, sin invalidar los resultados de otros
-indicadores independientes.
+debe calcularse sobre el contenido del módulo realmente ejecutado y los
+artefactos de sus dependencias, de modo que cualquier cambio que pueda afectar al
+resultado cambie la clave. Si no se puede calcular una huella fiable del contrato
+ejecutado y sus dependencias, no reutilizar esa entrada. Un cambio en un indicador
+debe invalidar su resultado, sin invalidar los resultados de otros indicadores
+independientes.
 
 El engine no inspecciona, serializa ni permite sobrescribir los parámetros del
 indicador. Sus cambios quedan reflejados en la huella del código ejecutable del
@@ -92,12 +100,15 @@ tareas de indicadores.
   transformar su valor JSON; sí exigir que pueda serializarse sin pérdida según
   las reglas anteriores. Un payload ilegible, un `visual` que no se pueda parsear
   o unos `outputs` inválidos se tratan como un fallo de caché y se recalculan.
-- Guardar `visual` como JSON en SQLite y calcular/comprobar el checksum sobre los
-  bytes UTF-8 exactos del payload JSON tal como se persiste. Al leer, comprobar
-  primero el checksum y luego parsear el JSON; no volver a serializar ni
-  normalizar el valor para calcularlo. El checksum detecta corrupción
-  accidental, pero no demuestra que un resultado se haya producido realmente
-  ejecutando `run`.
+- Guardar la entrada cacheada como un payload JSON que incluya la clave,
+  metadatos de cálculo, `outputs` y `visual` (incluida su presencia o ausencia).
+  Calcular el checksum sobre los bytes UTF-8 exactos de ese payload tal como se
+  persiste, excluyendo el propio checksum. Al leer, comprobar primero el
+  checksum y luego parsear el JSON; no volver a serializar ni normalizar el valor
+  para calcularlo. Así también se detectan alteraciones de `outputs` que aún
+  pasarían la validación de esquema. El checksum detecta corrupción accidental,
+  pero no demuestra que un resultado se haya producido realmente ejecutando
+  `run`.
 - Enviar a workers únicamente las tareas sin una entrada válida. Combinar los
   resultados cacheados y recién calculados en el orden de configuración.
 - Guardar solo resultados nuevos que hayan terminado correctamente y pasado la
@@ -142,7 +153,8 @@ deterministas para la versión incluida en la clave.
 Se deben validar los outputs tanto al calcularlos como al leerlos de SQLite.
 `visual` no se valida contra un esquema de charts, pero debe ser JSON válido y se
 persiste como tal; su ida y vuelta conserva el valor JSON, no la identidad ni los
-prototipos del objeto. El checksum se verifica sobre los bytes JSON persistidos.
+prototipos del objeto. El checksum de caché cubre los bytes UTF-8 del payload
+completo persistido, incluidos `outputs`, `visual` y los metadatos de identidad.
 Detecta corrupción accidental, pero no autentica un resultado plausible
 alterado. La base de datos debe tener controles de escritura adecuados; si no se
 confía en su integridad, no se deben reutilizar entradas sin autenticación
@@ -166,7 +178,8 @@ como código ejecutable.
 - Pruebas: comprobar determinismo de `run` para los mismos OHLCVT y versiones de
   dependencias; hits, misses e invalidación al cambiar datos, timeframe,
   contrato, código o dependencias (incluida `/open-charts`); fallback ante datos
-  dañados; ida y vuelta JSON de `visual` y detección de corrupción de sus bytes;
+  dañados; ida y vuelta JSON de `visual` y detección de corrupción en los bytes
+  del payload completo, incluidos `outputs` válidos por esquema pero alterados;
   rechazo de valores de `visual` no representables sin pérdida en JSON; que no
   se pase configuración externa de parámetros a los indicadores; y equivalencia
   entre ejecuciones con caché fría y caliente.
