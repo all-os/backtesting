@@ -12,14 +12,6 @@ const DEFAULT_CONFIG: Readonly<RSIConfig> = Object.freeze({
   oversoldLevel: 30,
 });
 
-export const definition = Object.freeze({
-  id: "rsi",
-  version: "1.0.0",
-  parameters: DEFAULT_CONFIG,
-  outputNullability: Object.freeze({ rsi: true }),
-  visualAllowsNull: true,
-});
-
 const PERIOD_MIN = 2;
 const PERIOD_MAX = 500;
 const LEVEL_MIN = 0;
