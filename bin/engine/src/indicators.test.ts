@@ -1,0 +1,61 @@
+import { describe, expect, test } from "bun:test";
+import { runIndicators } from "./indicators.ts";
+import type { Candle } from "./types.ts";
+
+function candles(count: number, timeframeMs: number): Candle[] {
+  return Array.from({ length: count }, (_, index) => ({
+    index,
+    time: index * timeframeMs,
+    open: 100 + index,
+    high: 102 + index,
+    low: 99 + index,
+    close: 101 + index,
+    volume: 1,
+  }));
+}
+
+describe("indicator contract", () => {
+  test("runs timeframes in stable order and preserves aligned RSI outputs", async () => {
+    const result = await runIndicators({
+      "1m": candles(4, 60_000),
+      "30m": candles(16, 30 * 60_000),
+      "1h": candles(16, 60 * 60_000),
+    }, {});
+
+    expect(result.map(({ timeframe, id }) => `${timeframe}/${id}`)).toEqual([
+      "30m/rsi",
+      "1h/rsi",
+    ]);
+    for (const indicator of result) {
+      const series = indicator.outputs.rsi as { kind: string; values: unknown[] };
+      expect(series.kind).toBe("series");
+      expect(series.values).toHaveLength(16);
+      expect(indicator.visual).toBeTruthy();
+      expect(indicator.parameters).toEqual({
+        period: 14,
+        overboughtLevel: 70,
+        oversoldLevel: 30,
+      });
+    }
+  });
+
+  test("rejects unknown configured indicators", async () => {
+    await expect(runIndicators({
+      "1m": [],
+      "30m": [],
+      "1h": [],
+    }, {
+      indicators: { "30m": [{ id: "missing" }] },
+    })).rejects.toThrow("Unknown indicator");
+  });
+
+  test("rejects runtime parameter changes not supported by indicator contracts", async () => {
+    await expect(runIndicators({
+      "1m": [],
+      "30m": [],
+      "1h": [],
+    }, {
+      indicators: { "30m": [{ id: "rsi", parameters: { period: 10 } }] },
+    })).rejects.toThrow("does not accept runtime parameter overrides");
+  });
+});
