@@ -97,6 +97,10 @@ tareas de indicadores.
   resultados cacheados y recién calculados en el orden de configuración.
 - Guardar solo resultados nuevos que hayan terminado correctamente y pasado la
   validación. No cachear fallos parciales.
+- Si un miss se debe a una entrada inválida o corrupta para esa clave, reemplazar
+  esa fila al guardar el resultado recalculado mediante un `UPSERT` atómico por
+  clave, incluyendo el payload, el checksum y los metadatos. No dejar la fila
+  corrupta ni depender de un `INSERT` que falle por conflicto de clave.
 - Volver a ejecutar siempre el backtest completo con el conjunto final de
   outputs de indicadores.
 
