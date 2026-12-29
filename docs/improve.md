@@ -9,9 +9,13 @@ no se necesita una opción de opt-in por indicador.
 
 El engine solo acepta contratos autocontenidos: no consumen datos ajenos a las
 velas OHLCVT ni configuración proporcionada externamente. Sus parámetros están
-definidos y validados dentro del propio contrato; OHLCVT es la única entrada de
+hardcodeados, definidos y validados dentro del propio contrato, y no se pueden
+modificar mediante configuración de ejecución. OHLCVT es la única entrada de
 datos dinámica. El contrato, su timeframe y sus dependencias también forman
 parte de la identidad del cálculo.
+
+`bin/engine/contract.ts` se considera inmutable y no debe modificarse para
+implementar la caché. Los parámetros existentes permanecen tal como están.
 
 La única interfaz del contrato es `run`: recibe las entradas del cálculo y
 genera los outputs del indicador, incluido `visual` cuando corresponda. No hay
@@ -111,8 +115,8 @@ ejecutable.
 ## Cambios de implementación
 
 - `bin/engine/types.ts`: definir los metadatos necesarios para identificar el
-  cálculo, sin un flag de cacheabilidad por indicador; rechazar configuración
-  externa de indicadores para mantener los contratos autocontenidos.
+  cálculo, sin un flag de cacheabilidad por indicador; eliminar o rechazar la
+  configuración externa que pudiera modificar parámetros de indicadores.
 - `bin/engine/indicators.ts`: generar huellas de las entradas y del artefacto
   ejecutable y sus dependencias, incluida `/open-charts`; validar resultados
   nuevos y recuperados con el esquema del contrato.
@@ -123,6 +127,7 @@ ejecutable.
 - Pruebas: comprobar determinismo de `run` para los mismos OHLCVT y versiones de
   dependencias; hits, misses e invalidación al cambiar datos, timeframe,
   contrato, código o dependencias (incluida `/open-charts`); fallback ante datos
-  dañados; y equivalencia entre ejecuciones con caché fría y caliente.
+  dañados; que la configuración externa no altere parámetros hardcodeados; y
+  equivalencia entre ejecuciones con caché fría y caliente.
 - `bin/engine/README.md`: documentar la clave, invalidación, retención y límite
   de seguridad.
