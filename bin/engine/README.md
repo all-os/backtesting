@@ -11,15 +11,15 @@ bun run index.ts
 bun test
 ```
 
-By default the CLI reads
-`../dataset/binance/futures/um/BTCUSDT/merged/BTCUSDT-1m.parquet` and writes
-`backtests.sqlite` inside `bin/engine`. The CLI reads its configuration from
-`config.json` in this directory. The default `{}` selects all discovered
-indicators and strategy rules. For example, to select only the 30-minute RSI
-indicator and its strategy rule:
+The CLI reads its configuration from `config.json` in this directory and writes
+`backtests.sqlite` inside `bin/engine`. The required `dataset` value is a
+filename without a path or extension, read from `bin/engine/dataset/<name>.parquet`.
+The default `{}` selects all discovered indicators and strategy rules. For
+example, to select only the 30-minute RSI indicator and its strategy rule:
 
 ```json
 {
+  "dataset": "binance-futures-BTCUSDT-1m",
   "indicators": {
     "30m": [{ "id": "rsi" }]
   },

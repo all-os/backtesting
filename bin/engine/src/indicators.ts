@@ -270,9 +270,16 @@ export function assertSerializableConfig(config: BacktestConfig): void {
   }
   const configRecord = config as Record<string, unknown>;
   for (const key of Object.keys(configRecord)) {
-    if (key !== "indicators" && key !== "strategy") {
+    if (key !== "dataset" && key !== "indicators" && key !== "strategy") {
       throw new TypeError(`Unknown backtest configuration field '${key}'.`);
     }
+  }
+  if (
+    configRecord.dataset !== undefined &&
+    (typeof configRecord.dataset !== "string" ||
+      !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(configRecord.dataset))
+  ) {
+    throw new TypeError("config.dataset must be a filename without a path or extension.");
   }
   if (configRecord.indicators !== undefined) {
     const indicators = configRecord.indicators;

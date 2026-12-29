@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { BACKTEST_DATABASE_FILE, runBacktest } from "./src/backtest.ts";
+import { assertSerializableConfig } from "./src/indicators.ts";
 import type { BacktestConfig } from "./src/types.ts";
 
 const CONFIG_FILE = resolve(import.meta.dir, "config.json");
@@ -26,8 +27,12 @@ async function readConfig(): Promise<BacktestConfig> {
 }
 
 async function main(): Promise<void> {
-  const datasetPath = resolve(import.meta.dir, "../dataset/binance/futures/um/BTCUSDT/merged/BTCUSDT-1m.parquet");
   const config = await readConfig();
+  assertSerializableConfig(config);
+  if (!config.dataset) {
+    throw new Error("config.dataset is required and must name a dataset in bin/engine/dataset.");
+  }
+  const datasetPath = resolve(import.meta.dir, "dataset", `${config.dataset}.parquet`);
 
   const result = await runBacktest({ datasetPath, config });
   console.log(JSON.stringify({

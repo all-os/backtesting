@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { runIndicators, valueAtIndex } from "./indicators.ts";
+import { assertSerializableConfig, runIndicators, valueAtIndex } from "./indicators.ts";
 import type { Candle } from "./types.ts";
 
 function candles(count: number, timeframeMs: number): Candle[] {
@@ -15,6 +15,16 @@ function candles(count: number, timeframeMs: number): Candle[] {
 }
 
 describe("indicator contract", () => {
+  test("accepts a dataset filename without a path or extension", () => {
+    expect(() => assertSerializableConfig({ dataset: "binance-futures-BTCUSDT-1m" })).not.toThrow();
+  });
+
+  test("rejects dataset paths and extensions", () => {
+    expect(() => assertSerializableConfig({ dataset: "../dataset/data.parquet" })).toThrow(
+      "config.dataset must be a filename without a path or extension.",
+    );
+  });
+
   test("runs timeframes in stable order and preserves aligned RSI outputs", async () => {
     const result = await runIndicators({
       "1m": candles(4, 60_000),

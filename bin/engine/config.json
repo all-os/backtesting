@@ -1,4 +1,5 @@
 {
+  "dataset": "binance-futures-BTCUSDT-1m",
   "indicators": {
     "30m": [
       { "id": "rsi" }
