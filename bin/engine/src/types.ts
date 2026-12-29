@@ -47,9 +47,20 @@ export interface StrategyRuleDefinition {
   run: (input: {
     index: number;
     candle: Candle;
-    outputs: Record<Timeframe, Record<string, unknown> | null>;
+    timeframes: ReadonlyMap<Timeframe, TimeframeSnapshot>;
     parameters?: unknown;
   }) => unknown | Promise<unknown>;
+}
+
+export interface IndicatorSnapshot {
+  current: Record<string, unknown> | null;
+  previous: Record<string, unknown> | null;
+}
+
+export interface TimeframeSnapshot {
+  candle: Candle | null;
+  isNewCandle: boolean;
+  indicators: ReadonlyMap<string, IndicatorSnapshot>;
 }
 
 export interface BacktestConfig {

@@ -44,7 +44,7 @@ export async function calculateBacktest(options: RunBacktestOptions): Promise<Ba
     engineVersion: ENGINE_VERSION,
     persistenceSchemaVersion: PERSISTENCE_SCHEMA_VERSION,
     indicators: indicatorIdentity(indicators),
-    strategy: strategyIdentity(config),
+    strategy: await strategyIdentity(config),
     timeframes: TIMEFRAMES,
     resampling: { "30m": 30, "1h": 60, alignment: "UTC", incomplete: "discard" },
   };

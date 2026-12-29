@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { runIndicators } from "./indicators.ts";
+import { runIndicators, valueAtIndex } from "./indicators.ts";
 import type { Candle } from "./types.ts";
 
 function candles(count: number, timeframeMs: number): Candle[] {
@@ -57,5 +57,35 @@ describe("indicator contract", () => {
     }, {
       indicators: { "30m": [{ id: "rsi", parameters: { period: 10 } }] },
     })).rejects.toThrow("does not accept runtime parameter overrides");
+  });
+
+  test("discovered indicator outputs do not change when future candles are appended", async () => {
+    const fullCandles = {
+      "1m": candles(20, 60_000),
+      "30m": candles(20, 30 * 60_000),
+      "1h": candles(20, 60 * 60_000),
+    };
+    const prefixLength = 16;
+    const prefixCandles = {
+      "1m": fullCandles["1m"].slice(0, prefixLength),
+      "30m": fullCandles["30m"].slice(0, prefixLength),
+      "1h": fullCandles["1h"].slice(0, prefixLength),
+    };
+    const fullResults = await runIndicators(fullCandles, {});
+    const prefixResults = await runIndicators(prefixCandles, {});
+
+    expect(prefixResults.map(({ timeframe, id }) => `${timeframe}/${id}`)).toEqual(
+      fullResults.map(({ timeframe, id }) => `${timeframe}/${id}`),
+    );
+    for (const prefixResult of prefixResults) {
+      const fullResult = fullResults.find(
+        (item) => item.timeframe === prefixResult.timeframe && item.id === prefixResult.id,
+      )!;
+      for (let index = 0; index < prefixLength; index += 1) {
+        expect(valueAtIndex(prefixResult.outputs, index, prefixLength)).toEqual(
+          valueAtIndex(fullResult.outputs, index, 20),
+        );
+      }
+    }
   });
 });

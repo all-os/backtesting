@@ -1,6 +1,15 @@
 import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { TIMEFRAMES, type BacktestConfig, type Candle, type StrategyRuleDefinition, type Timeframe } from "./types.ts";
+import {
+  TIMEFRAMES,
+  TIMEFRAME_MS,
+  type BacktestConfig,
+  type Candle,
+  type IndicatorOutput,
+  type StrategyRuleDefinition,
+  type Timeframe,
+  type TimeframeSnapshot,
+} from "./types.ts";
 import { valueAtIndex } from "./indicators.ts";
 import { canonicalJson } from "./canonical.ts";
 
@@ -42,7 +51,10 @@ function selectedRules(config: BacktestConfig, rules: readonly LoadedRule[]): Ar
   definition: StrategyRuleDefinition;
   parameters: unknown;
 }> {
-  const requested = config.strategy?.rules ?? [];
+  const requested = config.strategy?.rules;
+  if (requested === undefined) {
+    return rules.map(({ definition }) => ({ definition, parameters: {} }));
+  }
   const seen = new Set<string>();
   return requested.map((item) => {
     if (seen.has(item.id)) throw new Error(`Duplicate strategy rule id '${item.id}'.`);
@@ -60,13 +72,12 @@ function selectedRules(config: BacktestConfig, rules: readonly LoadedRule[]): Ar
 }
 
 export function outputSnapshot(
-  indicators: readonly import("./types.ts").IndicatorOutput[],
+  indicators: readonly IndicatorOutput[],
   candles: Record<Timeframe, Candle[]>,
   decisionTime: number,
-): Record<Timeframe, Record<string, unknown> | null> {
-  const result = Object.fromEntries(TIMEFRAMES.map((timeframe) => [timeframe, {}])) as
-    Record<Timeframe, Record<string, unknown> | null>;
-  const timeframeMs = { "1m": 60_000, "30m": 30 * 60_000, "1h": 60 * 60_000 } as const;
+  previousIndices: Map<Timeframe, number>,
+): ReadonlyMap<Timeframe, TimeframeSnapshot> {
+  const result = new Map<Timeframe, TimeframeSnapshot>();
 
   for (const timeframe of TIMEFRAMES) {
     const available = candles[timeframe];
@@ -76,42 +87,56 @@ export function outputSnapshot(
     let high = available.length;
     while (low < high) {
       const middle = low + Math.floor((high - low) / 2);
-      if (available[middle]!.time + timeframeMs[timeframe] <= decisionTime) low = middle + 1;
+      if (available[middle]!.time + TIMEFRAME_MS[timeframe] <= decisionTime) low = middle + 1;
       else high = middle;
     }
     const latestIndex = low - 1;
-    for (const indicator of indicators.filter((item) => item.timeframe === timeframe)) {
-      if (latestIndex < 0) {
-        result[timeframe] = null;
-        continue;
-      }
-      const snapshot = result[timeframe] ?? (result[timeframe] = {});
-      snapshot[indicator.id] = valueAtIndex(
-        indicator.outputs,
-        latestIndex,
-        available.length,
-      );
+    const previousIndex = latestIndex - 1;
+    const timeframeIndicators = new Map<string, {
+      current: Record<string, unknown> | null;
+      previous: Record<string, unknown> | null;
+    }>();
+
+    for (const indicator of indicators) {
+      if (indicator.timeframe !== timeframe) continue;
+      const current = latestIndex < 0
+        ? null
+        : valueAtIndex(indicator.outputs, latestIndex, available.length) as Record<string, unknown>;
+      const previous = previousIndex < 0
+        ? null
+        : valueAtIndex(indicator.outputs, previousIndex, available.length) as Record<string, unknown>;
+      timeframeIndicators.set(indicator.id, { current, previous });
     }
+
+    result.set(timeframe, {
+      candle: latestIndex < 0 ? null : available[latestIndex]!,
+      isNewCandle: latestIndex >= 0 && previousIndices.get(timeframe) !== latestIndex,
+      indicators: timeframeIndicators,
+    });
+    previousIndices.set(timeframe, latestIndex);
   }
-  for (const timeframe of TIMEFRAMES) {
-    if (Object.keys(result[timeframe] ?? {}).length === 0) result[timeframe] = null;
-  }
+
   return result;
 }
 
 export async function evaluateStrategy(
   candles: Record<Timeframe, Candle[]>,
-  indicators: readonly import("./types.ts").IndicatorOutput[],
+  indicators: readonly IndicatorOutput[],
   config: BacktestConfig,
 ): Promise<Array<{ index: number; ruleId: string; value: unknown }>> {
-  const requestedRules = config.strategy?.rules ?? [];
-  if (requestedRules.length === 0) return [];
+  if (config.strategy?.rules?.length === 0) return [];
   const rules = selectedRules(config, await discoverRules());
   const decisions: Array<{ index: number; ruleId: string; value: unknown }> = [];
+  const previousIndices = new Map<Timeframe, number>();
   for (const candle of candles["1m"]) {
-    const outputs = outputSnapshot(indicators, candles, candle.time + 60_000);
+    const timeframes = outputSnapshot(
+      indicators,
+      candles,
+      candle.time + TIMEFRAME_MS["1m"],
+      previousIndices,
+    );
     for (const { definition, parameters } of rules) {
-      const value = await definition.run({ index: candle.index, candle, outputs, parameters });
+      const value = await definition.run({ index: candle.index, candle, timeframes, parameters });
       if (value !== undefined && value !== null && value !== false) {
         decisions.push({
           index: candle.index,
@@ -124,10 +149,11 @@ export async function evaluateStrategy(
   return decisions;
 }
 
-export function strategyIdentity(config: BacktestConfig): unknown {
-  return (config.strategy?.rules ?? []).map(({ id, version, parameters }) => ({
-    id,
-    version,
-    parameters: parameters === undefined ? {} : parameters,
+export async function strategyIdentity(config: BacktestConfig): Promise<unknown> {
+  const rules = selectedRules(config, await discoverRules());
+  return rules.map(({ definition, parameters }) => ({
+    id: definition.id,
+    version: definition.version,
+    parameters,
   }));
 }
