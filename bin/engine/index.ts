@@ -2,15 +2,32 @@ import { resolve } from "node:path";
 import { BACKTEST_DATABASE_FILE, runBacktest } from "./src/backtest.ts";
 import type { BacktestConfig } from "./src/types.ts";
 
+const CONFIG_FILE = resolve(import.meta.dir, "config.json");
+
 export { calculateBacktest, runBacktest } from "./src/backtest.ts";
 export { readParquetCandles, validateCandles, hashFile } from "./src/dataset.ts";
 export { resampleCandles } from "./src/resample.ts";
 export { persistBacktest } from "./src/persistence.ts";
 export type * from "./src/types.ts";
 
+async function readConfig(): Promise<BacktestConfig> {
+  let value: unknown;
+  try {
+    value = await Bun.file(CONFIG_FILE).json();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to read config file '${CONFIG_FILE}': ${message}`, { cause: error });
+  }
+
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new TypeError(`Config file '${CONFIG_FILE}' must contain a JSON object.`);
+  }
+  return value as BacktestConfig;
+}
+
 async function main(): Promise<void> {
   const datasetPath = resolve(import.meta.dir, "../dataset/binance/futures/um/BTCUSDT/merged/BTCUSDT-1m.parquet");
-  const config: BacktestConfig = {};
+  const config = await readConfig();
 
   const result = await runBacktest({ datasetPath, config });
   console.log(JSON.stringify({

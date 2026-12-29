@@ -1,0 +1,18 @@
+{
+  "indicators": {
+    "30m": [
+      { "id": "rsi" }
+    ],
+    "1h": [
+      { "id": "rsi" }
+    ]
+  },
+  "strategy": {
+    "rules": [
+      {
+        "id": "rsi-30m-cross",
+        "version": "1.0.0"
+      }
+    ]
+  }
+}

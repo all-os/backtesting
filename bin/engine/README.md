@@ -13,9 +13,23 @@ bun test
 
 By default the CLI reads
 `../dataset/binance/futures/um/BTCUSDT/merged/BTCUSDT-1m.parquet` and writes
-`backtests.sqlite` inside `bin/engine`. The dataset path and configuration are
-hardcoded in `index.ts`; edit them there to change the input or select indicators
-and strategy rules.
+`backtests.sqlite` inside `bin/engine`. The CLI reads its configuration from
+`config.json` in this directory. The default `{}` selects all discovered
+indicators and strategy rules. For example, to select only the 30-minute RSI
+indicator and its strategy rule:
+
+```json
+{
+  "indicators": {
+    "30m": [{ "id": "rsi" }]
+  },
+  "strategy": {
+    "rules": [{ "id": "rsi-30m-cross", "version": "1.0.0" }]
+  }
+}
+```
+
+The dataset path remains configured in `index.ts`.
 
 Indicators are discovered in `Timeframes/<timeframe>/Indicators`. Each module
 exports the fixed contract `run({ ChartGenerator, ohlcvData })`. Engine-side
