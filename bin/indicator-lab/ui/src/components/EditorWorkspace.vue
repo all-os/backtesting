@@ -1009,6 +1009,7 @@ function errorMessage(error: unknown): string {
 
 .script-dialog-actions {
   display: flex;
+  width: 100%;
   justify-content: flex-end;
   gap: 8px;
 }
