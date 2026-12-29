@@ -17,11 +17,18 @@ parte de la identidad del cálculo.
 `bin/engine/contract.ts` se considera inmutable y no debe modificarse para
 implementar la caché. Los parámetros existentes permanecen tal como están.
 
-Todos los indicadores exponen `run()`. El engine invoca esa función con las
-entradas de ejecución necesarias, pero no proporciona ni modifica parámetros del
-indicador. Estos permanecen hardcodeados, definidos y validados dentro del
-contrato. `run` genera los outputs y, cuando corresponda, el `visual` producido
-por `ChartGenerator`. No hay otra API del contrato.
+Todos los indicadores exponen la misma función `run`:
+
+```ts
+export function run({ ChartGenerator, ohlcvData }) {
+  // ...
+}
+```
+
+El engine proporciona únicamente `ChartGenerator` y `ohlcvData`; no pasa ni
+modifica parámetros del indicador. Estos permanecen hardcodeados, definidos y
+validados dentro del contrato. `run` genera los outputs y, cuando corresponda,
+el `visual` producido por `ChartGenerator`. No hay otra API del contrato.
 
 Cada indicador es independiente: su resultado depende de las velas OHLCVT de su
 timeframe y de sus propios parámetros. No recibe ni consume outputs de otros
