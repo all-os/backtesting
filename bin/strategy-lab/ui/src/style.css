@@ -30,18 +30,6 @@ body {
   font-optical-sizing: auto;
 }
 
-.strategy-context-menu {
-  font-family: "InterVariable", Inter, ui-sans-serif, system-ui, sans-serif;
-  font-size: var(--text-small, 0.84rem);
-  line-height: var(--text-small--line-height, 1.5);
-}
-
-.strategy-context-menu [data-slot="item"] {
-  font-family: inherit;
-  font-size: inherit;
-  line-height: inherit;
-}
-
 button,
 input,
 textarea {

@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/vue'
-import type { ContextMenuItem, DropdownMenuItem } from '@nuxt/ui'
 import {
-  requiredBlockIds,
   timeframeOptions,
   type StrategyData,
 } from '../blocks'
@@ -17,7 +15,6 @@ type StrategyNode = Node<StrategyData, 'strategy'>
 const props = defineProps<NodeProps<StrategyNode>>()
 const strategyStore = useStrategyStore()
 const datasetsStore = useDatasetsStore()
-const canDeleteBlock = computed(() => !requiredBlockIds.includes(props.data.blockId))
 const selectedTimeframe = ref('')
 const isIndicatorCatalogOpen = ref(false)
 const isStrategyEditorOpen = ref(false)
@@ -71,10 +68,6 @@ const nodeSubtitle = computed(() =>
     ? `${datasetMetadata.value.granularity} · ${datasetMetadata.value.source}`
     : props.data.subtitle,
 )
-
-function deleteBlock() {
-  strategyStore.removeBlock(props.id)
-}
 
 function openIndicatorCatalog(timeframe: string) {
   targetTimeframe.value = timeframe
@@ -158,43 +151,17 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
   })
 }
 
-const contextMenuItems = computed<ContextMenuItem[][]>(() =>
-  canDeleteBlock.value
-    ? [[
-        {
-          label: 'Eliminar bloque',
-          icon: 'i-lucide-x',
-          color: 'error',
-          onSelect: deleteBlock,
-        },
-      ]]
-    : [],
-)
-
-const dropdownMenuItems = computed<DropdownMenuItem[][]>(() =>
-  canDeleteBlock.value
-    ? [[
-        {
-          label: 'Eliminar bloque',
-          icon: 'i-lucide-x',
-          color: 'error',
-          onSelect: deleteBlock,
-        },
-      ]]
-    : [],
-)
 </script>
 
 <template>
-  <UContextMenu :items="contextMenuItems" :ui="{ content: 'strategy-context-menu' }">
-    <div
-      class="strategy-node"
-      :class="{
-        'is-selected': selected,
-        'strategy-node--indicators': data.blockId === 'indicators',
-        'strategy-node--code': data.blockId === 'strategy',
-      }"
-    >
+  <div
+    class="strategy-node"
+    :class="{
+      'is-selected': selected,
+      'strategy-node--indicators': data.blockId === 'indicators',
+      'strategy-node--code': data.blockId === 'strategy',
+    }"
+  >
       <Handle v-if="data.acceptsInput" type="target" :position="Position.Left" />
       <div class="node-topline">
         <span class="node-type">{{ data.eyebrow }}</span>
@@ -464,28 +431,9 @@ const dropdownMenuItems = computed<DropdownMenuItem[][]>(() =>
       <div class="node-bottom">
         <span class="node-status"></span>
         <span>{{ data.tag }}</span>
-        <UDropdownMenu
-          :items="dropdownMenuItems"
-          :content="{ align: 'end', side: 'bottom', sideOffset: 4 }"
-          :ui="{ content: 'strategy-context-menu' }"
-        >
-          <UButton
-            class="node-more nodrag nopan"
-            type="button"
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            aria-label="Opciones del bloque"
-            @pointerdown.stop
-            @click.stop
-          >
-            <component :is="lucideIcons.more" :size="16" aria-hidden="true" />
-          </UButton>
-        </UDropdownMenu>
       </div>
       <Handle v-if="data.blockId !== 'strategy'" type="source" :position="Position.Right" />
-    </div>
-  </UContextMenu>
+  </div>
 </template>
 
 <style scoped>
@@ -527,8 +475,6 @@ const dropdownMenuItems = computed<DropdownMenuItem[][]>(() =>
 .node-copy small { overflow: hidden; color: #90949a; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .node-bottom { gap: 6px; padding-top: 8px; border-top: 1px solid #2e3136; color: #95999f; font-size: 8px; letter-spacing: .55px; }
 .node-status { width: 5px; height: 5px; border-radius: 50%; background: #b3b7bd; }
-.node-more { width: 22px; min-height: 20px; margin-left: auto; justify-content: center; padding: 0; color: #73777e; letter-spacing: 1px; }
-.node-more:hover { color: #d7d9dc; }
 .indicator-container { max-height: 480px; padding: 9px 0 8px; overflow-y: auto; border-top: 1px solid #2e3136; scrollbar-color: #3c4046 #191b1e; scrollbar-width: thin; }
 .timeframe-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }
 .strategy-code-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }

@@ -9,23 +9,13 @@ import {
   type Node,
   type VueFlowInstance,
 } from '@xyflow/vue'
-import { blockLibrary, type BlockDefinition, type StrategyData } from './blocks'
+import type { StrategyData } from './blocks'
 import StrategyNode from './components/StrategyNode.vue'
 import { lucideIcons } from './icons'
 import { useDatasetsStore } from './stores/datasets'
 import { useStrategyStore } from './stores/strategy'
 
 type StrategyFlowNode = Node<StrategyData, 'strategy'>
-
-const blockGroups = computed(() => {
-  const groups = new Map<string, typeof blockLibrary>()
-  for (const block of blockLibrary) {
-    const group = groups.get(block.category) ?? []
-    group.push(block)
-    groups.set(block.category, group)
-  }
-  return Array.from(groups, ([category, blocks]) => ({ category, blocks }))
-})
 
 const strategyStore = useStrategyStore()
 const datasetsStore = useDatasetsStore()
@@ -48,7 +38,6 @@ const flowInstance = ref<VueFlowInstance<StrategyFlowNode> | null>(null)
 const fitViewOptions = {
   padding: { left: '3%', right: '3%', top: '2%', bottom: '2%' },
 } as const
-const isBlockSidebarOpen = ref(true)
 const isStrategySettingsOpen = ref(false)
 const strategySettingsDialog = ref<HTMLDialogElement | null>(null)
 const selectedNodeTitle = computed(() => {
@@ -112,11 +101,6 @@ function updateSelectedDataset(event: Event) {
   strategyStore.setDataset(node.id, (event.target as HTMLSelectElement).value)
 }
 
-function addBlock(block: BlockDefinition) {
-  const datasetId = block.blockId === 'dataset' ? (datasets.value[0] ?? '') : ''
-  strategyStore.addBlock(block, datasetId)
-}
-
 function updateInitialCapital(event: Event) {
   const input = event.target as HTMLInputElement
   const rawValue = input.value.replaceAll(',', '').trim()
@@ -149,7 +133,7 @@ function fitView() {
 </script>
 
 <template>
-  <div class="strategy-app" :class="{ 'sidebar-collapsed': !isBlockSidebarOpen }">
+  <div class="strategy-app">
     <header class="topbar">
       <a class="brand" href="#" aria-label="Strategy Lab home">
         <span class="brand-name">OPEN <span>STRATEGY</span></span>
@@ -202,67 +186,9 @@ function fitView() {
       </UButton>
     </nav>
 
-    <aside v-if="isBlockSidebarOpen" class="block-sidebar">
-      <div class="sidebar-heading">
-        <div>
-          <p class="eyebrow">BUILDER</p>
-          <h1>Strategy blocks</h1>
-        </div>
-        <UButton
-          class="subtle-icon-button"
-          type="button"
-          color="neutral"
-          variant="ghost"
-          size="xs"
-          aria-label="Collapse sidebar"
-          aria-expanded="true"
-          @click="isBlockSidebarOpen = false"
-        ><component :is="lucideIcons.panelLeftClose" :size="15" aria-hidden="true" /></UButton>
-      </div>
-
-      <div class="block-list">
-        <section v-for="group in blockGroups" :key="group.category">
-          <p class="group-label">{{ group.category }}</p>
-          <UButton
-            v-for="block in group.blocks"
-            :key="block.blockId"
-            class="library-block"
-            type="button"
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            :disabled="!strategyStore.canAddBlock(block)"
-            @click="addBlock(block)"
-          >
-            <span class="block-icon" :class="block.iconClass"><component :is="lucideIcons[block.icon]" :size="17" aria-hidden="true" /></span>
-            <span class="block-copy">
-              <strong>{{ block.title }}</strong>
-              <small>{{ block.librarySubtitle }}</small>
-            </span>
-            <span class="add-symbol"><component :is="lucideIcons.plus" :size="14" aria-hidden="true" /></span>
-          </UButton>
-        </section>
-      </div>
-
-      <div class="sidebar-footer">
-        <span class="shortcut-key"><component :is="lucideIcons.plus" :size="11" aria-hidden="true" /></span>
-        <span>Click a block to add it to canvas</span>
-      </div>
-    </aside>
-
     <main class="workspace">
       <div class="canvas-toolbar">
         <div class="canvas-title">
-          <UButton
-            v-if="!isBlockSidebarOpen"
-            type="button"
-            class="canvas-tool sidebar-reopen"
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            aria-label="Show strategy blocks"
-            @click="isBlockSidebarOpen = true"
-          ><component :is="lucideIcons.panelLeftOpen" :size="15" aria-hidden="true" /></UButton>
           <span class="canvas-indicator"></span>
           <span>STRATEGY CANVAS</span>
           <span class="canvas-separator">·</span>
@@ -444,7 +370,6 @@ function fitView() {
   grid-template-rows: var(--fib-55) minmax(0, 1fr);
   grid-template-columns:
     var(--layout-rail)
-    var(--layout-panel)
     minmax(var(--layout-canvas-min), 1fr)
     var(--layout-panel);
   width: 100%;
@@ -457,12 +382,6 @@ function fitView() {
   font-size: var(--text-small, 0.84rem);
 }
 
-.strategy-app.sidebar-collapsed {
-  grid-template-columns:
-    var(--layout-rail)
-    minmax(var(--layout-canvas-min), 1fr)
-    var(--layout-panel);
-}
 .topbar {
   grid-column: 1 / -1;
   display: flex;
@@ -508,31 +427,11 @@ function fitView() {
 .rail-spacer { flex: 1; }
 .help-button { border: 1px solid #393d42; border-radius: 50%; font-size: 12px; }
 
-.block-sidebar, .inspector { display: flex; min-height: 0; flex-direction: column; background: var(--workspace-background); }
-.block-sidebar { border-right: 1px solid var(--border-subtle); }
-.sidebar-heading, .inspector-heading { display: flex; align-items: center; justify-content: space-between; padding: 21px 17px 16px; }
-.sidebar-heading { border-bottom: 1px solid var(--border-subtle); }
+.inspector { display: flex; min-height: 0; flex-direction: column; background: var(--workspace-background); }
+.inspector-heading { display: flex; align-items: center; justify-content: space-between; padding: 21px 17px 16px; }
 .eyebrow { margin: 0 0 6px; color: var(--ui-text-dimmed); font-size: 9px; font-weight: 700; letter-spacing: 1.25px; }
 h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-small, 0.84rem); font-weight: 600; letter-spacing: -.15px; }
 .subtle-icon-button { display: grid; width: 25px; height: 25px; min-height: 25px; place-items: center; padding: 0; border: 1px solid #2e3237; border-radius: 5px; background: transparent; color: #858a90; cursor: pointer; }
-.block-list { min-height: 0; overflow-y: auto; padding: 0 8px; }
-.group-label { margin: 17px 8px 7px; color: #70747a; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
-.library-block { display: flex; width: 100%; align-items: center; gap: 9px; padding: 8px 7px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ui-text); text-align: left; cursor: pointer; }
-.library-block:hover { border-color: #30343a; background: #191b1e; }
-.library-block:disabled { opacity: .48; cursor: not-allowed; }
-.library-block:disabled:hover { border-color: transparent; background: transparent; }
-.block-icon { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border: 1px solid #383c42; border-radius: 6px; background: #202226; color: #c1c4c8; font-size: 16px; }
-.block-icon svg { width: 17px; height: 17px; }
-.indicator-icon { color: #b7bbc1; }
-.logic-icon { color: #d0d2d5; }
-.execution-icon { color: #d2d4d7; }
-.block-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
-.block-copy strong { overflow: hidden; color: #d3d5d8; font-size: 11px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
-.block-copy small { overflow: hidden; color: #777b82; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
-.add-symbol { display: grid; place-items: center; opacity: 0; color: #c4c7cb; transition: opacity .15s ease; }
-.library-block:hover .add-symbol { opacity: 1; }
-.sidebar-footer { display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 13px 15px; border-top: 1px solid #25282c; color: #747980; font-size: 9px; }
-.shortcut-key { display: grid; width: 17px; height: 17px; place-items: center; border: 1px solid #35393f; border-radius: 4px; color: #a0a3a8; }
 
 .workspace { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: #0e1012; }
 .canvas-toolbar { display: flex; height: var(--fib-34); flex: 0 0 auto; align-items: center; justify-content: space-between; padding: 0 var(--fib-13); border-bottom: 1px solid #25282c; background: #111315; }
@@ -612,13 +511,6 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
   .strategy-app {
     grid-template-columns:
       var(--layout-rail)
-      var(--layout-panel)
-      minmax(var(--layout-canvas-min), 1fr)
-      var(--layout-panel);
-  }
-  .strategy-app.sidebar-collapsed {
-    grid-template-columns:
-      var(--layout-rail)
       minmax(var(--layout-canvas-min), 1fr)
       var(--layout-panel);
   }
@@ -630,12 +522,6 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
   .strategy-app {
     grid-template-columns:
       var(--layout-rail)
-      var(--layout-panel)
-      minmax(var(--layout-canvas-min), 1fr);
-  }
-  .strategy-app.sidebar-collapsed {
-    grid-template-columns:
-      var(--layout-rail)
       minmax(var(--layout-canvas-min), 1fr);
   }
   .inspector { display: none; }
@@ -644,8 +530,7 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 
 @media (max-width: 650px) {
   .strategy-app { grid-template-columns: minmax(0, 1fr); grid-template-rows: var(--fib-55) minmax(0, 1fr); }
-  .activity-rail, .block-sidebar, .topbar-divider, .breadcrumb > span { display: none; }
-  .sidebar-reopen { display: none; }
+  .activity-rail, .topbar-divider, .breadcrumb > span { display: none; }
   .topbar { padding: 0 12px; }
   .brand { width: auto; }
   .breadcrumb { flex: 1; gap: 7px; padding-left: 10px; }
