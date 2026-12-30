@@ -5,8 +5,6 @@ import vue from '@vitejs/plugin-vue'
 import ui from '@nuxt/ui/vite'
 import vueDevTools from 'vite-plugin-vue-devtools'
 
-const indicatorsServiceUrl = process.env.INDICATORS_URL ?? 'http://127.0.0.1:3003'
-
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
@@ -30,15 +28,9 @@ export default defineConfig({
     },
   },
   server: {
-    proxy: {
-      '/api/indicator-lab/indicators': {
-        target: indicatorsServiceUrl,
-        changeOrigin: true,
-      },
-      '/api': {
-        target: 'http://127.0.0.1:8787',
-        changeOrigin: true,
-      },
-    },
+    host: '127.0.0.1',
+    port: 5174,
+    strictPort: true,
+    allowedHosts: ['strategy.localhost'],
   },
 })

@@ -37,8 +37,6 @@ migration history schema prevents conflicts with the user service's SQLx
 migrations. `INDICATORS_DATABASE_URL` can override the default app connection.
 `INDICATORS_COMPILER_URL` configures the compiler endpoint; it defaults to
 `http://127.0.0.1:4174/api/compile`.
-The Lab Vite proxy target can be changed with `INDICATORS_URL`; it defaults to
-`http://127.0.0.1:3003`.
 
 ## API
 
@@ -60,11 +58,10 @@ published entries.
 
 ## Routing
 
-The Indicator Lab Vite server proxies `/api/indicator-lab/indicators` to this
-service. The future centralized production reverse proxy should route these API
-paths to the service. Keep the service bound to loopback or a private network;
-do not expose it directly. Like the current Indicator Lab user service, this
-initial deployment has no authentication. Keep the publishing UI and
+The centralized Nginx gateway routes `/api/indicator-lab/indicators/*` to this
+service. Keep the service bound to loopback or a private network; do not expose
+it directly. Like the current Indicator Lab user service, this initial
+deployment has no authentication. Keep the publishing UI and
 `publish-indicator` endpoint restricted to a trusted single-user environment;
 add authentication and authorization before allowing untrusted users to publish
-contracts.
+contracts. See [`bin/gateway`](../../gateway/README.md) for setup and routes.

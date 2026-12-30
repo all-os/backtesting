@@ -31,6 +31,16 @@ npm install
 
 ### Compile and Hot-Reload for Development
 
+Start the Nginx gateway from the repository root:
+
+```sh
+docker compose -f docker-compose.infra.yaml --profile development up -d gateway
+```
+
+Then run the UI and open <http://strategy.localhost>. Browser API requests are
+routed by Nginx; Vite serves the UI and HMR only. See
+[`bin/gateway`](../../gateway/README.md) for the complete route table.
+
 ```sh
 npm run dev
 ```

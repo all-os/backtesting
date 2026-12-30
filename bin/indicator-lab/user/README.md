@@ -53,16 +53,15 @@ The service can be configured with:
   `127.0.0.1` when `DATABASE_URL` is unset.
 - `INDICATOR_LAB_DATABASE_PORT` — default PostgreSQL port; defaults to `5432`
   when `DATABASE_URL` is unset.
-- `INDICATOR_USER_URL` — optional Vite proxy target; defaults to
-  `http://127.0.0.1:3002`.
 
 ## Development UI
 
-Vite proxies `/api/user/*` to this service. Publishing a compiled contract also
-requires the catalog service in
-[`bin/indicator-lab/indicators`](../indicators/README.md);
-Vite proxies `/api/indicator-lab/indicators/*` to that service. Start both
-services alongside PostgreSQL, the existing agent API, the compiler, and the UI.
+The Nginx gateway routes browser requests for `/api/user/*` to this service.
+Publishing a compiled contract also requires the catalog service in
+[`bin/indicator-lab/indicators`](../indicators/README.md). Start the gateway,
+PostgreSQL, the agent API, the compiler, the catalog service, this service, and
+the UI. See [`bin/gateway`](../../gateway/README.md) for gateway startup and the
+local UI URLs.
 The UI starts with an empty script/chat list on a fresh database and does not
 import old editor source or chats from browser storage. Prompt input history
 remains local to the browser.
@@ -98,11 +97,10 @@ to a run owned by the agent API.
 
 ## Production routing
 
-Keep the Rust service bound to loopback or a private network. Configure the
-same-origin production reverse proxy to send `/api/user/*` to port `3002` before
-the general `/api/` compiler route. An Nginx location fragment is provided in
-[`deploy/nginx-user-api.conf`](deploy/nginx-user-api.conf). Keep `/api/agent/*`
-pointed at the agent API and `/api/compile` pointed at the compiler.
+Keep the Rust service bound to loopback or a private network. The centralized
+Nginx gateway sends `/api/user/*` to port `3002`, `/api/agent/*` to the agent
+API, and `/api/compile` to the compiler. See
+[`bin/gateway`](../../gateway/README.md) for the route table.
 
 This initial deployment is single-user and does not add authentication. Do not
 expose the user service directly to an untrusted network; add authentication and

@@ -208,7 +208,14 @@ Terminal 2:
 npm --prefix ../ui run dev
 ```
 
-Open `http://127.0.0.1:5173`. The UI loads its versioned presentation manifest
+Start the gateway from the repository root:
+
+```sh
+docker compose -f docker-compose.infra.yaml --profile development up -d gateway
+```
+
+Open <http://indicator.localhost>. The gateway routes API requests and the UI
+dev server through one origin. The UI loads its versioned presentation manifest
 from `GET /api/agent/ui`; the JSON Schema bundle is available from
 `GET /api/agent/ui/schema`. Workflow modes, empty-state copy, composer labels,
 and progress-stage labels come from that manifest. Session updates use versioned

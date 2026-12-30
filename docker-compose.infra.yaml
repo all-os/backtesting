@@ -1,4 +1,37 @@
 services:
+  gateway:
+    image: nginx:alpine
+    container_name: backtest-gateway-dev
+    restart: unless-stopped
+    profiles:
+      - development
+
+    # Host networking lets Nginx proxy to the existing host-run services bound
+    # to 127.0.0.1 without publishing their ports.
+    network_mode: host
+
+    volumes:
+      - ./bin/gateway/nginx/gateway.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./bin/gateway/nginx/api-locations.conf:/etc/nginx/snippets/api-locations.conf:ro
+      - ./bin/gateway/nginx/proxy-headers.conf:/etc/nginx/snippets/proxy-headers.conf:ro
+
+  gateway-production:
+    image: nginx:alpine
+    container_name: backtest-gateway
+    restart: unless-stopped
+    profiles:
+      - production
+
+    # Run either gateway profile, not both: both bind host port 80.
+    network_mode: host
+
+    volumes:
+      - ./bin/gateway/nginx/gateway-production.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./bin/gateway/nginx/api-locations.conf:/etc/nginx/snippets/api-locations.conf:ro
+      - ./bin/gateway/nginx/proxy-headers.conf:/etc/nginx/snippets/proxy-headers.conf:ro
+      - ./bin/indicator-lab/ui/dist:/usr/share/nginx/html/indicator:ro
+      - ./bin/strategy-lab/ui/dist:/usr/share/nginx/html/strategy:ro
+
   redis:
     image: redis:7-alpine
     container_name: backtest-redis
@@ -56,8 +89,8 @@ services:
       - "/etc/nats/nats-server.conf"
 
     ports:
-      - "4222:4222"  # Clients NATS
-      - "8222:8222"  # Monitor HTTP
+      - "127.0.0.1:4222:4222"  # Clients NATS
+      - "127.0.0.1:8222:8222"  # Monitor HTTP
 
     volumes:
       - nats_data:/data
