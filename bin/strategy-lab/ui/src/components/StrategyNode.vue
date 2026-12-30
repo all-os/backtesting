@@ -175,9 +175,9 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
             @click.stop="addTimeframe"
           >+</button>
         </div>
-        <div class="indicator-container-heading">
-          <span>ACTIVE TIMEFRAMES</span>
-          <span>{{ timeframes.length }}</span>
+        <div class="timeframe-heading">
+          <span>Active timeframes</span>
+          <span class="timeframe-count">{{ timeframes.length }}</span>
         </div>
         <div v-if="timeframes.length" class="timeframe-list">
           <div v-for="timeframe in timeframes" :key="timeframe" class="timeframe-row">
@@ -263,6 +263,8 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .timeframe-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }
 .indicator-container-heading { display: flex; justify-content: space-between; margin-bottom: 7px; color: #858a91; font-size: 7px; font-weight: 700; letter-spacing: .75px; }
 .indicator-container-heading span:last-child { color: #b9bdc2; font-variant-numeric: tabular-nums; }
+.timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 7px; color: #b9bdc2; font-size: 9px; font-weight: 600; }
+.timeframe-count { min-width: 18px; padding: 2px 5px; border: 1px solid #34383e; border-radius: 999px; background: #202226; color: #d7d9dc; font-size: 8px; line-height: 1; text-align: center; font-variant-numeric: tabular-nums; }
 .indicator-list { display: flex; flex-direction: column; gap: 5px; }
 .indicator-row { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px; border: 1px solid #30343a; border-radius: 5px; background: #202226; }
 .indicator-row-icon { display: grid; width: 20px; height: 20px; flex: 0 0 auto; place-items: center; border: 1px solid #41454b; border-radius: 4px; color: #c4c7cb; font-size: 12px; }
