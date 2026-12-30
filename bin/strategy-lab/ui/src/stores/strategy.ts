@@ -107,9 +107,17 @@ function createInitialNodes(): StrategyFlowNode[] {
   ]
 }
 
+function createInitialEdges(): Edge[] {
+  return [
+    { id: 'edge-price-timeframe', source: 'price', target: 'timeframe' },
+    { id: 'edge-timeframe-indicators', source: 'timeframe', target: 'indicators' },
+    { id: 'edge-indicators-strategy', source: 'indicators', target: 'strategy' },
+  ]
+}
+
 export const useStrategyStore = defineStore('strategy', () => {
   const nodes = shallowRef<StrategyFlowNode[]>(createInitialNodes())
-  const edges = shallowRef<Edge[]>([])
+  const edges = shallowRef<Edge[]>(createInitialEdges())
   const strategyName = ref('Untitled strategy')
   const initialCapital = ref(10_000)
   let nextNodeId = 5
