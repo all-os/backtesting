@@ -12,6 +12,48 @@ import type { PublishedIndicator } from '../services/indicators'
 
 type StrategyFlowNode = Node<StrategyData, 'strategy'>
 
+const blockLayout = {
+  gap: 55,
+  standardWidth: 233,
+  wideWidth: 377,
+  startX: 80,
+  startY: 145,
+}
+
+const initialBlockPositions: Record<string, { x: number; y: number }> = {
+  dataset: { x: blockLayout.startX, y: blockLayout.startY },
+  timeframe: {
+    x: blockLayout.startX + blockLayout.standardWidth + blockLayout.gap,
+    y: blockLayout.startY,
+  },
+  indicators: {
+    x: blockLayout.startX + (blockLayout.standardWidth + blockLayout.gap) * 2,
+    y: blockLayout.startY,
+  },
+  strategy: {
+    x: blockLayout.startX
+      + (blockLayout.standardWidth + blockLayout.gap) * 2
+      + blockLayout.wideWidth
+      + blockLayout.gap,
+    y: blockLayout.startY,
+  },
+}
+
+function getBlockPosition(blockId: string, index: number) {
+  const preset = initialBlockPositions[blockId]
+  if (preset) return { ...preset }
+
+  const column = (index - 2) % 3
+  const row = Math.floor((index - 2) / 3)
+  const columnWidth = blockLayout.wideWidth + blockLayout.gap
+  const rowHeight = 610
+
+  return {
+    x: blockLayout.startX + column * columnWidth,
+    y: blockLayout.startY + row * rowHeight,
+  }
+}
+
 function getRequiredBlock(blockId: string): BlockDefinition {
   const block = blockLibrary.find((candidate) => candidate.blockId === blockId)
   if (!block) throw new Error(`Block definition '${blockId}' is missing`)
@@ -41,25 +83,25 @@ function createInitialNodes(): StrategyFlowNode[] {
     {
       id: 'price',
       type: 'strategy',
-      position: { x: 80, y: 145 },
+      position: getBlockPosition('dataset', 1),
       data: createBlockData(datasetBlock, '01'),
     },
     {
       id: 'timeframe',
       type: 'strategy',
-      position: { x: 370, y: 145 },
+      position: getBlockPosition('timeframe', 2),
       data: { ...createBlockData(timeframeBlock, '02'), timeframes: [] },
     },
     {
       id: 'indicators',
       type: 'strategy',
-      position: { x: 660, y: 145 },
+      position: getBlockPosition('indicators', 3),
       data: { ...createBlockData(indicatorsBlock, '03'), indicators: [] },
     },
     {
       id: 'strategy',
       type: 'strategy',
-      position: { x: 1010, y: 145 },
+      position: getBlockPosition('strategy', 4),
       data: { ...createBlockData(strategyBlock, '04'), code: '' },
     },
   ]
@@ -93,10 +135,7 @@ export const useStrategyStore = defineStore('strategy', () => {
       {
         id: `block-${index}`,
         type: 'strategy',
-        position: {
-          x: 370 + ((index - 2) % 3) * 290,
-          y: 145 + Math.floor((index - 2) / 3) * 180,
-        },
+        position: getBlockPosition(block.blockId, index),
         data,
       },
     ]
