@@ -16,10 +16,23 @@ const props = defineProps<NodeProps<StrategyNode>>()
 const strategyStore = useStrategyStore()
 const datasetsStore = useDatasetsStore()
 const indicatorChoices = blockLibrary.filter((block) => block.category === 'INDICATORS')
-const selectedIndicatorId = ref('')
+const selectedIndicatorIds = ref<Record<string, string>>({})
 const selectedTimeframe = ref('')
 const indicators = computed(() => props.data.indicators ?? [])
 const timeframes = computed(() => props.data.timeframes ?? [])
+const selectedTimeframes = computed(() => {
+  const timeframeNode = strategyStore.nodes.find((node) => node.data.blockId === 'timeframe')
+  return timeframeNode?.data.timeframes ?? []
+})
+const indicatorGroups = computed(() =>
+  selectedTimeframes.value.map((timeframe) => ({
+    timeframe,
+    indicators: indicators.value.filter((indicator) => indicator.timeframe === timeframe),
+  })),
+)
+const activeIndicatorCount = computed(() =>
+  indicatorGroups.value.reduce((count, group) => count + group.indicators.length, 0),
+)
 const availableTimeframes = computed(() =>
   timeframeOptions.filter((timeframe) => !timeframes.value.includes(timeframe)),
 )
@@ -42,9 +55,12 @@ function deleteBlock() {
   strategyStore.removeBlock(props.id)
 }
 
-function addIndicator() {
-  if (strategyStore.addIndicator(props.id, selectedIndicatorId.value)) {
-    selectedIndicatorId.value = ''
+function addIndicator(timeframe: string) {
+  const indicatorId = selectedIndicatorIds.value[timeframe]
+  if (!indicatorId) return
+
+  if (strategyStore.addIndicator(props.id, indicatorId, timeframe)) {
+    selectedIndicatorIds.value[timeframe] = ''
   }
 }
 
@@ -87,7 +103,13 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 
 <template>
   <UContextMenu :items="contextMenuItems" :ui="{ content: 'strategy-context-menu' }">
-    <div class="strategy-node" :class="{ 'is-selected': selected }">
+    <div
+      class="strategy-node"
+      :class="{
+        'is-selected': selected,
+        'strategy-node--indicators': data.blockId === 'indicators',
+      }"
+    >
       <Handle v-if="data.acceptsInput" type="target" :position="Position.Left" />
       <div class="node-topline">
         <span class="node-type">{{ data.eyebrow }}</span>
@@ -111,50 +133,71 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
           <small>{{ nodeSubtitle }}</small>
         </div>
       </div>
-      <div v-if="data.blockId === 'indicators'" class="indicator-container nodrag nopan">
+      <div
+        v-if="data.blockId === 'indicators'"
+        class="indicator-container nodrag nopan"
+        @wheel.stop
+      >
         <div class="indicator-container-heading">
           <span>ACTIVE INDICATORS</span>
-          <span>{{ indicators.length }}</span>
+          <span>{{ activeIndicatorCount }}</span>
         </div>
-        <div v-if="indicators.length" class="indicator-list">
-          <div v-for="indicator in indicators" :key="indicator.id" class="indicator-row">
-            <span class="indicator-row-icon">∿</span>
-            <span class="indicator-row-copy">
-              <strong>{{ indicator.title }}</strong>
-              <small>{{ indicator.tag }}</small>
-            </span>
-            <button
-              class="indicator-remove nodrag nopan"
-              type="button"
-              :aria-label="`Remove ${indicator.title}`"
-              @pointerdown.stop
-              @click.stop="removeIndicator(indicator.id)"
-            >×</button>
-          </div>
-        </div>
-        <p v-else class="indicator-empty">No indicators added yet.</p>
-        <div class="indicator-add">
-          <select
-            v-model="selectedIndicatorId"
-            class="indicator-select nodrag nopan"
-            aria-label="Select an indicator to add"
-            @pointerdown.stop
-            @click.stop
+        <div v-if="indicatorGroups.length" class="indicator-timeframe-list">
+          <section
+            v-for="group in indicatorGroups"
+            :key="group.timeframe"
+            class="indicator-timeframe-group"
           >
-            <option value="">Choose an indicator</option>
-            <option v-for="choice in indicatorChoices" :key="choice.blockId" :value="choice.blockId">
-              {{ choice.title }}
-            </option>
-          </select>
-          <button
-            class="indicator-add-button nodrag nopan"
-            type="button"
-            :disabled="!selectedIndicatorId"
-            aria-label="Add indicator"
-            @pointerdown.stop
-            @click.stop="addIndicator"
-          >+</button>
+            <div class="indicator-timeframe-heading">
+              <span class="indicator-timeframe-label">{{ group.timeframe }}</span>
+              <span class="indicator-timeframe-count">
+                {{ group.indicators.length }} {{ group.indicators.length === 1 ? 'indicator' : 'indicators' }}
+              </span>
+            </div>
+            <div v-if="group.indicators.length" class="indicator-list">
+              <div v-for="indicator in group.indicators" :key="indicator.id" class="indicator-row">
+                <span class="indicator-row-icon">∿</span>
+                <span class="indicator-row-copy">
+                  <strong>{{ indicator.title }}</strong>
+                  <small>{{ indicator.tag }}</small>
+                </span>
+                <button
+                  class="indicator-remove nodrag nopan"
+                  type="button"
+                  :aria-label="`Remove ${indicator.title} from ${group.timeframe}`"
+                  @pointerdown.stop
+                  @click.stop="removeIndicator(indicator.id)"
+                >×</button>
+              </div>
+            </div>
+            <p v-else class="indicator-empty">No indicators assigned yet.</p>
+            <div class="indicator-add">
+              <select
+                v-model="selectedIndicatorIds[group.timeframe]"
+                class="indicator-select nodrag nopan"
+                :aria-label="`Select an indicator for ${group.timeframe}`"
+                @pointerdown.stop
+                @click.stop
+              >
+                <option value="">Add an indicator…</option>
+                <option v-for="choice in indicatorChoices" :key="choice.blockId" :value="choice.blockId">
+                  {{ choice.title }}
+                </option>
+              </select>
+              <button
+                class="indicator-add-button nodrag nopan"
+                type="button"
+                :disabled="!selectedIndicatorIds[group.timeframe]"
+                :aria-label="`Add indicator to ${group.timeframe}`"
+                @pointerdown.stop
+                @click.stop="addIndicator(group.timeframe)"
+              >+</button>
+            </div>
+          </section>
         </div>
+        <p v-else class="indicator-empty">
+          Select timeframes in the Timeframes block to add indicators.
+        </p>
       </div>
       <div v-if="data.blockId === 'timeframe'" class="timeframe-container nodrag nopan">
         <div class="indicator-add">
@@ -244,6 +287,8 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
   transition: border-color .15s ease, box-shadow .15s ease;
 }
 
+.strategy-node--indicators { width: 300px; }
+
 .strategy-node:hover {
   border-color: #555a62;
   box-shadow: 0 10px 28px #0007;
@@ -268,10 +313,15 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .node-status { width: 5px; height: 5px; border-radius: 50%; background: #b3b7bd; }
 .node-more { width: 22px; min-height: 20px; margin-left: auto; justify-content: center; padding: 0; color: #73777e; letter-spacing: 1px; }
 .node-more:hover { color: #d7d9dc; }
-.indicator-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }
+.indicator-container { max-height: 480px; padding: 9px 0 8px; overflow-y: auto; border-top: 1px solid #2e3136; scrollbar-color: #3c4046 #191b1e; scrollbar-width: thin; }
 .timeframe-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }
 .indicator-container-heading { display: flex; justify-content: space-between; margin-bottom: 7px; color: #858a91; font-size: 7px; font-weight: 700; letter-spacing: .75px; }
 .indicator-container-heading span:last-child { color: #b9bdc2; font-variant-numeric: tabular-nums; }
+.indicator-timeframe-list { display: flex; flex-direction: column; gap: 8px; }
+.indicator-timeframe-group { padding: 7px; border: 1px solid #30343a; border-radius: 6px; background: #1d1f22; }
+.indicator-timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.indicator-timeframe-label { padding: 3px 6px; border: 1px solid #41454b; border-radius: 4px; background: #292c30; color: #e0e2e5; font-size: 9px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.indicator-timeframe-count { color: #858a91; font-size: 8px; }
 .timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 7px; color: #b9bdc2; font-size: 9px; font-weight: 600; }
 .timeframe-count { min-width: 18px; padding: 2px 5px; border: 1px solid #34383e; border-radius: 999px; background: #202226; color: #d7d9dc; font-size: 8px; line-height: 1; text-align: center; font-variant-numeric: tabular-nums; }
 .indicator-list { display: flex; flex-direction: column; gap: 5px; }

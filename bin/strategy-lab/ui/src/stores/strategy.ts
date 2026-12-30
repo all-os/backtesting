@@ -112,14 +112,15 @@ export const useStrategyStore = defineStore('strategy', () => {
     )
   }
 
-  function addIndicator(nodeId: string, blockId: string) {
+  function addIndicator(nodeId: string, blockId: string, timeframe: string) {
     const choice = blockLibrary.find(
       (block) => block.blockId === blockId && block.category === 'INDICATORS',
     )
     const node = nodes.value.find(
       (candidate) => candidate.id === nodeId && candidate.data.blockId === 'indicators',
     )
-    if (!choice || !node) return false
+    const timeframeNode = nodes.value.find((candidate) => candidate.data.blockId === 'timeframe')
+    if (!choice || !node || !timeframeNode?.data.timeframes?.includes(timeframe)) return false
 
     const indicator: IndicatorEntry = {
       id: `${nodeId}-indicator-${nextIndicatorId++}`,
@@ -127,6 +128,7 @@ export const useStrategyStore = defineStore('strategy', () => {
       title: choice.title,
       subtitle: choice.subtitle,
       tag: choice.tag,
+      timeframe,
     }
     updateNodeData(nodeId, { indicators: [...(node.data.indicators ?? []), indicator] })
     return true

@@ -18,6 +18,7 @@ export type IndicatorEntry = {
   title: string
   subtitle: string
   tag: string
+  timeframe: string
 }
 
 export const timeframeOptions = [
