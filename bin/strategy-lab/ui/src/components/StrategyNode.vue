@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Handle, Position, type Node, type NodeProps, useVueFlow } from '@xyflow/vue'
-import type { ContextMenuItem } from '@nuxt/ui'
+import type { ContextMenuItem, DropdownMenuItem } from '@nuxt/ui'
 import type { StrategyData } from '../blocks'
 
 type StrategyNode = Node<StrategyData, 'strategy'>
@@ -8,15 +8,28 @@ type StrategyNode = Node<StrategyData, 'strategy'>
 const props = defineProps<NodeProps<StrategyNode>>()
 const { deleteElements } = useVueFlow()
 
+function deleteBlock() {
+  void deleteElements({ nodes: [{ id: props.id }] })
+}
+
 const contextMenuItems: ContextMenuItem[][] = [
   [
     {
       label: 'Eliminar bloque',
       icon: 'i-lucide-x',
       color: 'error',
-      onSelect: () => {
-        void deleteElements({ nodes: [{ id: props.id }] })
-      },
+      onSelect: deleteBlock,
+    },
+  ],
+]
+
+const dropdownMenuItems: DropdownMenuItem[][] = [
+  [
+    {
+      label: 'Eliminar bloque',
+      icon: 'i-lucide-x',
+      color: 'error',
+      onSelect: deleteBlock,
     },
   ],
 ]
@@ -47,7 +60,24 @@ const contextMenuItems: ContextMenuItem[][] = [
       <div class="node-bottom">
         <span class="node-status"></span>
         <span>{{ data.tag }}</span>
-        <span class="node-more">•••</span>
+        <UDropdownMenu
+          :items="dropdownMenuItems"
+          :content="{ align: 'end', side: 'bottom', sideOffset: 4 }"
+          :ui="{ content: 'strategy-context-menu' }"
+        >
+          <UButton
+            class="node-more nodrag nopan"
+            type="button"
+            color="neutral"
+            variant="ghost"
+            size="xs"
+            aria-label="Opciones del bloque"
+            @pointerdown.stop
+            @click.stop
+          >
+            •••
+          </UButton>
+        </UDropdownMenu>
       </div>
       <Handle type="source" :position="Position.Right" />
     </div>
@@ -90,7 +120,8 @@ const contextMenuItems: ContextMenuItem[][] = [
 .node-copy small { overflow: hidden; color: #90949a; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .node-bottom { gap: 6px; padding-top: 8px; border-top: 1px solid #2e3136; color: #95999f; font-size: 8px; letter-spacing: .55px; }
 .node-status { width: 5px; height: 5px; border-radius: 50%; background: #b3b7bd; }
-.node-more { margin-left: auto; color: #73777e; letter-spacing: 1px; }
+.node-more { width: 22px; min-height: 20px; margin-left: auto; justify-content: center; padding: 0; color: #73777e; letter-spacing: 1px; }
+.node-more:hover { color: #d7d9dc; }
 
 :deep(.vue-flow__handle) {
   width: 8px;
