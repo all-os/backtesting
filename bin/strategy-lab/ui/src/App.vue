@@ -99,6 +99,7 @@ let nextNodeId = 2
 
 type DatasetMetadata = {
   name: string
+  symbol: string
   granularity: string
   source: string
 }
@@ -128,6 +129,8 @@ async function loadDatasets() {
           metadata !== null &&
           typeof metadata === 'object' &&
           metadata.name === dataset &&
+          typeof metadata.symbol === 'string' &&
+          metadata.symbol.trim().length > 0 &&
           typeof metadata.granularity === 'string' &&
           metadata.granularity.trim().length > 0 &&
           typeof metadata.source === 'string' &&
@@ -153,7 +156,9 @@ function getDatasetBlockContent() {
     const metadata = datasetMetadata.value[dataset]
     return {
       title: metadata?.name ?? dataset,
-      subtitle: metadata ? `${metadata.granularity} · ${metadata.source}` : 'OHLCV market data',
+      subtitle: metadata
+        ? `${metadata.symbol} · ${metadata.granularity} · ${metadata.source}`
+        : 'OHLCV market data',
     }
   }
 

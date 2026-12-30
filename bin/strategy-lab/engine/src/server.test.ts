@@ -27,11 +27,21 @@ describe("discoverDatasets", () => {
     await mkdir(join(datasetDir, "folder.parquet"));
     await writeFile(
       join(datasetDir, "a-dataset.json"),
-      JSON.stringify({ name: "a-dataset", granularity: "1m", source: "Test Exchange" }),
+      JSON.stringify({
+        name: "a-dataset",
+        symbol: "TESTUSDT",
+        granularity: "1m",
+        source: "Test Exchange",
+      }),
     );
     await writeFile(
       join(datasetDir, "orphan.json"),
-      JSON.stringify({ name: "orphan", granularity: "1m", source: "Test Exchange" }),
+      JSON.stringify({
+        name: "orphan",
+        symbol: "ORPHANUSDT",
+        granularity: "1m",
+        source: "Test Exchange",
+      }),
     );
 
     await expect(discoverDatasets(datasetDir)).resolves.toEqual({
@@ -39,6 +49,7 @@ describe("discoverDatasets", () => {
       metadata: {
         "a-dataset": {
           name: "a-dataset",
+          symbol: "TESTUSDT",
           granularity: "1m",
           source: "Test Exchange",
         },
@@ -61,7 +72,12 @@ describe("discoverDatasets", () => {
     await writeFile(join(datasetDir, "market-data.parquet"), "");
     await writeFile(
       join(datasetDir, "market-data.json"),
-      JSON.stringify({ name: "market-data", granularity: "1m", source: "Test Exchange" }),
+      JSON.stringify({
+        name: "market-data",
+        symbol: "BTCUSDT",
+        granularity: "1m",
+        source: "Test Exchange",
+      }),
     );
     const server = createApiServer({ port: 0, datasetDir });
 
@@ -75,6 +91,7 @@ describe("discoverDatasets", () => {
         metadata: {
           "market-data": {
             name: "market-data",
+            symbol: "BTCUSDT",
             granularity: "1m",
             source: "Test Exchange",
           },
@@ -93,7 +110,12 @@ describe("discoverDatasets", () => {
     await writeFile(join(datasetDir, "market-data.parquet"), "");
     await writeFile(
       join(datasetDir, "market-data.json"),
-      JSON.stringify({ name: "different-name", granularity: "1m", source: "Test Exchange" }),
+      JSON.stringify({
+        name: "market-data",
+        symbol: "",
+        granularity: "1m",
+        source: "Test Exchange",
+      }),
     );
 
     await expect(discoverDatasets(datasetDir)).rejects.toThrow("Invalid dataset metadata");

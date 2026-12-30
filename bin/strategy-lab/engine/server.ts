@@ -8,6 +8,7 @@ const DATASET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
 
 export type DatasetMetadata = {
   name: string;
+  symbol: string;
   granularity: string;
   source: string;
 };
@@ -41,6 +42,8 @@ function isDatasetMetadata(value: unknown, dataset: string): value is DatasetMet
   const metadata = value as Record<string, unknown>;
   return (
     metadata.name === dataset &&
+    typeof metadata.symbol === "string" &&
+    metadata.symbol.trim().length > 0 &&
     typeof metadata.granularity === "string" &&
     metadata.granularity.trim().length > 0 &&
     typeof metadata.source === "string" &&
@@ -75,7 +78,7 @@ export async function discoverDatasets(datasetDir = DATASET_DIR): Promise<Datase
     const value: unknown = await Bun.file(join(datasetDir, sidecar)).json();
     if (!isDatasetMetadata(value, dataset)) {
       throw new TypeError(
-        `Invalid dataset metadata '${sidecar}': expected name to match the dataset and non-empty granularity and source strings.`,
+        `Invalid dataset metadata '${sidecar}': expected name to match the dataset and non-empty symbol, granularity, and source strings.`,
       );
     }
     metadata[dataset] = value;
