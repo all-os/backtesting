@@ -25,7 +25,7 @@ export async function publishIndicator(input: {
 }): Promise<PublishedIndicator> {
   let response: Response
   try {
-    response = await fetch('/api/indicators', {
+    response = await fetch('/api/indicator-lab/indicators/publish-indicator', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(input),

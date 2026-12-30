@@ -18,7 +18,7 @@ export default defineConfig({
     proxy: {
       '/api/agent': 'http://127.0.0.1:3001',
       '/api/user': userServiceUrl,
-      '/api/indicators': indicatorsServiceUrl,
+      '/api/indicator-lab/indicators': indicatorsServiceUrl,
       '/api': 'http://127.0.0.1:4174',
     },
   },

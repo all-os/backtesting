@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -27,12 +27,19 @@ struct AppState {
 
 pub fn router(pool: PgPool, compiler_client: Client, compiler_url: String) -> Router {
     Router::new()
-        .route("/health", get(health))
+        .route("/api/indicator-lab/indicators/health", get(health))
         .route(
-            "/api/indicators",
-            get(list_indicators).post(publish_indicator),
+            "/api/indicator-lab/indicators/publish-indicator",
+            post(publish_indicator),
         )
-        .route("/api/indicators/{id}", get(get_indicator))
+        .route(
+            "/api/indicator-lab/indicators/get-indicators",
+            get(list_indicators),
+        )
+        .route(
+            "/api/indicator-lab/indicators/get-indicator/{id}",
+            get(get_indicator),
+        )
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BYTES))
         .layer(middleware::from_fn(no_store))
         .with_state(AppState {
