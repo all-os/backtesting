@@ -112,7 +112,7 @@ async function loadDatasets() {
   datasetError.value = ''
 
   try {
-    const response = await fetch('/api/datasets')
+    const response = await fetch('/api/strategy-lab/engine/datasets')
     if (!response.ok) throw new Error(`Dataset API returned ${response.status}`)
 
     const catalog = (await response.json()) as DatasetCatalog

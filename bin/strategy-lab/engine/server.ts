@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import { extname, basename, join, resolve } from "node:path";
 
 const DATASET_DIR = resolve(import.meta.dir, "dataset");
+const DATASET_CATALOG_PATH = "/api/strategy-lab/engine/datasets";
 const DATASET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
 
 export type DatasetMetadata = {
@@ -91,7 +92,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
     port: options.port ?? 8787,
     async fetch(request) {
       const { pathname } = new URL(request.url);
-      if (pathname !== "/api/datasets") {
+      if (pathname !== DATASET_CATALOG_PATH) {
         return Response.json({ error: "Not found" }, { status: 404 });
       }
       if (request.method !== "GET") {

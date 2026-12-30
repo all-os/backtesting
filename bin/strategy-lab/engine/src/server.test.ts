@@ -66,7 +66,9 @@ describe("discoverDatasets", () => {
     const server = createApiServer({ port: 0, datasetDir });
 
     try {
-      const response = await fetch(`http://127.0.0.1:${server.port}/api/datasets`);
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/api/strategy-lab/engine/datasets`,
+      );
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({
         datasets: ["market-data"],
@@ -78,6 +80,9 @@ describe("discoverDatasets", () => {
           },
         },
       });
+
+      const oldRouteResponse = await fetch(`http://127.0.0.1:${server.port}/api/datasets`);
+      expect(oldRouteResponse.status).toBe(404);
     } finally {
       server.stop(true);
     }
