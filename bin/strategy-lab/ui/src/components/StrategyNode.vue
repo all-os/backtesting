@@ -484,7 +484,7 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 
 <style scoped>
 .strategy-node {
-  width: 224px;
+  width: 233px;
   padding: 12px 12px 9px;
   border: 1px solid #393d43;
   border-radius: 8px;
@@ -496,8 +496,8 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
   transition: border-color .15s ease, box-shadow .15s ease;
 }
 
-.strategy-node--indicators { width: 300px; }
-.strategy-node--code { width: 390px; }
+.strategy-node--indicators { width: 377px; }
+.strategy-node--code { width: 377px; }
 
 .strategy-node:hover {
   border-color: #555a62;
