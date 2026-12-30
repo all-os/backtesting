@@ -134,8 +134,7 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
   <div class="strategy-app" :class="{ 'sidebar-collapsed': !isBlockSidebarOpen }">
     <header class="topbar">
       <a class="brand" href="#" aria-label="Strategy Lab home">
-        <span class="brand-mark">S</span>
-        <span class="brand-name">STRATEGY<span>LAB</span></span>
+        <span class="brand-name">OPEN <span>STRATEGY</span></span>
       </a>
 
       <div class="topbar-divider"></div>
@@ -143,9 +142,12 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
         <span>Workspace</span>
         <span class="breadcrumb-slash">/</span>
         <strong>{{ strategyName }}</strong>
-        <button
+        <UButton
           class="strategy-settings-button"
           type="button"
+          color="neutral"
+          variant="ghost"
+          size="xs"
           aria-label="Open strategy settings"
           aria-haspopup="dialog"
           aria-controls="strategy-settings-dialog"
@@ -156,15 +158,14 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
             <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0a2.34 2.34 0 0 0 3.319 1.915a2.34 2.34 0 0 1 2.33 4.033a2.34 2.34 0 0 0 0 3.831a2.34 2.34 0 0 1-2.33 4.033a2.34 2.34 0 0 0-3.319 1.915a2.34 2.34 0 0 1-4.659 0a2.34 2.34 0 0 0-3.32-1.915a2.34 2.34 0 0 1-2.33-4.033a2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
             <circle cx="12" cy="12" r="3" />
           </svg>
-        </button>
+        </UButton>
         <span class="draft-pill">DRAFT</span>
       </div>
 
       <div class="topbar-actions">
         <span class="saved-state"><span class="saved-dot"></span> All changes saved</span>
-        <button class="icon-button keyboard-button" type="button" aria-label="Keyboard shortcuts">⌘ K</button>
-        <button class="run-button" type="button"><span class="play-icon">▶</span> Run backtest</button>
-        <button class="avatar" type="button" aria-label="Account menu">JD</button>
+        <UButton class="icon-button keyboard-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Keyboard shortcuts">⌘ K</UButton>
+        <UButton class="run-button" type="button" color="neutral" variant="solid" size="xs"><span class="play-icon">▶</span> Run backtest</UButton>
       </div>
     </header>
 
@@ -429,20 +430,7 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
   text-decoration: none;
 }
 
-.brand-mark {
-  display: grid;
-  width: 27px;
-  height: 27px;
-  place-items: center;
-  border: 1px solid #565b62;
-  border-radius: 7px;
-  background: #1d2024;
-  color: #f1f2f3;
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.brand-name { font-size: 11px; font-weight: 750; letter-spacing: 1.45px; }
+.brand-name { font-family: "InterVariable", Inter, ui-sans-serif, system-ui, sans-serif; font-size: 11px; font-weight: 750; letter-spacing: 1.45px; }
 .brand-name span { margin-left: 4px; color: var(--text-muted); font-weight: 450; }
 .topbar-divider { width: 1px; height: 24px; background: var(--border-subtle); }
 .breadcrumb { display: flex; align-items: center; gap: 10px; min-width: 0; padding-left: 23px; color: var(--ui-text-dimmed); font-size: 12px; }
@@ -456,12 +444,11 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
 .topbar-actions { display: flex; align-items: center; gap: 13px; margin-left: auto; }
 .saved-state { display: flex; align-items: center; gap: 7px; color: #888d93; font-size: 11px; white-space: nowrap; }
 .saved-dot, .status-light { width: 6px; height: 6px; border-radius: 50%; background: #8e969c; }
-.icon-button, .avatar, .run-button { border: 0; cursor: pointer; font-family: inherit; }
+.icon-button, .run-button { border: 0; cursor: pointer; font-family: inherit; }
 .keyboard-button { padding: 5px 8px; border: 1px solid #303338; border-radius: 5px; background: transparent; color: #979ba1; font-size: 10px; }
-.run-button { display: flex; align-items: center; gap: 8px; padding: 9px 13px; border-radius: 6px; background: #d5d7da; color: #161719; font-size: 11px; font-weight: 680; }
+.run-button { display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 6px; background: #d5d7da; color: #161719; font-size: var(--text-chart-legend, 0.72rem); line-height: var(--text-chart-legend--line-height, 1.4); font-weight: 680; }
 .run-button:hover { background: #f0f1f2; }
 .play-icon { font-size: 9px; }
-.avatar { width: 28px; height: 28px; border: 1px solid #464a50; border-radius: 50%; background: #25282c; color: #d3d5d8; font-size: 10px; font-weight: 650; }
 
 .activity-rail { display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 17px 0 12px; border-right: 1px solid var(--border-subtle); background: #101113; }
 .rail-button { display: grid; width: 36px; height: 36px; place-items: center; border: 1px solid transparent; border-radius: 7px; background: transparent; color: #777c83; cursor: pointer; }
@@ -589,13 +576,12 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 
 @media (max-width: 650px) {
   .strategy-app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr); }
-  .activity-rail, .block-sidebar, .topbar-divider, .breadcrumb > span, .keyboard-button, .avatar { display: none; }
+  .activity-rail, .block-sidebar, .topbar-divider, .breadcrumb > span, .keyboard-button { display: none; }
   .sidebar-reopen { display: none; }
   .topbar { padding: 0 12px; }
   .brand { width: auto; }
   .breadcrumb { flex: 1; gap: 7px; padding-left: 10px; }
   .topbar-actions { gap: 0; }
-  .run-button { padding: 8px 10px; }
   .canvas-hint, :deep(.vue-flow__minimap) { display: none; }
 }
 </style>
