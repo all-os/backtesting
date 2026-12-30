@@ -45,6 +45,9 @@ const {
 } = storeToRefs(datasetsStore)
 const nodeTypes = { strategy: markRaw(StrategyNode) }
 const flowInstance = ref<VueFlowInstance<StrategyFlowNode> | null>(null)
+const fitViewOptions = {
+  padding: { left: '3%', right: '3%', top: '2%', bottom: '2%' },
+} as const
 const isBlockSidebarOpen = ref(true)
 const isStrategySettingsOpen = ref(false)
 const strategySettingsDialog = ref<HTMLDialogElement | null>(null)
@@ -129,7 +132,7 @@ function updateInitialCapital(event: Event) {
 
 function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
   flowInstance.value = flow
-  void flow.fitView()
+  void flow.fitView(fitViewOptions)
 }
 
 function zoomIn() {
@@ -141,7 +144,7 @@ function zoomOut() {
 }
 
 function fitView() {
-  void flowInstance.value?.fitView()
+  void flowInstance.value?.fitView(fitViewOptions)
 }
 </script>
 

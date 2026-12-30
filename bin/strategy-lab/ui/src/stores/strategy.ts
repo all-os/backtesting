@@ -14,9 +14,9 @@ import type { PublishedIndicator } from '../services/indicators'
 type StrategyFlowNode = Node<StrategyData, 'strategy'>
 
 const blockLayout = {
-  gap: 55,
-  standardWidth: 233,
-  wideWidth: 377,
+  gap: 34,
+  standardWidth: 280,
+  wideWidth: 440,
   startX: 80,
   startY: 145,
 }

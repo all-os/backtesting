@@ -41,6 +41,15 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .map_err(|error| format!("could not apply indicators database migrations: {error}"))?;
 
+    if let Err(error) = sqlx::query("DROP SCHEMA IF EXISTS indicators RESTRICT")
+        .execute(&pool)
+        .await
+    {
+        eprintln!(
+            "[indicators-service] legacy schema indicators could not be removed safely: {error}"
+        );
+    }
+
     let compiler_url = env::var("INDICATORS_COMPILER_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:4174/api/compile".to_owned());
     let compiler_client = Client::builder().timeout(Duration::from_secs(60)).build()?;

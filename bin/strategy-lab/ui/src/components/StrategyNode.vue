@@ -490,8 +490,8 @@ const dropdownMenuItems = computed<DropdownMenuItem[][]>(() =>
 
 <style scoped>
 .strategy-node {
-  width: 233px;
-  padding: 12px 12px 9px;
+  width: 280px;
+  padding: 15px 15px 12px;
   border: 1px solid #393d43;
   border-radius: 8px;
   background: #191b1e;
@@ -502,8 +502,8 @@ const dropdownMenuItems = computed<DropdownMenuItem[][]>(() =>
   transition: border-color .15s ease, box-shadow .15s ease;
 }
 
-.strategy-node--indicators { width: 377px; }
-.strategy-node--code { width: 377px; }
+.strategy-node--indicators { width: 440px; }
+.strategy-node--code { width: 440px; }
 
 .strategy-node:hover {
   border-color: #555a62;
@@ -516,11 +516,11 @@ const dropdownMenuItems = computed<DropdownMenuItem[][]>(() =>
 }
 
 .node-topline, .node-bottom { display: flex; align-items: center; }
-.node-topline { justify-content: space-between; margin-bottom: 11px; }
+.node-topline { justify-content: space-between; margin-bottom: 12px; }
 .node-type { color: #858a91; font-size: 8px; font-weight: 700; letter-spacing: .9px; }
 .node-number { color: #62676e; font-size: 8px; font-variant-numeric: tabular-nums; }
-.node-main { display: flex; align-items: center; gap: 10px; padding-bottom: 11px; }
-.node-icon { display: flex; width: 34px; height: 34px; flex: 0 0 auto; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid #41454b; border-radius: 6px; background: #25282c; color: #d2d5d9; font-size: 18px; line-height: 1; text-align: center; }
+.node-main { display: flex; align-items: center; gap: 12px; padding-bottom: 13px; }
+.node-icon { display: flex; width: 38px; height: 38px; flex: 0 0 auto; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid #41454b; border-radius: 6px; background: #25282c; color: #d2d5d9; font-size: 18px; line-height: 1; text-align: center; }
 .node-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 .node-copy { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
 .node-copy strong { overflow: hidden; color: #e0e2e5; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }

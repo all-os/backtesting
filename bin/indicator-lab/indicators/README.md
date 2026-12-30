@@ -17,9 +17,9 @@ docker compose -f docker-compose.infra.yaml up -d postgres
 The local launcher creates `.env` from `.env.example` if it does not exist.
 Review its development database settings if your PostgreSQL credentials differ
 from the repository defaults. Then run the launcher to provision the
-least-privilege `indicators_app` role and `indicators` schema and start the
-service. The role gets access to `indicator_lab.catalog`; `indicators` is kept
-only for this service's SQLx migration history:
+least-privilege `indicators_app` role and the `indicator_lab` schema, then start
+the service. The role gets access to `indicator_lab.catalog`; the `indicators`
+schema is not retained:
 
 ```sh
 ./bin/indicator-lab/indicators/local.sh
@@ -32,9 +32,14 @@ npm start
 ```
 
 The service applies its versioned migrations on startup, moving an existing
-`indicators.catalog` table into `indicator_lab` when upgrading. The separate
-migration history schema prevents conflicts with the user service's SQLx
-migrations. `INDICATORS_DATABASE_URL` can override the default app connection.
+`indicators.catalog` table into `indicator_lab` when upgrading. To preserve the
+existing migration checksums, startup creates `indicators` temporarily for the
+legacy migration and removes it afterward when empty. SQLx migration history is
+kept in `public`, separate from the user service's history in `indicator_lab`;
+existing indicators history is moved there during bootstrap. If both catalog
+tables exist, bootstrap merges rows only when it can do so without losing or
+ambiguously collapsing data. `INDICATORS_DATABASE_URL` can override the default
+app connection.
 `INDICATORS_COMPILER_URL` configures the compiler endpoint; it defaults to
 `http://127.0.0.1:4174/api/compile`.
 
