@@ -36,7 +36,7 @@ const {
 const nodeTypes = { strategy: markRaw(StrategyNode) }
 const flowInstance = ref<VueFlowInstance<StrategyFlowNode> | null>(null)
 const fitViewOptions = {
-  padding: { left: '3%', right: '3%', top: '2%', bottom: '2%' },
+  padding: { left: '1%', right: '1%', top: '2%', bottom: '2%' },
 } as const
 const isStrategySettingsOpen = ref(false)
 const strategySettingsDialog = ref<HTMLDialogElement | null>(null)
