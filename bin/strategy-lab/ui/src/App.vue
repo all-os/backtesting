@@ -64,6 +64,7 @@ const datasetMetadata = ref<Record<string, DatasetMetadata>>({})
 const selectedDataset = ref('')
 const datasetsLoading = ref(true)
 const datasetError = ref('')
+const isBlockSidebarOpen = ref(true)
 const isStrategySettingsOpen = ref(false)
 const strategySettingsDialog = ref<HTMLDialogElement | null>(null)
 let nextNodeId = 2
@@ -205,7 +206,7 @@ function canAddBlock(block: BlockDefinition) {
 </script>
 
 <template>
-  <div class="strategy-app">
+  <div class="strategy-app" :class="{ 'sidebar-collapsed': !isBlockSidebarOpen }">
     <header class="topbar">
       <a class="brand" href="#" aria-label="Strategy Lab home">
         <span class="brand-mark">S</span>
@@ -259,13 +260,19 @@ function canAddBlock(block: BlockDefinition) {
       <button class="rail-button help-button" type="button" aria-label="Help">?</button>
     </nav>
 
-    <aside class="block-sidebar">
+    <aside v-if="isBlockSidebarOpen" class="block-sidebar">
       <div class="sidebar-heading">
         <div>
           <p class="eyebrow">BUILDER</p>
           <h1>Strategy blocks</h1>
         </div>
-        <button class="subtle-icon-button" type="button" aria-label="Collapse sidebar">‹</button>
+        <button
+          class="subtle-icon-button"
+          type="button"
+          aria-label="Collapse sidebar"
+          aria-expanded="true"
+          @click="isBlockSidebarOpen = false"
+        >‹</button>
       </div>
 
       <div class="block-list">
@@ -305,6 +312,13 @@ function canAddBlock(block: BlockDefinition) {
     <main class="workspace">
       <div class="canvas-toolbar">
         <div class="canvas-title">
+          <button
+            v-if="!isBlockSidebarOpen"
+            type="button"
+            class="canvas-tool sidebar-reopen"
+            aria-label="Show strategy blocks"
+            @click="isBlockSidebarOpen = true"
+          >›</button>
           <span class="canvas-indicator"></span>
           <span>STRATEGY CANVAS</span>
           <span class="canvas-separator">·</span>
@@ -469,6 +483,7 @@ function canAddBlock(block: BlockDefinition) {
   font-size: var(--text-small, 0.84rem);
 }
 
+.strategy-app.sidebar-collapsed { grid-template-columns: 58px minmax(380px, 1fr) 276px; }
 .topbar {
   grid-column: 1 / -1;
   display: flex;
@@ -634,12 +649,14 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 
 @media (max-width: 1180px) {
   .strategy-app { grid-template-columns: 54px 218px minmax(340px, 1fr) 245px; }
+  .strategy-app.sidebar-collapsed { grid-template-columns: 54px minmax(340px, 1fr) 245px; }
   .brand { width: 210px; }
   .saved-state { display: none; }
 }
 
 @media (max-width: 920px) {
   .strategy-app { grid-template-columns: 52px 210px minmax(320px, 1fr); }
+  .strategy-app.sidebar-collapsed { grid-template-columns: 52px minmax(320px, 1fr); }
   .inspector { display: none; }
   .topbar-actions { gap: 9px; }
 }
@@ -647,6 +664,7 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 @media (max-width: 650px) {
   .strategy-app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr); }
   .activity-rail, .block-sidebar, .topbar-divider, .breadcrumb > span, .keyboard-button, .avatar { display: none; }
+  .sidebar-reopen { display: none; }
   .topbar { padding: 0 12px; }
   .brand { width: auto; }
   .breadcrumb { flex: 1; gap: 7px; padding-left: 10px; }
