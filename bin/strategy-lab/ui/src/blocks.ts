@@ -8,6 +8,7 @@ export type StrategyData = {
   value: string
   acceptsInput: boolean
   indicators?: IndicatorEntry[]
+  timeframes?: string[]
 }
 
 export type IndicatorEntry = {
@@ -17,6 +18,23 @@ export type IndicatorEntry = {
   subtitle: string
   tag: string
 }
+
+export const timeframeOptions = [
+  '1m',
+  '3m',
+  '5m',
+  '15m',
+  '30m',
+  '1h',
+  '2h',
+  '4h',
+  '6h',
+  '8h',
+  '12h',
+  '1d',
+  '3d',
+  '1w',
+] as const
 
 export type BlockDefinition = Omit<StrategyData, 'value' | 'indicators'> & {
   category: string
@@ -40,6 +58,20 @@ export const blockLibrary: BlockDefinition[] = [
     acceptsInput: false,
     maxInstances: 1,
     description: 'Load candle data for a selected market and timeframe.',
+  },
+  {
+    blockId: 'timeframe',
+    category: 'TIMEFRAMES',
+    eyebrow: 'CONTAINER',
+    title: 'Timeframe',
+    subtitle: 'Multiple candle intervals',
+    librarySubtitle: 'Multi-timeframe container',
+    icon: '◷',
+    iconClass: 'data-icon',
+    tag: 'TIMEFRAMES',
+    acceptsInput: true,
+    maxInstances: 1,
+    description: 'Select and manage the candle intervals used by this strategy.',
   },
   {
     blockId: 'indicators',

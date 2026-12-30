@@ -2,7 +2,12 @@
 import { computed, ref } from 'vue'
 import { Handle, Position, type Node, type NodeProps, useVueFlow } from '@xyflow/vue'
 import type { ContextMenuItem, DropdownMenuItem } from '@nuxt/ui'
-import { blockLibrary, type IndicatorEntry, type StrategyData } from '../blocks'
+import {
+  blockLibrary,
+  timeframeOptions,
+  type IndicatorEntry,
+  type StrategyData,
+} from '../blocks'
 
 type StrategyNode = Node<StrategyData, 'strategy'>
 
@@ -10,7 +15,12 @@ const props = defineProps<NodeProps<StrategyNode>>()
 const { deleteElements } = useVueFlow()
 const indicatorChoices = blockLibrary.filter((block) => block.category === 'INDICATORS')
 const selectedIndicatorId = ref('')
+const selectedTimeframe = ref('')
 const indicators = computed(() => props.data.indicators ?? [])
+const timeframes = computed(() => props.data.timeframes ?? [])
+const availableTimeframes = computed(() =>
+  timeframeOptions.filter((timeframe) => !timeframes.value.includes(timeframe)),
+)
 
 let nextIndicatorId = 1
 
@@ -36,6 +46,17 @@ function addIndicator() {
 
 function removeIndicator(indicatorId: string) {
   props.data.indicators = indicators.value.filter((indicator) => indicator.id !== indicatorId)
+}
+
+function addTimeframe() {
+  if (!selectedTimeframe.value || timeframes.value.includes(selectedTimeframe.value)) return
+
+  props.data.timeframes = [...timeframes.value, selectedTimeframe.value]
+  selectedTimeframe.value = ''
+}
+
+function removeTimeframe(timeframe: string) {
+  props.data.timeframes = timeframes.value.filter((activeTimeframe) => activeTimeframe !== timeframe)
 }
 
 const contextMenuItems: ContextMenuItem[][] = [
@@ -128,6 +149,48 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
           >+</button>
         </div>
       </div>
+      <div v-if="data.blockId === 'timeframe'" class="timeframe-container nodrag nopan">
+        <div class="indicator-add">
+          <select
+            v-model="selectedTimeframe"
+            class="indicator-select nodrag nopan"
+            aria-label="Select a timeframe to add"
+            @pointerdown.stop
+            @click.stop
+          >
+            <option value="">Choose a timeframe</option>
+            <option v-for="timeframe in availableTimeframes" :key="timeframe" :value="timeframe">
+              {{ timeframe }}
+            </option>
+          </select>
+          <button
+            class="indicator-add-button nodrag nopan"
+            type="button"
+            :disabled="!selectedTimeframe"
+            aria-label="Add timeframe"
+            @pointerdown.stop
+            @click.stop="addTimeframe"
+          >+</button>
+        </div>
+        <div class="indicator-container-heading">
+          <span>ACTIVE TIMEFRAMES</span>
+          <span>{{ timeframes.length }}</span>
+        </div>
+        <div v-if="timeframes.length" class="timeframe-list">
+          <div v-for="timeframe in timeframes" :key="timeframe" class="timeframe-row">
+            <span class="timeframe-row-icon">◷</span>
+            <strong>{{ timeframe }}</strong>
+            <button
+              class="indicator-remove nodrag nopan"
+              type="button"
+              :aria-label="`Remove ${timeframe} timeframe`"
+              @pointerdown.stop
+              @click.stop="removeTimeframe(timeframe)"
+            >×</button>
+          </div>
+        </div>
+        <p v-else class="indicator-empty">No timeframes added yet.</p>
+      </div>
       <div class="node-bottom">
         <span class="node-status"></span>
         <span>{{ data.tag }}</span>
@@ -194,6 +257,7 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .node-more { width: 22px; min-height: 20px; margin-left: auto; justify-content: center; padding: 0; color: #73777e; letter-spacing: 1px; }
 .node-more:hover { color: #d7d9dc; }
 .indicator-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }
+.timeframe-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }
 .indicator-container-heading { display: flex; justify-content: space-between; margin-bottom: 7px; color: #858a91; font-size: 7px; font-weight: 700; letter-spacing: .75px; }
 .indicator-container-heading span:last-child { color: #b9bdc2; font-variant-numeric: tabular-nums; }
 .indicator-list { display: flex; flex-direction: column; gap: 5px; }
@@ -204,6 +268,10 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .indicator-row-copy small { color: #858a91; font-size: 7px; letter-spacing: .4px; }
 .indicator-remove { display: grid; width: 19px; height: 19px; flex: 0 0 auto; place-items: center; border: 0; border-radius: 4px; background: transparent; color: #858a91; font-size: 15px; cursor: pointer; }
 .indicator-remove:hover { background: #34373c; color: #e0e2e5; }
+.timeframe-list { display: flex; flex-direction: column; gap: 5px; }
+.timeframe-row { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px; border: 1px solid #30343a; border-radius: 5px; background: #202226; }
+.timeframe-row-icon { display: grid; width: 20px; height: 20px; flex: 0 0 auto; place-items: center; border: 1px solid #41454b; border-radius: 4px; color: #c4c7cb; font-size: 12px; }
+.timeframe-row strong { flex: 1; color: #d7d9dc; font-size: 9px; font-weight: 560; }
 .indicator-empty { margin: 0 0 8px; color: #777b82; font-size: 8px; line-height: 1.45; }
 .indicator-add { display: flex; gap: 5px; margin-top: 8px; }
 .indicator-select { min-width: 0; height: 25px; flex: 1; padding: 0 5px; border: 1px solid #34383e; border-radius: 4px; background: #17191c; color: #bfc2c7; font: inherit; font-size: 8px; }

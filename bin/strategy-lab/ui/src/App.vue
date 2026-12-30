@@ -21,6 +21,7 @@ function getRequiredBlock(blockId: string): BlockDefinition {
 }
 
 const datasetBlock = getRequiredBlock('dataset')
+const timeframeBlock = getRequiredBlock('timeframe')
 const indicatorsBlock = getRequiredBlock('indicators')
 
 const blockGroups = computed(() => {
@@ -54,10 +55,16 @@ const nodes = ref<StrategyFlowNode[]>([
     data: createBlockData(datasetBlock, '01'),
   },
   {
-    id: 'indicators',
+    id: 'timeframe',
     type: 'strategy',
     position: { x: 370, y: 145 },
-    data: { ...createBlockData(indicatorsBlock, '02'), indicators: [] },
+    data: { ...createBlockData(timeframeBlock, '02'), timeframes: [] },
+  },
+  {
+    id: 'indicators',
+    type: 'strategy',
+    position: { x: 660, y: 145 },
+    data: { ...createBlockData(indicatorsBlock, '03'), indicators: [] },
   },
 ])
 
@@ -74,7 +81,7 @@ const datasetError = ref('')
 const isBlockSidebarOpen = ref(true)
 const isStrategySettingsOpen = ref(false)
 const strategySettingsDialog = ref<HTMLDialogElement | null>(null)
-let nextNodeId = 3
+let nextNodeId = 4
 
 type DatasetMetadata = {
   name: string
