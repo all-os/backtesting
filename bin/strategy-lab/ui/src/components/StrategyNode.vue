@@ -1,19 +1,9 @@
 <script setup lang="ts">
 import { Handle, Position, type Node, type NodeProps, useVueFlow } from '@xyflow/vue'
 import type { ContextMenuItem } from '@nuxt/ui'
+import type { StrategyData } from '../blocks'
 
-type StrategyNode = Node<
-  {
-    eyebrow: string
-    title: string
-    subtitle: string
-    icon: string
-    tag: string
-    value: string
-    acceptsInput: boolean
-  },
-  'strategy'
->
+type StrategyNode = Node<StrategyData, 'strategy'>
 
 const props = defineProps<NodeProps<StrategyNode>>()
 const { deleteElements } = useVueFlow()

@@ -9,77 +9,48 @@ import {
   type Node,
   type VueFlowInstance,
 } from '@xyflow/vue'
+import { blockLibrary, type BlockDefinition, type StrategyData } from './blocks'
 import StrategyNode from './components/StrategyNode.vue'
-
-type StrategyData = {
-  eyebrow: string
-  title: string
-  subtitle: string
-  icon: string
-  tag: string
-  value: string
-  acceptsInput: boolean
-}
 
 type StrategyFlowNode = Node<StrategyData, 'strategy'>
 
-type BlockDefinition = Omit<StrategyData, 'value'> & {
-  description: string
+function getRequiredBlock(blockId: string): BlockDefinition {
+  const block = blockLibrary.find((candidate) => candidate.blockId === blockId)
+  if (!block) throw new Error(`Block definition '${blockId}' is missing`)
+  return block
 }
 
-const blockLibrary: BlockDefinition[] = [
-  {
-    eyebrow: 'DATA',
-    title: 'Dataset',
-    subtitle: 'OHLCV market data',
-    icon: 'database',
-    tag: 'DATASET',
-    acceptsInput: false,
-    description: 'Load candle data for a selected market and timeframe.',
-  },
-  {
-    eyebrow: 'INDICATOR',
-    title: 'Moving average',
-    subtitle: 'Trend calculation',
-    icon: '∿',
-    tag: 'SMA · 20',
-    acceptsInput: true,
-    description: 'Calculate a moving average from the incoming price series.',
-  },
-  {
-    eyebrow: 'LOGIC',
-    title: 'Price crossover',
-    subtitle: 'Compare two series',
-    icon: '⇄',
-    tag: 'CONDITION',
-    acceptsInput: true,
-    description: 'Create a signal when the fast and slow series cross.',
-  },
-  {
-    eyebrow: 'EXECUTION',
-    title: 'Place order',
-    subtitle: 'Manage position',
-    icon: '⌁',
-    tag: 'ACTION',
-    acceptsInput: true,
-    description: 'Define how the strategy enters or exits a position.',
-  },
-]
+const datasetBlock = getRequiredBlock('dataset')
+
+const blockGroups = computed(() => {
+  const groups = new Map<string, BlockDefinition[]>()
+  for (const block of blockLibrary) {
+    const group = groups.get(block.category) ?? []
+    group.push(block)
+    groups.set(block.category, group)
+  }
+  return Array.from(groups, ([category, blocks]) => ({ category, blocks }))
+})
+
+function createBlockData(block: BlockDefinition, value: string): StrategyData {
+  return {
+    blockId: block.blockId,
+    eyebrow: block.eyebrow,
+    title: block.title,
+    subtitle: block.subtitle,
+    icon: block.icon,
+    tag: block.tag,
+    value,
+    acceptsInput: block.acceptsInput,
+  }
+}
 
 const nodes = ref<StrategyFlowNode[]>([
   {
     id: 'price',
     type: 'strategy',
     position: { x: 80, y: 145 },
-    data: {
-      eyebrow: 'DATA',
-      title: 'Loading datasets…',
-      subtitle: 'Loading available market data',
-      icon: 'database',
-      tag: 'DATASET',
-      value: '01',
-      acceptsInput: false,
-    },
+    data: createBlockData(datasetBlock, '01'),
   },
 ])
 
@@ -156,7 +127,7 @@ function getDatasetBlockContent() {
     const metadata = datasetMetadata.value[dataset]
     return {
       title: metadata?.symbol ?? dataset,
-      subtitle: metadata ? `${metadata.granularity} · ${metadata.source}` : 'OHLCV market data',
+      subtitle: metadata ? `${metadata.granularity} · ${metadata.source}` : datasetBlock.subtitle,
     }
   }
 
@@ -172,7 +143,7 @@ function getDatasetBlockContent() {
 function syncDatasetBlocks() {
   const content = getDatasetBlockContent()
   nodes.value = nodes.value.map((node) =>
-    node.data.tag === 'DATASET'
+    node.data.blockId === datasetBlock.blockId
       ? { ...node, data: { ...node.data, ...content } }
       : node,
   )
@@ -208,7 +179,8 @@ function addBlock(block: BlockDefinition) {
   if (!canAddBlock(block)) return
 
   const index = nextNodeId++
-  const datasetContent = block.tag === 'DATASET' ? getDatasetBlockContent() : undefined
+  const datasetContent =
+    block.blockId === datasetBlock.blockId ? getDatasetBlockContent() : undefined
   nodes.value = [
     ...nodes.value,
     {
@@ -219,23 +191,16 @@ function addBlock(block: BlockDefinition) {
         y: 145 + Math.floor((index - 2) / 3) * 180,
       },
       data: {
-        eyebrow: block.eyebrow,
-        title: datasetContent?.title ?? block.title,
-        subtitle: datasetContent?.subtitle ?? block.subtitle,
-        icon: block.icon,
-        tag: block.tag,
-        value: String(index).padStart(2, '0'),
-        acceptsInput: block.acceptsInput,
+        ...createBlockData(block, String(index).padStart(2, '0')),
+        ...datasetContent,
       },
     },
   ]
 }
 
 function canAddBlock(block: BlockDefinition) {
-  return (
-    block.tag !== 'DATASET' ||
-    !nodes.value.some((node) => node.data.tag === 'DATASET')
-  )
+  const instances = nodes.value.filter((node) => node.data.blockId === block.blockId).length
+  return instances < (block.maxInstances ?? Number.POSITIVE_INFINITY)
 }
 </script>
 
@@ -311,65 +276,31 @@ function canAddBlock(block: BlockDefinition) {
 
       <div class="section-label"><span>BLOCK LIBRARY</span><button type="button" aria-label="Add block">+</button></div>
       <div class="block-list">
-        <p class="group-label">DATA</p>
-        <button
-          v-for="block in blockLibrary.slice(0, 1)"
-          :key="block.title"
-          class="library-block"
-          type="button"
-          :disabled="!canAddBlock(block)"
-          @click="addBlock(block)"
-        >
-          <span class="block-icon data-icon">
-            <svg v-if="block.icon === 'database'" viewBox="0 0 24 24" aria-hidden="true">
-              <ellipse cx="12" cy="5" rx="9" ry="3" />
-              <path d="M3 5v14a9 3 0 0 0 18 0V5" />
-              <path d="M3 12a9 3 0 0 0 18 0" />
-            </svg>
-            <template v-else>{{ block.icon }}</template>
-          </span>
-          <span class="block-copy"><strong>{{ block.title }}</strong><small>Market input</small></span>
-          <span class="add-symbol">+</span>
-        </button>
-
-        <p class="group-label">INDICATORS</p>
-        <button
-          v-for="block in blockLibrary.slice(1, 2)"
-          :key="block.title"
-          class="library-block"
-          type="button"
-          @click="addBlock(block)"
-        >
-          <span class="block-icon indicator-icon">{{ block.icon }}</span>
-          <span class="block-copy"><strong>{{ block.title }}</strong><small>Trend &amp; momentum</small></span>
-          <span class="add-symbol">+</span>
-        </button>
-
-        <p class="group-label">LOGIC</p>
-        <button
-          v-for="block in blockLibrary.slice(2, 3)"
-          :key="block.title"
-          class="library-block"
-          type="button"
-          @click="addBlock(block)"
-        >
-          <span class="block-icon logic-icon">{{ block.icon }}</span>
-          <span class="block-copy"><strong>{{ block.title }}</strong><small>Conditions &amp; signals</small></span>
-          <span class="add-symbol">+</span>
-        </button>
-
-        <p class="group-label">EXECUTION</p>
-        <button
-          v-for="block in blockLibrary.slice(3)"
-          :key="block.title"
-          class="library-block"
-          type="button"
-          @click="addBlock(block)"
-        >
-          <span class="block-icon execution-icon">{{ block.icon }}</span>
-          <span class="block-copy"><strong>{{ block.title }}</strong><small>Orders &amp; risk</small></span>
-          <span class="add-symbol">+</span>
-        </button>
+        <section v-for="group in blockGroups" :key="group.category">
+          <p class="group-label">{{ group.category }}</p>
+          <button
+            v-for="block in group.blocks"
+            :key="block.blockId"
+            class="library-block"
+            type="button"
+            :disabled="!canAddBlock(block)"
+            @click="addBlock(block)"
+          >
+            <span class="block-icon" :class="block.iconClass">
+              <svg v-if="block.icon === 'database'" viewBox="0 0 24 24" aria-hidden="true">
+                <ellipse cx="12" cy="5" rx="9" ry="3" />
+                <path d="M3 5v14a9 3 0 0 0 18 0V5" />
+                <path d="M3 12a9 3 0 0 0 18 0" />
+              </svg>
+              <template v-else>{{ block.icon }}</template>
+            </span>
+            <span class="block-copy">
+              <strong>{{ block.title }}</strong>
+              <small>{{ block.librarySubtitle }}</small>
+            </span>
+            <span class="add-symbol">+</span>
+          </button>
+        </section>
       </div>
 
       <div class="sidebar-footer">
