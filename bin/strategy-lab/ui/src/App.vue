@@ -448,9 +448,10 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 .tool-divider { width: 1px; height: 17px; margin: 0 5px; background: #34373c; }
 .flow-stage { position: relative; min-height: 0; flex: 1; }
 .strategy-flow { background: #0e1012; }
-.canvas-hint { position: absolute; z-index: 4; top: 14px; right: 17px; display: flex; align-items: center; gap: 7px; padding: 6px 9px; border: 1px solid #2a2d32; border-radius: 5px; background: rgba(17, 19, 21, .85); color: #7e838a; font-size: 9px; pointer-events: none; }
+.canvas-hint { position: absolute; z-index: 4; top: 2px; right: 2px; display: flex; align-items: center; gap: 7px; padding: 6px 9px; border: 1px solid #2a2d32; border-radius: 5px; background: rgba(17, 19, 21, .85); color: #7e838a; font-size: 9px; pointer-events: none; }
 .canvas-hint > span:not(.mouse-hint) { color: #53575d; }
 .mouse-hint { color: #adb1b7; }
+:deep(.vue-flow__panel.bottom.left) { margin: 2px; }
 .workspace-status { display: flex; height: var(--fib-21); flex: 0 0 auto; align-items: center; justify-content: space-between; padding: 0 var(--fib-13); border-top: 1px solid #25282c; background: #111315; color: #858a90; font-size: 9px; }
 .workspace-status > span:first-child { display: flex; align-items: center; gap: 7px; }
 .status-light { width: 5px; height: 5px; background: #a2a7ad; }
@@ -499,7 +500,7 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 .strategy-settings-dialog .strategy-summary { margin: 18px 20px; }
 .strategy-settings-dialog .settings-section { padding: 0 20px 22px; }
 
-:deep(.vue-flow__minimap) { right: 15px; bottom: 15px; overflow: hidden; border: 1px solid #35393f; border-radius: 6px; background: #16181a; }
+:deep(.vue-flow__minimap) { right: 2px; bottom: 2px; overflow: hidden; border: 1px solid #35393f; border-radius: 6px; background: #16181a; }
 :deep(.vue-flow__minimap-mask) { fill: rgba(12, 13, 15, .65); }
 :deep(.vue-flow__edge-path) { stroke: #777d85; stroke-width: 1.4; }
 :deep(.vue-flow__edge.animated path) { stroke-dasharray: 4 5; animation: edge-flow 1s linear infinite; }
