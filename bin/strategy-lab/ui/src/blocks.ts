@@ -8,6 +8,7 @@ export type StrategyData = {
   value: string
   acceptsInput: boolean
   datasetId?: string
+  code?: string
   indicators?: IndicatorEntry[]
   timeframes?: string[]
 }
@@ -88,6 +89,20 @@ export const blockLibrary: BlockDefinition[] = [
     acceptsInput: true,
     maxInstances: 1,
     description: 'Collect and manage the indicators used by this strategy.',
+  },
+  {
+    blockId: 'strategy',
+    category: 'STRATEGY',
+    eyebrow: 'STRATEGY',
+    title: 'Strategy',
+    subtitle: 'Custom strategy code',
+    librarySubtitle: 'Write strategy code',
+    icon: '</>',
+    iconClass: 'logic-icon',
+    tag: 'CODE',
+    acceptsInput: true,
+    maxInstances: 1,
+    description: 'Write and manage the code for this strategy.',
   },
   {
     blockId: 'moving-average',

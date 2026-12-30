@@ -35,6 +35,7 @@ function createInitialNodes(): StrategyFlowNode[] {
   const datasetBlock = getRequiredBlock('dataset')
   const timeframeBlock = getRequiredBlock('timeframe')
   const indicatorsBlock = getRequiredBlock('indicators')
+  const strategyBlock = getRequiredBlock('strategy')
 
   return [
     {
@@ -55,6 +56,12 @@ function createInitialNodes(): StrategyFlowNode[] {
       position: { x: 660, y: 145 },
       data: { ...createBlockData(indicatorsBlock, '03'), indicators: [] },
     },
+    {
+      id: 'strategy',
+      type: 'strategy',
+      position: { x: 1010, y: 145 },
+      data: { ...createBlockData(strategyBlock, '04'), code: '' },
+    },
   ]
 }
 
@@ -63,7 +70,7 @@ export const useStrategyStore = defineStore('strategy', () => {
   const edges = shallowRef<Edge[]>([])
   const strategyName = ref('Untitled strategy')
   const initialCapital = ref(10_000)
-  let nextNodeId = 4
+  let nextNodeId = 5
   let nextIndicatorId = 1
 
   const selectedNode = computed(() => nodes.value.find((node) => node.selected))
@@ -104,6 +111,14 @@ export const useStrategyStore = defineStore('strategy', () => {
 
   function setDataset(nodeId: string, datasetId: string) {
     updateNodeData(nodeId, { datasetId })
+  }
+
+  function setStrategyCode(nodeId: string, code: string) {
+    const node = nodes.value.find(
+      (candidate) => candidate.id === nodeId && candidate.data.blockId === 'strategy',
+    )
+    if (!node) return
+    updateNodeData(nodeId, { code })
   }
 
   function removeBlock(nodeId: string) {
@@ -183,6 +198,7 @@ export const useStrategyStore = defineStore('strategy', () => {
     canAddBlock,
     addBlock,
     setDataset,
+    setStrategyCode,
     removeBlock,
     addIndicator,
     removeIndicator,

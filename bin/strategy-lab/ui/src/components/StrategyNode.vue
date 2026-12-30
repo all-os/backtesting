@@ -17,6 +17,7 @@ const strategyStore = useStrategyStore()
 const datasetsStore = useDatasetsStore()
 const selectedTimeframe = ref('')
 const isIndicatorCatalogOpen = ref(false)
+const isStrategyEditorOpen = ref(false)
 const isCatalogLoading = ref(false)
 const catalogError = ref('')
 const catalogSearch = ref('')
@@ -53,6 +54,10 @@ const datasetMetadata = computed(() => {
   const datasetId = props.data.datasetId
   return datasetId ? datasetsStore.datasetMetadata[datasetId] : undefined
 })
+const strategyCode = computed(() => props.data.code ?? '')
+const strategyCodeLineCount = computed(() =>
+  strategyCode.value ? strategyCode.value.split(/\r\n|\r|\n/).length : 0,
+)
 const nodeTitle = computed(() =>
   props.data.blockId === 'dataset'
     ? (datasetMetadata.value?.symbol ?? props.data.datasetId ?? props.data.title)
@@ -126,6 +131,30 @@ function removeTimeframe(timeframe: string) {
   strategyStore.removeTimeframe(props.id, timeframe)
 }
 
+function updateStrategyCode(event: Event) {
+  const target = event.target
+  if (!(target instanceof HTMLTextAreaElement)) return
+  strategyStore.setStrategyCode(props.id, target.value)
+}
+
+function handleStrategyCodeKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Tab') return
+  const target = event.target
+  if (!(target instanceof HTMLTextAreaElement)) return
+
+  event.preventDefault()
+  const indent = '  '
+  const start = target.selectionStart
+  const end = target.selectionEnd
+  strategyStore.setStrategyCode(
+    props.id,
+    `${target.value.slice(0, start)}${indent}${target.value.slice(end)}`,
+  )
+  requestAnimationFrame(() => {
+    target.setSelectionRange(start + indent.length, start + indent.length)
+  })
+}
+
 const contextMenuItems: ContextMenuItem[][] = [
   [
     {
@@ -156,6 +185,7 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
       :class="{
         'is-selected': selected,
         'strategy-node--indicators': data.blockId === 'indicators',
+        'strategy-node--code': data.blockId === 'strategy',
       }"
     >
       <Handle v-if="data.acceptsInput" type="target" :position="Position.Left" />
@@ -365,6 +395,61 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
         </div>
         <p v-else class="indicator-empty">No timeframes added yet.</p>
       </div>
+      <div v-if="data.blockId === 'strategy'" class="strategy-code-container nodrag nopan">
+        <div class="strategy-code-heading">
+          <span>STRATEGY CODE</span>
+          <span>{{ strategyCodeLineCount }} {{ strategyCodeLineCount === 1 ? 'line' : 'lines' }}</span>
+        </div>
+        <p class="strategy-code-summary">
+          {{ strategyCodeLineCount ? 'Code is ready to edit.' : 'No code added yet.' }}
+        </p>
+        <UButton
+          class="strategy-code-trigger nodrag nopan"
+          block
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-code-xml"
+          @pointerdown.stop
+          @click.stop="isStrategyEditorOpen = true"
+        >
+          Open code editor
+        </UButton>
+      </div>
+      <UModal
+        v-if="data.blockId === 'strategy'"
+        v-model:open="isStrategyEditorOpen"
+        title="Strategy code"
+        description="Write and manage the code for this strategy."
+        :ui="{ content: 'strategy-code-modal sm:max-w-4xl' }"
+      >
+        <template #body>
+          <div class="strategy-code-modal-body">
+            <div class="strategy-code-heading">
+              <label :for="`strategy-code-editor-${id}`">STRATEGY CODE</label>
+              <span>{{ strategyCodeLineCount }} {{ strategyCodeLineCount === 1 ? 'line' : 'lines' }}</span>
+            </div>
+            <textarea
+              :id="`strategy-code-editor-${id}`"
+              class="strategy-code-editor"
+              :value="strategyCode"
+              aria-label="Strategy code"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="// Write your strategy code here"
+              @keydown="handleStrategyCodeKeydown"
+              @input="updateStrategyCode"
+            ></textarea>
+          </div>
+        </template>
+        <template #footer>
+          <div class="strategy-code-modal-actions">
+            <UButton color="neutral" variant="outline" @click="isStrategyEditorOpen = false">
+              Close
+            </UButton>
+          </div>
+        </template>
+      </UModal>
       <div class="node-bottom">
         <span class="node-status"></span>
         <span>{{ data.tag }}</span>
@@ -407,6 +492,7 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 }
 
 .strategy-node--indicators { width: 300px; }
+.strategy-node--code { width: 390px; }
 
 .strategy-node:hover {
   border-color: #555a62;
@@ -434,6 +520,23 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .node-more:hover { color: #d7d9dc; }
 .indicator-container { max-height: 480px; padding: 9px 0 8px; overflow-y: auto; border-top: 1px solid #2e3136; scrollbar-color: #3c4046 #191b1e; scrollbar-width: thin; }
 .timeframe-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }
+.strategy-code-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }
+.strategy-code-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; color: #858a91; font-size: 7px; font-weight: 700; letter-spacing: .75px; }
+.strategy-code-heading span { color: #777c83; font-size: 8px; font-weight: 500; letter-spacing: 0; }
+.strategy-code-summary { margin: 0 0 8px; color: #858a91; font-size: 9px; }
+.strategy-code-trigger { font-size: 9px; }
+.strategy-code-modal-body { display: flex; flex-direction: column; gap: 8px; }
+.strategy-code-editor { display: block; width: 100%; min-height: min(58vh, 480px); padding: 12px; border: 1px solid #30343a; border-radius: 5px; outline: 0; background: #111315; color: #d7d9dc; font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 12px; line-height: 1.65; resize: vertical; tab-size: 2; }
+.strategy-code-editor::placeholder { color: #686d74; }
+.strategy-code-editor:focus { border-color: #676d75; box-shadow: 0 0 0 1px #676d7533; }
+.strategy-code-modal-actions { display: flex; width: 100%; justify-content: flex-end; }
+
+:deep(.strategy-code-modal) {
+  border: 1px solid #393d43;
+  background: #191b1e;
+  color: #d7d9dc;
+  font-family: "InterVariable", Inter, ui-sans-serif, system-ui, sans-serif;
+}
 .indicator-container-heading { display: flex; justify-content: space-between; margin-bottom: 7px; color: #858a91; font-size: 7px; font-weight: 700; letter-spacing: .75px; }
 .indicator-container-heading span:last-child { color: #b9bdc2; font-variant-numeric: tabular-nums; }
 .indicator-timeframe-list { display: flex; flex-direction: column; gap: 8px; }
