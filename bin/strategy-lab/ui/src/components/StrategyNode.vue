@@ -477,7 +477,7 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
           </UButton>
         </UDropdownMenu>
       </div>
-      <Handle type="source" :position="Position.Right" />
+      <Handle v-if="data.blockId !== 'strategy'" type="source" :position="Position.Right" />
     </div>
   </UContextMenu>
 </template>
