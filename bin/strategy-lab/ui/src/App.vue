@@ -155,10 +155,8 @@ function getDatasetBlockContent() {
   if (dataset) {
     const metadata = datasetMetadata.value[dataset]
     return {
-      title: metadata?.name ?? dataset,
-      subtitle: metadata
-        ? `${metadata.symbol} · ${metadata.granularity} · ${metadata.source}`
-        : 'OHLCV market data',
+      title: metadata?.symbol ?? dataset,
+      subtitle: metadata ? `${metadata.granularity} · ${metadata.source}` : 'OHLCV market data',
     }
   }
 
