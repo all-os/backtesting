@@ -210,6 +210,7 @@ function fitView() {
           :min-zoom="0.25"
           :max-zoom="1.5"
           :default-viewport="{ x: 40, y: 80, zoom: 0.78 }"
+          :pro-options="{ hideAttribution: true }"
           @init="fitLoadedLayout"
           :nodes-connectable="true"
           :elements-selectable="true"
