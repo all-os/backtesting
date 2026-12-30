@@ -73,8 +73,8 @@ const nodes = ref<StrategyFlowNode[]>([
     position: { x: 80, y: 145 },
     data: {
       eyebrow: 'DATA',
-      title: 'BTC / USD',
-      subtitle: '1h · Coinbase',
+      title: 'Loading datasets…',
+      subtitle: 'Loading available market data',
       icon: 'database',
       tag: 'DATASET',
       value: '01',
@@ -89,6 +89,7 @@ const nodeTypes = { strategy: markRaw(StrategyNode) }
 const selectedNode = computed(() => nodes.value.find((node) => node.selected))
 const nodeCount = computed(() => String(nodes.value.length).padStart(2, '0'))
 const datasets = ref<string[]>([])
+const datasetMetadata = ref<Record<string, DatasetMetadata>>({})
 const selectedDataset = ref('')
 const datasetsLoading = ref(true)
 const datasetError = ref('')
@@ -137,6 +138,7 @@ async function loadDatasets() {
     }
 
     datasets.value = catalog.datasets
+    datasetMetadata.value = catalog.metadata
     selectedDataset.value = catalog.datasets[0] ?? ''
   } catch (error) {
     datasetError.value = error instanceof Error ? error.message : 'Unable to load datasets'
@@ -144,6 +146,40 @@ async function loadDatasets() {
     datasetsLoading.value = false
   }
 }
+
+function getDatasetBlockContent() {
+  const dataset = selectedDataset.value
+  if (dataset) {
+    const metadata = datasetMetadata.value[dataset]
+    return {
+      title: metadata?.name ?? dataset,
+      subtitle: metadata ? `${metadata.granularity} · ${metadata.source}` : 'OHLCV market data',
+    }
+  }
+
+  if (datasetsLoading.value) {
+    return { title: 'Loading datasets…', subtitle: 'Loading available market data' }
+  }
+  if (datasetError.value) {
+    return { title: 'Dataset unavailable', subtitle: 'Unable to load the dataset catalog' }
+  }
+  return { title: 'No datasets available', subtitle: 'No market data to select' }
+}
+
+function syncDatasetBlocks() {
+  const content = getDatasetBlockContent()
+  nodes.value = nodes.value.map((node) =>
+    node.data.tag === 'DATASET'
+      ? { ...node, data: { ...node.data, ...content } }
+      : node,
+  )
+}
+
+watch(
+  [selectedDataset, datasetMetadata, datasetsLoading, datasetError],
+  syncDatasetBlocks,
+  { immediate: true },
+)
 
 onMounted(() => {
   void loadDatasets()
@@ -169,6 +205,7 @@ function addBlock(block: BlockDefinition) {
   if (!canAddBlock(block)) return
 
   const index = nextNodeId++
+  const datasetContent = block.tag === 'DATASET' ? getDatasetBlockContent() : undefined
   nodes.value = [
     ...nodes.value,
     {
@@ -180,8 +217,8 @@ function addBlock(block: BlockDefinition) {
       },
       data: {
         eyebrow: block.eyebrow,
-        title: block.title,
-        subtitle: block.subtitle,
+        title: datasetContent?.title ?? block.title,
+        subtitle: datasetContent?.subtitle ?? block.subtitle,
         icon: block.icon,
         tag: block.tag,
         value: String(index).padStart(2, '0'),
