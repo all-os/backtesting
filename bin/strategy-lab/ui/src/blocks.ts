@@ -1,9 +1,11 @@
+import type { LucideIconName } from './icons'
+
 export type StrategyData = {
   blockId: string
   eyebrow: string
   title: string
   subtitle: string
-  icon: string
+  icon: LucideIconName
   tag: string
   value: string
   acceptsInput: boolean
@@ -69,7 +71,7 @@ export const blockLibrary: BlockDefinition[] = [
     title: 'Timeframes',
     subtitle: 'Multi-timeframe',
     librarySubtitle: 'Strategy timeframes',
-    icon: '◷',
+    icon: 'clock',
     iconClass: 'data-icon',
     tag: 'TIMEFRAMES',
     acceptsInput: true,
@@ -83,7 +85,7 @@ export const blockLibrary: BlockDefinition[] = [
     title: 'Indicators',
     subtitle: 'Indicator container',
     librarySubtitle: 'Indicator container',
-    icon: '∿',
+    icon: 'chart',
     iconClass: 'indicator-icon',
     tag: 'INDICATORS',
     acceptsInput: true,
@@ -97,7 +99,7 @@ export const blockLibrary: BlockDefinition[] = [
     title: 'Strategy',
     subtitle: 'Custom strategy code',
     librarySubtitle: 'Write strategy code',
-    icon: '</>',
+    icon: 'code',
     iconClass: 'logic-icon',
     tag: 'CODE',
     acceptsInput: true,

@@ -3,14 +3,15 @@ import { computed, markRaw, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import {
   Background,
-  Controls,
   MiniMap,
+  Panel,
   VueFlow,
   type Node,
   type VueFlowInstance,
 } from '@xyflow/vue'
 import { blockLibrary, type BlockDefinition, type StrategyData } from './blocks'
 import StrategyNode from './components/StrategyNode.vue'
+import { lucideIcons } from './icons'
 import { useDatasetsStore } from './stores/datasets'
 import { useStrategyStore } from './stores/strategy'
 
@@ -43,6 +44,7 @@ const {
   error: datasetError,
 } = storeToRefs(datasetsStore)
 const nodeTypes = { strategy: markRaw(StrategyNode) }
+const flowInstance = ref<VueFlowInstance<StrategyFlowNode> | null>(null)
 const isBlockSidebarOpen = ref(true)
 const isStrategySettingsOpen = ref(false)
 const strategySettingsDialog = ref<HTMLDialogElement | null>(null)
@@ -126,7 +128,20 @@ function updateInitialCapital(event: Event) {
 }
 
 function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
+  flowInstance.value = flow
   void flow.fitView()
+}
+
+function zoomIn() {
+  void flowInstance.value?.zoomIn()
+}
+
+function zoomOut() {
+  void flowInstance.value?.zoomOut()
+}
+
+function fitView() {
+  void flowInstance.value?.fitView()
 }
 </script>
 
@@ -154,36 +169,35 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
           :aria-expanded="isStrategySettingsOpen"
           @click="isStrategySettingsOpen = true"
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0a2.34 2.34 0 0 0 3.319 1.915a2.34 2.34 0 0 1 2.33 4.033a2.34 2.34 0 0 0 0 3.831a2.34 2.34 0 0 1-2.33 4.033a2.34 2.34 0 0 0-3.319 1.915a2.34 2.34 0 0 1-4.659 0a2.34 2.34 0 0 0-3.32-1.915a2.34 2.34 0 0 1-2.33-4.033a2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
-            <circle cx="12" cy="12" r="3" />
-          </svg>
+          <component :is="lucideIcons.settings" :size="15" aria-hidden="true" />
         </UButton>
         <span class="draft-pill">DRAFT</span>
       </div>
 
       <div class="topbar-actions">
         <span class="saved-state"><span class="saved-dot"></span> All changes saved</span>
-        <UButton class="icon-button keyboard-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Keyboard shortcuts">⌘ K</UButton>
-        <UButton class="run-button" type="button" color="neutral" variant="solid" size="xs"><span class="play-icon">▶</span> Run backtest</UButton>
+        <UButton class="icon-button keyboard-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Keyboard shortcuts"><component :is="lucideIcons.keyboard" :size="12" aria-hidden="true" /> K</UButton>
+        <UButton class="run-button" type="button" color="neutral" variant="solid" size="xs"><component :is="lucideIcons.play" :size="11" aria-hidden="true" /> Run backtest</UButton>
       </div>
     </header>
 
     <nav class="activity-rail" aria-label="Main navigation">
-      <button class="rail-button active" type="button" aria-label="Strategy builder">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/><path d="M14 7h3a3 3 0 0 1 3 3v1M10 17H7a3 3 0 0 1-3-3v-1"/></svg>
-      </button>
-      <button class="rail-button" type="button" aria-label="Strategies">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14M5 12h14M5 19h8"/><circle cx="3" cy="5" r=".5"/><circle cx="3" cy="12" r=".5"/><circle cx="3" cy="19" r=".5"/></svg>
-      </button>
-      <button class="rail-button" type="button" aria-label="Backtest history">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>
-      </button>
+      <UButton class="rail-button active" type="button" color="neutral" variant="ghost" size="xs" aria-label="Strategy builder">
+        <component :is="lucideIcons.workflow" :size="17" aria-hidden="true" />
+      </UButton>
+      <UButton class="rail-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Strategies">
+        <component :is="lucideIcons.list" :size="17" aria-hidden="true" />
+      </UButton>
+      <UButton class="rail-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Backtest history">
+        <component :is="lucideIcons.history" :size="17" aria-hidden="true" />
+      </UButton>
       <div class="rail-spacer"></div>
-      <button class="rail-button" type="button" aria-label="Settings">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.8 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.8-1l-1.7.7-1.4-2.4 1.4-1.1a7 7 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.8-1l.3-1.8h2.8l.3 1.8a8 8 0 0 1 1.8 1l1.7-.7 1.4 2.4-1.4 1.1a7 7 0 0 1 0 2Z"/></svg>
-      </button>
-      <button class="rail-button help-button" type="button" aria-label="Help">?</button>
+      <UButton class="rail-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Settings">
+        <component :is="lucideIcons.settings" :size="17" aria-hidden="true" />
+      </UButton>
+      <UButton class="rail-button help-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Help">
+        <component :is="lucideIcons.circleHelp" :size="17" aria-hidden="true" />
+      </UButton>
     </nav>
 
     <aside v-if="isBlockSidebarOpen" class="block-sidebar">
@@ -192,45 +206,44 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
           <p class="eyebrow">BUILDER</p>
           <h1>Strategy blocks</h1>
         </div>
-        <button
+        <UButton
           class="subtle-icon-button"
           type="button"
+          color="neutral"
+          variant="ghost"
+          size="xs"
           aria-label="Collapse sidebar"
           aria-expanded="true"
           @click="isBlockSidebarOpen = false"
-        >‹</button>
+        ><component :is="lucideIcons.panelLeftClose" :size="15" aria-hidden="true" /></UButton>
       </div>
 
       <div class="block-list">
         <section v-for="group in blockGroups" :key="group.category">
           <p class="group-label">{{ group.category }}</p>
-          <button
+          <UButton
             v-for="block in group.blocks"
             :key="block.blockId"
             class="library-block"
             type="button"
+            color="neutral"
+            variant="ghost"
+            size="xs"
             :disabled="!strategyStore.canAddBlock(block)"
             @click="addBlock(block)"
           >
-            <span class="block-icon" :class="block.iconClass">
-              <svg v-if="block.icon === 'database'" viewBox="0 0 24 24" aria-hidden="true">
-                <ellipse cx="12" cy="5" rx="9" ry="3" />
-                <path d="M3 5v14a9 3 0 0 0 18 0V5" />
-                <path d="M3 12a9 3 0 0 0 18 0" />
-              </svg>
-              <template v-else>{{ block.icon }}</template>
-            </span>
+            <span class="block-icon" :class="block.iconClass"><component :is="lucideIcons[block.icon]" :size="17" aria-hidden="true" /></span>
             <span class="block-copy">
               <strong>{{ block.title }}</strong>
               <small>{{ block.librarySubtitle }}</small>
             </span>
-            <span class="add-symbol">+</span>
-          </button>
+            <span class="add-symbol"><component :is="lucideIcons.plus" :size="14" aria-hidden="true" /></span>
+          </UButton>
         </section>
       </div>
 
       <div class="sidebar-footer">
-        <span class="shortcut-key">＋</span>
+        <span class="shortcut-key"><component :is="lucideIcons.plus" :size="11" aria-hidden="true" /></span>
         <span>Click a block to add it to canvas</span>
       </div>
     </aside>
@@ -238,23 +251,26 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
     <main class="workspace">
       <div class="canvas-toolbar">
         <div class="canvas-title">
-          <button
+          <UButton
             v-if="!isBlockSidebarOpen"
             type="button"
             class="canvas-tool sidebar-reopen"
+            color="neutral"
+            variant="ghost"
+            size="xs"
             aria-label="Show strategy blocks"
             @click="isBlockSidebarOpen = true"
-          >›</button>
+          ><component :is="lucideIcons.panelLeftOpen" :size="15" aria-hidden="true" /></UButton>
           <span class="canvas-indicator"></span>
           <span>STRATEGY CANVAS</span>
           <span class="canvas-separator">·</span>
           <span class="canvas-subtitle">{{ nodeCount }} blocks</span>
         </div>
         <div class="canvas-actions">
-          <button type="button" class="canvas-tool" aria-label="Undo">↶</button>
-          <button type="button" class="canvas-tool" aria-label="Redo">↷</button>
+          <UButton type="button" class="canvas-tool" color="neutral" variant="ghost" size="xs" aria-label="Undo"><component :is="lucideIcons.undo" :size="15" aria-hidden="true" /></UButton>
+          <UButton type="button" class="canvas-tool" color="neutral" variant="ghost" size="xs" aria-label="Redo"><component :is="lucideIcons.redo" :size="15" aria-hidden="true" /></UButton>
           <span class="tool-divider"></span>
-          <button type="button" class="canvas-tool canvas-menu" aria-label="Canvas options">•••</button>
+          <UButton type="button" class="canvas-tool canvas-menu" color="neutral" variant="ghost" size="xs" aria-label="Canvas options"><component :is="lucideIcons.more" :size="16" aria-hidden="true" /></UButton>
         </div>
       </div>
 
@@ -273,7 +289,19 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
           class="strategy-flow"
         >
           <Background pattern-color="#292c30" :gap="22" :size="1" />
-          <Controls position="bottom-left" />
+          <Panel position="bottom-left" label="Canvas controls">
+            <div class="flow-controls">
+              <UButton class="flow-control-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Zoom in" @click="zoomIn">
+                <component :is="lucideIcons.zoomIn" :size="14" aria-hidden="true" />
+              </UButton>
+              <UButton class="flow-control-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Zoom out" @click="zoomOut">
+                <component :is="lucideIcons.zoomOut" :size="14" aria-hidden="true" />
+              </UButton>
+              <UButton class="flow-control-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Fit view" @click="fitView">
+                <component :is="lucideIcons.maximize" :size="14" aria-hidden="true" />
+              </UButton>
+            </div>
+          </Panel>
           <MiniMap
             position="bottom-right"
             :pannable="true"
@@ -282,7 +310,7 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
             mask-color="rgba(12, 13, 15, 0.72)"
           />
         </VueFlow>
-        <div class="canvas-hint"><span class="mouse-hint">↔</span> Drag to pan <span>·</span> Scroll to zoom</div>
+        <div class="canvas-hint"><component :is="lucideIcons.move" class="mouse-hint" :size="13" aria-hidden="true" /> Drag to pan <span>·</span> Scroll to zoom</div>
       </div>
 
       <footer class="workspace-status">
@@ -298,16 +326,13 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
             <p class="eyebrow">CONFIGURATION</p>
             <h2>Block settings</h2>
           </div>
-          <button class="subtle-icon-button" type="button" aria-label="More settings">•••</button>
+          <UButton class="subtle-icon-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="More settings">
+            <component :is="lucideIcons.more" :size="16" aria-hidden="true" />
+          </UButton>
         </div>
         <div class="selected-block">
           <span class="selected-icon">
-            <svg v-if="selectedNode.data.icon === 'database'" viewBox="0 0 24 24" aria-hidden="true">
-              <ellipse cx="12" cy="5" rx="9" ry="3" />
-              <path d="M3 5v14a9 3 0 0 0 18 0V5" />
-              <path d="M3 12a9 3 0 0 0 18 0" />
-            </svg>
-            <template v-else>{{ selectedNode.data.icon }}</template>
+            <component :is="lucideIcons[selectedNode.data.icon]" :size="16" aria-hidden="true" />
           </span>
           <div><small>{{ selectedNode.data.eyebrow }}</small><strong>{{ selectedNodeTitle }}</strong></div>
         </div>
@@ -333,13 +358,18 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
           </template>
         </div>
         <div class="inspector-note">
-          <span class="note-icon">i</span>
+          <span class="note-icon"><component :is="lucideIcons.info" :size="11" aria-hidden="true" /></span>
           <p>Connect this block to another node to build your strategy workflow.</p>
         </div>
       </template>
 
       <div class="inspector-bottom">
-        <div class="section-label"><span>BACKTEST OVERVIEW</span><button type="button" aria-label="Backtest overview info">i</button></div>
+        <div class="section-label">
+          <span>BACKTEST OVERVIEW</span>
+          <UButton type="button" color="neutral" variant="ghost" size="xs" aria-label="Backtest overview info">
+            <component :is="lucideIcons.info" :size="10" aria-hidden="true" />
+          </UButton>
+        </div>
         <div class="overview-row"><span>Data range</span><strong>—</strong></div>
         <div class="overview-row"><span>Commission</span><strong>0.10%</strong></div>
         <div class="overview-row"><span>Slippage</span><strong>0.05%</strong></div>
@@ -359,15 +389,18 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
           <p class="eyebrow">CONFIGURATION</p>
           <h2 id="strategy-settings-title">Strategy settings</h2>
         </div>
-        <button
+        <UButton
           class="subtle-icon-button"
           type="button"
+          color="neutral"
+          variant="ghost"
+          size="xs"
           aria-label="Close strategy settings"
           @click="closeStrategySettings"
-        >×</button>
+        ><component :is="lucideIcons.x" :size="15" aria-hidden="true" /></UButton>
       </div>
       <div class="strategy-summary">
-        <div class="summary-icon">⌘</div>
+        <div class="summary-icon"><component :is="lucideIcons.workflow" :size="17" aria-hidden="true" /></div>
         <div><strong>{{ strategyName }}</strong><small>Not connected to a backtest</small></div>
       </div>
       <div class="settings-section">
@@ -445,17 +478,15 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
 .saved-state { display: flex; align-items: center; gap: 7px; color: #888d93; font-size: 11px; white-space: nowrap; }
 .saved-dot, .status-light { width: 6px; height: 6px; border-radius: 50%; background: #8e969c; }
 .icon-button, .run-button { border: 0; cursor: pointer; font-family: inherit; }
-.keyboard-button { padding: 5px 8px; border: 1px solid #303338; border-radius: 5px; background: transparent; color: #979ba1; font-size: 10px; }
+.keyboard-button { display: flex; align-items: center; gap: 5px; padding: 5px 8px; border: 1px solid #303338; border-radius: 5px; background: transparent; color: #979ba1; font-size: 10px; }
 .run-button { display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 6px; background: #d5d7da; color: #161719; font-size: var(--text-chart-legend, 0.72rem); line-height: var(--text-chart-legend--line-height, 1.4); font-weight: 680; }
 .run-button:hover { background: #f0f1f2; }
-.play-icon { font-size: 9px; }
 
 .activity-rail { display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 17px 0 12px; border-right: 1px solid var(--border-subtle); background: #101113; }
 .rail-button { display: grid; width: 36px; height: 36px; place-items: center; border: 1px solid transparent; border-radius: 7px; background: transparent; color: #777c83; cursor: pointer; }
 .rail-button:hover { background: #1b1d20; color: #d0d2d5; }
 .rail-button.active { border-color: #363a40; background: #202226; color: #e1e3e5; box-shadow: inset 2px 0 #c6c9ce; }
-.rail-button svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.5; }
-.rail-button svg rect { fill: transparent; }
+.rail-button svg { width: 17px; height: 17px; }
 .rail-spacer { flex: 1; }
 .help-button { border: 1px solid #393d42; border-radius: 50%; font-size: 12px; }
 
@@ -465,7 +496,7 @@ function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
 .sidebar-heading { border-bottom: 1px solid var(--border-subtle); }
 .eyebrow { margin: 0 0 6px; color: var(--ui-text-dimmed); font-size: 9px; font-weight: 700; letter-spacing: 1.25px; }
 h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-small, 0.84rem); font-weight: 600; letter-spacing: -.15px; }
-.subtle-icon-button { display: grid; width: 25px; height: 25px; place-items: center; border: 1px solid #2e3237; border-radius: 5px; background: transparent; color: #858a90; font-size: 16px; cursor: pointer; }
+.subtle-icon-button { display: grid; width: 25px; height: 25px; min-height: 25px; place-items: center; padding: 0; border: 1px solid #2e3237; border-radius: 5px; background: transparent; color: #858a90; cursor: pointer; }
 .block-list { min-height: 0; overflow-y: auto; padding: 0 8px; }
 .group-label { margin: 17px 8px 7px; color: #70747a; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
 .library-block { display: flex; width: 100%; align-items: center; gap: 9px; padding: 8px 7px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ui-text); text-align: left; cursor: pointer; }
@@ -473,17 +504,17 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 .library-block:disabled { opacity: .48; cursor: not-allowed; }
 .library-block:disabled:hover { border-color: transparent; background: transparent; }
 .block-icon { display: grid; width: 30px; height: 30px; flex: 0 0 auto; place-items: center; border: 1px solid #383c42; border-radius: 6px; background: #202226; color: #c1c4c8; font-size: 16px; }
-.block-icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
+.block-icon svg { width: 17px; height: 17px; }
 .indicator-icon { color: #b7bbc1; }
 .logic-icon { color: #d0d2d5; }
 .execution-icon { color: #d2d4d7; }
 .block-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
 .block-copy strong { overflow: hidden; color: #d3d5d8; font-size: 11px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
 .block-copy small { overflow: hidden; color: #777b82; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
-.add-symbol { opacity: 0; color: #c4c7cb; font-size: 17px; transition: opacity .15s ease; }
+.add-symbol { display: grid; place-items: center; opacity: 0; color: #c4c7cb; transition: opacity .15s ease; }
 .library-block:hover .add-symbol { opacity: 1; }
 .sidebar-footer { display: flex; align-items: center; gap: 8px; margin-top: auto; padding: 13px 15px; border-top: 1px solid #25282c; color: #747980; font-size: 9px; }
-.shortcut-key { display: grid; width: 17px; height: 17px; place-items: center; border: 1px solid #35393f; border-radius: 4px; color: #a0a3a8; font-size: 12px; }
+.shortcut-key { display: grid; width: 17px; height: 17px; place-items: center; border: 1px solid #35393f; border-radius: 4px; color: #a0a3a8; }
 
 .workspace { display: flex; min-width: 0; min-height: 0; flex-direction: column; background: #0e1012; }
 .canvas-toolbar { display: flex; height: 46px; flex: 0 0 auto; align-items: center; justify-content: space-between; padding: 0 17px; border-bottom: 1px solid #25282c; background: #111315; }
@@ -491,15 +522,18 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 .canvas-indicator { width: 6px; height: 6px; border: 1px solid #8e949b; border-radius: 2px; transform: rotate(45deg); }
 .canvas-separator, .canvas-subtitle { color: #72777e; font-weight: 450; letter-spacing: 0; }
 .canvas-actions { display: flex; align-items: center; gap: 3px; }
-.canvas-tool { display: grid; width: 27px; height: 27px; place-items: center; border: 0; border-radius: 4px; background: transparent; color: #858a90; font-size: 17px; cursor: pointer; }
+.canvas-tool { display: grid; width: 27px; height: 27px; min-height: 27px; place-items: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #858a90; cursor: pointer; }
 .canvas-tool:hover { background: #23262a; color: #d5d7da; }
-.canvas-menu { font-size: 12px; letter-spacing: 2px; }
+.canvas-menu { letter-spacing: 0; }
+.flow-controls { display: flex; gap: 4px; padding: 3px; border: 1px solid #30343a; border-radius: 6px; background: #191b1e; box-shadow: 0 5px 18px #0005; }
+.flow-control-button { display: grid; width: 24px; height: 24px; min-height: 24px; place-items: center; padding: 0; border: 0; border-radius: 4px; color: #a7abb0; }
+.flow-control-button:hover { background: #2b2e33; color: #e0e2e5; }
 .tool-divider { width: 1px; height: 17px; margin: 0 5px; background: #34373c; }
 .flow-stage { position: relative; min-height: 0; flex: 1; }
 .strategy-flow { background: #0e1012; }
 .canvas-hint { position: absolute; z-index: 4; top: 14px; right: 17px; display: flex; align-items: center; gap: 7px; padding: 6px 9px; border: 1px solid #2a2d32; border-radius: 5px; background: rgba(17, 19, 21, .85); color: #7e838a; font-size: 9px; pointer-events: none; }
 .canvas-hint > span:not(.mouse-hint) { color: #53575d; }
-.mouse-hint { color: #adb1b7; font-size: 13px; }
+.mouse-hint { color: #adb1b7; }
 .workspace-status { display: flex; height: 29px; flex: 0 0 auto; align-items: center; justify-content: space-between; padding: 0 13px; border-top: 1px solid #25282c; background: #111315; color: #858a90; font-size: 9px; }
 .workspace-status > span:first-child { display: flex; align-items: center; gap: 7px; }
 .status-light { width: 5px; height: 5px; background: #a2a7ad; }
@@ -512,7 +546,7 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 .inspector-heading h2 { font-size: 13px; }
 .strategy-summary, .selected-block { display: flex; align-items: center; gap: 10px; margin: 0 14px 19px; padding: 12px 10px; border: 1px solid #30343a; border-radius: 7px; background: #181a1d; }
 .summary-icon, .selected-icon { display: grid; width: 31px; height: 31px; flex: 0 0 auto; place-items: center; border: 1px solid #3c4046; border-radius: 6px; background: #23262a; color: #c7cacf; font-size: 16px; }
-.selected-icon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
+.selected-icon svg { width: 16px; height: 16px; }
 .strategy-summary div:last-child, .selected-block div { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
 .strategy-summary strong, .selected-block strong { color: #d6d8db; font-size: 11px; font-weight: 580; }
 .strategy-summary small, .selected-block small { color: #7d8289; font-size: 9px; }
@@ -532,11 +566,11 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 .currency-prefix, .currency-suffix { color: #7e8389; font-size: 10px; }
 .currency-suffix { padding-left: 7px; border-left: 1px solid #373a40; }
 .inspector-note { display: flex; gap: 8px; margin: 3px 14px; padding: 10px; border: 1px solid #2b2e33; border-radius: 5px; background: #151719; }
-.note-icon { display: grid; width: 14px; height: 14px; flex: 0 0 auto; place-items: center; border: 1px solid #646970; border-radius: 50%; color: #a7abb0; font-size: 9px; }
+.note-icon { display: grid; width: 14px; height: 14px; flex: 0 0 auto; place-items: center; border: 1px solid #646970; border-radius: 50%; color: #a7abb0; }
 .inspector-note p { margin: 0; color: #888d94; font-size: 9px; line-height: 1.55; }
 .inspector-bottom { margin-top: auto; padding: 14px 0 12px; border-top: 1px solid #292c30; }
 .inspector-bottom .section-label { padding-bottom: 9px; font-size: 8px; letter-spacing: .9px; }
-.inspector-bottom .section-label button { display: grid; width: 14px; height: 14px; place-items: center; border: 1px solid #4a4e54; border-radius: 50%; color: #90949a; font-size: 9px; }
+.inspector-bottom .section-label button { display: grid; width: 14px; height: 14px; min-height: 14px; place-items: center; padding: 0; border: 1px solid #4a4e54; border-radius: 50%; color: #90949a; }
 .overview-row { display: flex; justify-content: space-between; padding: 7px 15px; color: #858a90; font-size: 9px; }
 .overview-row strong { color: #c0c3c7; font-weight: 500; }
 
@@ -548,10 +582,6 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 .strategy-settings-dialog .strategy-summary { margin: 18px 20px; }
 .strategy-settings-dialog .settings-section { padding: 0 20px 22px; }
 
-:deep(.vue-flow__controls) { bottom: 17px; left: 16px; display: flex; gap: 4px; overflow: hidden; padding: 3px; border: 1px solid #30343a; border-radius: 6px; background: #191b1e; box-shadow: 0 5px 18px #0005; }
-:deep(.vue-flow__controls-button) { width: 24px; height: 24px; border: 0; border-radius: 4px; background: transparent; fill: #a7abb0; }
-:deep(.vue-flow__controls-button:hover) { background: #2b2e33; }
-:deep(.vue-flow__controls-button svg) { max-width: 12px; max-height: 12px; }
 :deep(.vue-flow__minimap) { right: 15px; bottom: 15px; overflow: hidden; border: 1px solid #35393f; border-radius: 6px; background: #16181a; }
 :deep(.vue-flow__minimap-mask) { fill: rgba(12, 13, 15, .65); }
 :deep(.vue-flow__edge-path) { stroke: #777d85; stroke-width: 1.4; }

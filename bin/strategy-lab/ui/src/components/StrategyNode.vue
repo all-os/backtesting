@@ -6,6 +6,7 @@ import {
   timeframeOptions,
   type StrategyData,
 } from '../blocks'
+import { lucideIcons } from '../icons'
 import { getPublishedIndicators, type PublishedIndicator } from '../services/indicators'
 import { useDatasetsStore } from '../stores/datasets'
 import { useStrategyStore } from '../stores/strategy'
@@ -195,16 +196,7 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
       </div>
       <div class="node-main">
         <span class="node-icon">
-          <svg v-if="data.icon === 'database'" viewBox="0 0 24 24" aria-hidden="true">
-            <ellipse cx="12" cy="5" rx="9" ry="3" />
-            <path d="M3 5v14a9 3 0 0 0 18 0V5" />
-            <path d="M3 12a9 3 0 0 0 18 0" />
-          </svg>
-          <svg v-else-if="data.icon === '◷'" viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 7v5l3 2" />
-          </svg>
-          <template v-else>{{ data.icon }}</template>
+          <component :is="lucideIcons[data.icon]" :size="18" aria-hidden="true" />
         </span>
         <div class="node-copy">
           <strong>{{ nodeTitle }}</strong>
@@ -234,30 +226,36 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
             </div>
             <div v-if="group.indicators.length" class="indicator-list">
               <div v-for="indicator in group.indicators" :key="indicator.id" class="indicator-row">
-                <span class="indicator-row-icon">∿</span>
+                <span class="indicator-row-icon"><component :is="lucideIcons.activity" :size="13" aria-hidden="true" /></span>
                 <span class="indicator-row-copy">
                   <strong>{{ indicator.title }}</strong>
                   <small>{{ indicator.tag }}</small>
                 </span>
-                <button
+                <UButton
                   class="indicator-remove nodrag nopan"
                   type="button"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
                   :aria-label="`Remove ${indicator.title} from ${group.timeframe}`"
                   @pointerdown.stop
                   @click.stop="removeIndicator(indicator.id)"
-                >×</button>
+                ><component :is="lucideIcons.x" :size="13" aria-hidden="true" /></UButton>
               </div>
             </div>
             <p v-else class="indicator-empty">No indicators assigned yet.</p>
-            <button
+            <UButton
               class="indicator-catalog-trigger nodrag nopan"
               type="button"
+              color="neutral"
+              variant="ghost"
+              size="xs"
               :aria-label="`Browse indicator catalog for ${group.timeframe}`"
               @pointerdown.stop
               @click.stop="openIndicatorCatalog(group.timeframe)"
             >
-              +
-            </button>
+              <component :is="lucideIcons.plus" :size="15" aria-hidden="true" />
+            </UButton>
           </section>
         </div>
         <p v-else class="indicator-empty">
@@ -286,6 +284,7 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
             <div v-else-if="catalogError" class="indicator-catalog-error" role="alert">
               <span>{{ catalogError }}</span>
               <UButton
+                type="button"
                 size="xs"
                 color="neutral"
                 variant="outline"
@@ -295,12 +294,15 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
               </UButton>
             </div>
             <div v-else-if="filteredCatalog.length" class="indicator-catalog-list">
-              <button
+              <UButton
                 v-for="indicator in filteredCatalog"
                 :key="indicator.id"
                 class="indicator-catalog-item"
                 :class="{ 'is-selected': selectedCatalogIndicatorId === indicator.id }"
                 type="button"
+                color="neutral"
+                variant="ghost"
+                size="xs"
                 :aria-pressed="selectedCatalogIndicatorId === indicator.id"
                 @click="selectedCatalogIndicatorId = indicator.id"
               >
@@ -314,9 +316,9 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
                   v{{ indicator.contractSchemaVersion }}
                 </span>
                 <span class="indicator-catalog-item-check" aria-hidden="true">
-                  {{ selectedCatalogIndicatorId === indicator.id ? '✓' : '' }}
+                  <component v-if="selectedCatalogIndicatorId === indicator.id" :is="lucideIcons.check" :size="12" aria-hidden="true" />
                 </span>
-              </button>
+              </UButton>
             </div>
             <p v-else class="indicator-catalog-message">
               {{ indicatorCatalog.length ? 'No published indicators match your search.' : 'No indicators have been published yet.' }}
@@ -362,14 +364,17 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
               {{ timeframe }}
             </option>
           </select>
-          <button
+          <UButton
             class="indicator-add-button nodrag nopan"
             type="button"
+            color="neutral"
+            variant="ghost"
+            size="xs"
             :disabled="!selectedTimeframe"
             aria-label="Add timeframe"
             @pointerdown.stop
             @click.stop="addTimeframe"
-          >+</button>
+          ><component :is="lucideIcons.plus" :size="14" aria-hidden="true" /></UButton>
         </div>
         <div class="timeframe-heading">
           <span>Active timeframes</span>
@@ -378,19 +383,19 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
         <div v-if="timeframes.length" class="timeframe-list">
           <div v-for="timeframe in timeframes" :key="timeframe" class="timeframe-row">
             <span class="timeframe-row-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24">
-                <circle cx="12" cy="12" r="9" />
-                <path d="M12 7v5l3 2" />
-              </svg>
+              <component :is="lucideIcons.clock" :size="12" aria-hidden="true" />
             </span>
             <strong>{{ timeframe }}</strong>
-            <button
+            <UButton
               class="indicator-remove nodrag nopan"
               type="button"
+              color="neutral"
+              variant="ghost"
+              size="xs"
               :aria-label="`Remove ${timeframe} timeframe`"
               @pointerdown.stop
               @click.stop="removeTimeframe(timeframe)"
-            >×</button>
+            ><component :is="lucideIcons.x" :size="13" aria-hidden="true" /></UButton>
           </div>
         </div>
         <p v-else class="indicator-empty">No timeframes added yet.</p>
@@ -468,7 +473,7 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
             @pointerdown.stop
             @click.stop
           >
-            •••
+            <component :is="lucideIcons.more" :size="16" aria-hidden="true" />
           </UButton>
         </UDropdownMenu>
       </div>
@@ -544,18 +549,19 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .indicator-timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .indicator-timeframe-label { padding: 3px 6px; border: 1px solid #41454b; border-radius: 4px; background: #292c30; color: #e0e2e5; font-size: 9px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .indicator-timeframe-count { color: #858a91; font-size: 8px; }
-.indicator-catalog-trigger { display: grid; width: 100%; height: 28px; margin-top: 8px; place-items: center; border: 1px dashed #3d4148; border-radius: 5px; background: #1a1c1f; color: #aeb2b8; font-size: 18px; line-height: 1; cursor: pointer; transition: border-color .15s ease, background .15s ease, color .15s ease; }
+.indicator-catalog-trigger { display: grid; width: 100%; height: 28px; min-height: 28px; margin-top: 8px; padding: 0; place-items: center; border: 1px dashed #3d4148; border-radius: 5px; background: #1a1c1f; color: #aeb2b8; line-height: 1; cursor: pointer; transition: border-color .15s ease, background .15s ease, color .15s ease; }
 .indicator-catalog-trigger:hover { border-color: #666c74; background: #25282c; color: #f0f1f2; }
 .indicator-catalog-trigger:focus-visible { outline: 2px solid #a0a3a8; outline-offset: 2px; }
 .timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 7px; color: #b9bdc2; font-size: 9px; font-weight: 600; }
 .timeframe-count { min-width: 18px; padding: 2px 5px; border: 1px solid #34383e; border-radius: 999px; background: #202226; color: #d7d9dc; font-size: 8px; line-height: 1; text-align: center; font-variant-numeric: tabular-nums; }
 .indicator-list { display: flex; flex-direction: column; gap: 5px; }
 .indicator-row { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px; border: 1px solid #30343a; border-radius: 5px; background: #202226; }
-.indicator-row-icon { display: grid; width: 20px; height: 20px; flex: 0 0 auto; place-items: center; border: 1px solid #41454b; border-radius: 4px; color: #c4c7cb; font-size: 12px; }
+.indicator-row-icon { display: grid; width: 20px; height: 20px; flex: 0 0 auto; place-items: center; border: 1px solid #41454b; border-radius: 4px; color: #c4c7cb; }
+.indicator-row-icon svg { width: 13px; height: 13px; }
 .indicator-row-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
 .indicator-row-copy strong { overflow: hidden; color: #d7d9dc; font-size: 9px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
 .indicator-row-copy small { color: #858a91; font-size: 7px; letter-spacing: .4px; }
-.indicator-remove { display: grid; width: 19px; height: 19px; flex: 0 0 auto; place-items: center; border: 0; border-radius: 4px; background: transparent; color: #858a91; font-size: 15px; cursor: pointer; }
+.indicator-remove { display: grid; width: 19px; height: 19px; min-height: 19px; flex: 0 0 auto; place-items: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #858a91; cursor: pointer; }
 .indicator-remove:hover { background: #34373c; color: #e0e2e5; }
 .timeframe-list { display: flex; flex-direction: column; gap: 5px; }
 .timeframe-row { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px; border: 1px solid #30343a; border-radius: 5px; background: #202226; }
@@ -566,7 +572,7 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .indicator-add { display: flex; gap: 5px; margin-top: 8px; }
 .indicator-select { min-width: 0; height: 25px; flex: 1; padding: 0 5px; border: 1px solid #34383e; border-radius: 4px; background: #17191c; color: #bfc2c7; font: inherit; font-size: 8px; }
 .indicator-select option { background: #17191c; color: #d7d9dc; }
-.indicator-add-button { display: grid; width: 25px; height: 25px; flex: 0 0 auto; place-items: center; border: 1px solid #42464d; border-radius: 4px; background: #292c30; color: #d7d9dc; font-size: 15px; cursor: pointer; }
+.indicator-add-button { display: grid; width: 25px; height: 25px; min-height: 25px; flex: 0 0 auto; place-items: center; padding: 0; border: 1px solid #42464d; border-radius: 4px; background: #292c30; color: #d7d9dc; cursor: pointer; }
 .indicator-add-button:hover:not(:disabled) { background: #383c42; }
 .indicator-add-button:disabled { opacity: .45; cursor: not-allowed; }
 .indicator-catalog-body { display: flex; flex-direction: column; gap: 12px; }

@@ -11,6 +11,7 @@
     "type-check": "vue-tsc --build"
   },
   "dependencies": {
+    "@lucide/vue": "^1.96.0",
     "@nuxt/ui": "^4.13.3",
     "@xyflow/vue": "^2.1.0",
     "pinia": "^4.1.0",
