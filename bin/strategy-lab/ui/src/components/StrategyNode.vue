@@ -3,10 +3,10 @@ import { computed, ref } from 'vue'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/vue'
 import type { ContextMenuItem, DropdownMenuItem } from '@nuxt/ui'
 import {
-  blockLibrary,
   timeframeOptions,
   type StrategyData,
 } from '../blocks'
+import { getPublishedIndicators, type PublishedIndicator } from '../services/indicators'
 import { useDatasetsStore } from '../stores/datasets'
 import { useStrategyStore } from '../stores/strategy'
 
@@ -15,9 +15,14 @@ type StrategyNode = Node<StrategyData, 'strategy'>
 const props = defineProps<NodeProps<StrategyNode>>()
 const strategyStore = useStrategyStore()
 const datasetsStore = useDatasetsStore()
-const indicatorChoices = blockLibrary.filter((block) => block.category === 'INDICATORS')
-const selectedIndicatorIds = ref<Record<string, string>>({})
 const selectedTimeframe = ref('')
+const isIndicatorCatalogOpen = ref(false)
+const isCatalogLoading = ref(false)
+const catalogError = ref('')
+const catalogSearch = ref('')
+const selectedCatalogIndicatorId = ref('')
+const targetTimeframe = ref('')
+const indicatorCatalog = ref<PublishedIndicator[]>([])
 const indicators = computed(() => props.data.indicators ?? [])
 const timeframes = computed(() => props.data.timeframes ?? [])
 const selectedTimeframes = computed(() => {
@@ -33,6 +38,14 @@ const indicatorGroups = computed(() =>
 const activeIndicatorCount = computed(() =>
   indicatorGroups.value.reduce((count, group) => count + group.indicators.length, 0),
 )
+const filteredCatalog = computed(() => {
+  const query = catalogSearch.value.trim().toLocaleLowerCase()
+  if (!query) return indicatorCatalog.value
+
+  return indicatorCatalog.value.filter((indicator) =>
+    `${indicator.name} ${indicator.description}`.toLocaleLowerCase().includes(query),
+  )
+})
 const availableTimeframes = computed(() =>
   timeframeOptions.filter((timeframe) => !timeframes.value.includes(timeframe)),
 )
@@ -55,12 +68,47 @@ function deleteBlock() {
   strategyStore.removeBlock(props.id)
 }
 
-function addIndicator(timeframe: string) {
-  const indicatorId = selectedIndicatorIds.value[timeframe]
-  if (!indicatorId) return
+function openIndicatorCatalog(timeframe: string) {
+  targetTimeframe.value = timeframe
+  selectedCatalogIndicatorId.value = ''
+  catalogSearch.value = ''
+  catalogError.value = ''
+  isIndicatorCatalogOpen.value = true
+  void loadIndicatorCatalog()
+}
 
-  if (strategyStore.addIndicator(props.id, indicatorId, timeframe)) {
-    selectedIndicatorIds.value[timeframe] = ''
+async function loadIndicatorCatalog() {
+  if (isCatalogLoading.value) return
+
+  isCatalogLoading.value = true
+  catalogError.value = ''
+  try {
+    indicatorCatalog.value = await getPublishedIndicators()
+  } catch (error) {
+    catalogError.value = error instanceof Error
+      ? error.message
+      : 'Unable to load the published indicator catalog.'
+  } finally {
+    isCatalogLoading.value = false
+  }
+}
+
+function addSelectedIndicator() {
+  const selectedIndicator = indicatorCatalog.value.find(
+    (indicator) => indicator.id === selectedCatalogIndicatorId.value,
+  )
+  if (!selectedIndicator) return
+
+  if (
+    strategyStore.addIndicator(
+      props.id,
+      selectedCatalogIndicatorId.value,
+      selectedIndicator,
+      targetTimeframe.value,
+    )
+  ) {
+    isIndicatorCatalogOpen.value = false
+    selectedCatalogIndicatorId.value = ''
   }
 }
 
@@ -171,34 +219,105 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
               </div>
             </div>
             <p v-else class="indicator-empty">No indicators assigned yet.</p>
-            <div class="indicator-add">
-              <select
-                v-model="selectedIndicatorIds[group.timeframe]"
-                class="indicator-select nodrag nopan"
-                :aria-label="`Select an indicator for ${group.timeframe}`"
-                @pointerdown.stop
-                @click.stop
-              >
-                <option value="">Add an indicator…</option>
-                <option v-for="choice in indicatorChoices" :key="choice.blockId" :value="choice.blockId">
-                  {{ choice.title }}
-                </option>
-              </select>
-              <button
-                class="indicator-add-button nodrag nopan"
-                type="button"
-                :disabled="!selectedIndicatorIds[group.timeframe]"
-                :aria-label="`Add indicator to ${group.timeframe}`"
-                @pointerdown.stop
-                @click.stop="addIndicator(group.timeframe)"
-              >+</button>
-            </div>
+            <button
+              class="indicator-catalog-trigger nodrag nopan"
+              type="button"
+              :aria-label="`Browse indicator catalog for ${group.timeframe}`"
+              @pointerdown.stop
+              @click.stop="openIndicatorCatalog(group.timeframe)"
+            >
+              +
+            </button>
           </section>
         </div>
         <p v-else class="indicator-empty">
           Select timeframes in the Timeframes block to add indicators.
         </p>
       </div>
+      <UModal
+        v-if="data.blockId === 'indicators'"
+        v-model:open="isIndicatorCatalogOpen"
+        title="Indicator catalog"
+        :description="`Choose a published indicator to add to ${targetTimeframe}.`"
+        :ui="{ content: 'indicator-catalog-modal sm:max-w-2xl' }"
+      >
+        <template #body>
+          <div class="indicator-catalog-body">
+            <UInput
+              v-model="catalogSearch"
+              class="indicator-catalog-search"
+              color="neutral"
+              placeholder="Search published indicators"
+              aria-label="Search published indicators"
+            />
+            <p v-if="isCatalogLoading" class="indicator-catalog-message" role="status">
+              Loading published indicators…
+            </p>
+            <div v-else-if="catalogError" class="indicator-catalog-error" role="alert">
+              <span>{{ catalogError }}</span>
+              <UButton
+                size="xs"
+                color="neutral"
+                variant="outline"
+                @click="void loadIndicatorCatalog()"
+              >
+                Retry
+              </UButton>
+            </div>
+            <div v-else-if="filteredCatalog.length" class="indicator-catalog-list">
+              <button
+                v-for="indicator in filteredCatalog"
+                :key="indicator.id"
+                class="indicator-catalog-item"
+                :class="{ 'is-selected': selectedCatalogIndicatorId === indicator.id }"
+                type="button"
+                :aria-pressed="selectedCatalogIndicatorId === indicator.id"
+                @click="selectedCatalogIndicatorId = indicator.id"
+              >
+                <span class="indicator-catalog-item-copy">
+                  <span class="indicator-catalog-item-title">{{ indicator.name }}</span>
+                  <span class="indicator-catalog-item-description">
+                    {{ indicator.description || 'No description provided.' }}
+                  </span>
+                </span>
+                <span class="indicator-catalog-item-version">
+                  v{{ indicator.contractSchemaVersion }}
+                </span>
+                <span class="indicator-catalog-item-check" aria-hidden="true">
+                  {{ selectedCatalogIndicatorId === indicator.id ? '✓' : '' }}
+                </span>
+              </button>
+            </div>
+            <p v-else class="indicator-catalog-message">
+              {{ indicatorCatalog.length ? 'No published indicators match your search.' : 'No indicators have been published yet.' }}
+            </p>
+          </div>
+        </template>
+        <template #footer>
+          <div class="indicator-catalog-footer">
+            <span v-if="selectedCatalogIndicatorId" class="indicator-catalog-selection">
+              Selected ID: {{ selectedCatalogIndicatorId }}
+            </span>
+            <span v-else class="indicator-catalog-selection">Select an indicator to continue.</span>
+            <div class="indicator-catalog-actions">
+              <UButton
+                color="neutral"
+                variant="outline"
+                @click="isIndicatorCatalogOpen = false"
+              >
+                Cancel
+              </UButton>
+              <UButton
+                color="neutral"
+                :disabled="!selectedCatalogIndicatorId || isCatalogLoading"
+                @click="addSelectedIndicator"
+              >
+                Add indicator
+              </UButton>
+            </div>
+          </div>
+        </template>
+      </UModal>
       <div v-if="data.blockId === 'timeframe'" class="timeframe-container nodrag nopan">
         <div class="indicator-add">
           <select
@@ -322,6 +441,9 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .indicator-timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .indicator-timeframe-label { padding: 3px 6px; border: 1px solid #41454b; border-radius: 4px; background: #292c30; color: #e0e2e5; font-size: 9px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .indicator-timeframe-count { color: #858a91; font-size: 8px; }
+.indicator-catalog-trigger { display: grid; width: 100%; height: 28px; margin-top: 8px; place-items: center; border: 1px dashed #3d4148; border-radius: 5px; background: #1a1c1f; color: #aeb2b8; font-size: 18px; line-height: 1; cursor: pointer; transition: border-color .15s ease, background .15s ease, color .15s ease; }
+.indicator-catalog-trigger:hover { border-color: #666c74; background: #25282c; color: #f0f1f2; }
+.indicator-catalog-trigger:focus-visible { outline: 2px solid #a0a3a8; outline-offset: 2px; }
 .timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 7px; color: #b9bdc2; font-size: 9px; font-weight: 600; }
 .timeframe-count { min-width: 18px; padding: 2px 5px; border: 1px solid #34383e; border-radius: 999px; background: #202226; color: #d7d9dc; font-size: 8px; line-height: 1; text-align: center; font-variant-numeric: tabular-nums; }
 .indicator-list { display: flex; flex-direction: column; gap: 5px; }
@@ -344,6 +466,30 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .indicator-add-button { display: grid; width: 25px; height: 25px; flex: 0 0 auto; place-items: center; border: 1px solid #42464d; border-radius: 4px; background: #292c30; color: #d7d9dc; font-size: 15px; cursor: pointer; }
 .indicator-add-button:hover:not(:disabled) { background: #383c42; }
 .indicator-add-button:disabled { opacity: .45; cursor: not-allowed; }
+.indicator-catalog-body { display: flex; flex-direction: column; gap: 12px; }
+.indicator-catalog-search { width: 100%; }
+.indicator-catalog-list { display: flex; max-height: min(52vh, 480px); flex-direction: column; gap: 7px; overflow-y: auto; padding: 1px 3px 1px 1px; }
+.indicator-catalog-item { display: flex; width: 100%; align-items: center; gap: 12px; padding: 11px 12px; border: 1px solid #34383e; border-radius: 6px; background: #1a1c1f; color: #d7d9dc; text-align: left; cursor: pointer; }
+.indicator-catalog-item:hover { border-color: #555a62; background: #202226; }
+.indicator-catalog-item.is-selected { border-color: #9298a0; background: #25282c; box-shadow: inset 0 0 0 1px #9298a033; }
+.indicator-catalog-item-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 4px; }
+.indicator-catalog-item-title { color: #e4e6e8; font-size: 11px; font-weight: 600; }
+.indicator-catalog-item-description { color: #90949a; font-size: 9px; line-height: 1.45; }
+.indicator-catalog-item-version { flex: 0 0 auto; padding: 3px 6px; border: 1px solid #41454b; border-radius: 4px; color: #bfc2c7; font-size: 8px; }
+.indicator-catalog-item-check { display: grid; width: 17px; height: 17px; flex: 0 0 auto; place-items: center; border: 1px solid #4a4e54; border-radius: 50%; color: #e2e4e7; font-size: 10px; }
+.indicator-catalog-item.is-selected .indicator-catalog-item-check { border-color: #9da2a9; background: #555a61; }
+.indicator-catalog-message { margin: 0; color: #858a91; font-size: 10px; line-height: 1.5; }
+.indicator-catalog-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #c58f8f; font-size: 10px; }
+.indicator-catalog-footer { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; }
+.indicator-catalog-selection { overflow: hidden; color: #858a91; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.indicator-catalog-actions { display: flex; flex: 0 0 auto; gap: 7px; }
+
+:deep(.indicator-catalog-modal) {
+  border: 1px solid #393d43;
+  background: #191b1e;
+  color: #d7d9dc;
+  font-family: "InterVariable", Inter, ui-sans-serif, system-ui, sans-serif;
+}
 
 :deep(.vue-flow__handle) {
   width: 8px;

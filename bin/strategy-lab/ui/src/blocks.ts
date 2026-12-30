@@ -14,7 +14,7 @@ export type StrategyData = {
 
 export type IndicatorEntry = {
   id: string
-  blockId: string
+  indicatorId: string
   title: string
   subtitle: string
   tag: string

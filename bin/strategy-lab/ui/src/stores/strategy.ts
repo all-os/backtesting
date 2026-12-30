@@ -8,6 +8,7 @@ import {
   type IndicatorEntry,
   type StrategyData,
 } from '../blocks'
+import type { PublishedIndicator } from '../services/indicators'
 
 type StrategyFlowNode = Node<StrategyData, 'strategy'>
 
@@ -112,22 +113,24 @@ export const useStrategyStore = defineStore('strategy', () => {
     )
   }
 
-  function addIndicator(nodeId: string, blockId: string, timeframe: string) {
-    const choice = blockLibrary.find(
-      (block) => block.blockId === blockId && block.category === 'INDICATORS',
-    )
+  function addIndicator(
+    nodeId: string,
+    indicatorId: string,
+    catalogMetadata: Pick<PublishedIndicator, 'name' | 'description' | 'contractSchemaVersion'>,
+    timeframe: string,
+  ) {
     const node = nodes.value.find(
       (candidate) => candidate.id === nodeId && candidate.data.blockId === 'indicators',
     )
     const timeframeNode = nodes.value.find((candidate) => candidate.data.blockId === 'timeframe')
-    if (!choice || !node || !timeframeNode?.data.timeframes?.includes(timeframe)) return false
+    if (!indicatorId || !node || !timeframeNode?.data.timeframes?.includes(timeframe)) return false
 
     const indicator: IndicatorEntry = {
       id: `${nodeId}-indicator-${nextIndicatorId++}`,
-      blockId: choice.blockId,
-      title: choice.title,
-      subtitle: choice.subtitle,
-      tag: choice.tag,
+      indicatorId,
+      title: catalogMetadata.name,
+      subtitle: catalogMetadata.description,
+      tag: `v${catalogMetadata.contractSchemaVersion}`,
       timeframe,
     }
     updateNodeData(nodeId, { indicators: [...(node.data.indicators ?? []), indicator] })
