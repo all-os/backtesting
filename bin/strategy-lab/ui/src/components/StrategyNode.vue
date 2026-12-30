@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { Handle, Position, type Node, type NodeProps } from '@xyflow/vue'
 import type { ContextMenuItem, DropdownMenuItem } from '@nuxt/ui'
 import {
+  requiredBlockIds,
   timeframeOptions,
   type StrategyData,
 } from '../blocks'
@@ -16,6 +17,7 @@ type StrategyNode = Node<StrategyData, 'strategy'>
 const props = defineProps<NodeProps<StrategyNode>>()
 const strategyStore = useStrategyStore()
 const datasetsStore = useDatasetsStore()
+const canDeleteBlock = computed(() => !requiredBlockIds.includes(props.data.blockId))
 const selectedTimeframe = ref('')
 const isIndicatorCatalogOpen = ref(false)
 const isStrategyEditorOpen = ref(false)
@@ -156,27 +158,31 @@ function handleStrategyCodeKeydown(event: KeyboardEvent) {
   })
 }
 
-const contextMenuItems: ContextMenuItem[][] = [
-  [
-    {
-      label: 'Eliminar bloque',
-      icon: 'i-lucide-x',
-      color: 'error',
-      onSelect: deleteBlock,
-    },
-  ],
-]
+const contextMenuItems = computed<ContextMenuItem[][]>(() =>
+  canDeleteBlock.value
+    ? [[
+        {
+          label: 'Eliminar bloque',
+          icon: 'i-lucide-x',
+          color: 'error',
+          onSelect: deleteBlock,
+        },
+      ]]
+    : [],
+)
 
-const dropdownMenuItems: DropdownMenuItem[][] = [
-  [
-    {
-      label: 'Eliminar bloque',
-      icon: 'i-lucide-x',
-      color: 'error',
-      onSelect: deleteBlock,
-    },
-  ],
-]
+const dropdownMenuItems = computed<DropdownMenuItem[][]>(() =>
+  canDeleteBlock.value
+    ? [[
+        {
+          label: 'Eliminar bloque',
+          icon: 'i-lucide-x',
+          color: 'error',
+          onSelect: deleteBlock,
+        },
+      ]]
+    : [],
+)
 </script>
 
 <template>

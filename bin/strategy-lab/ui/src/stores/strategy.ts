@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import type { Edge, Node } from '@xyflow/vue'
 import {
   blockLibrary,
+  requiredBlockIds,
   timeframeOptions,
   type BlockDefinition,
   type IndicatorEntry,
@@ -83,24 +84,28 @@ function createInitialNodes(): StrategyFlowNode[] {
     {
       id: 'price',
       type: 'strategy',
+      deletable: false,
       position: getBlockPosition('dataset', 1),
       data: createBlockData(datasetBlock, '01'),
     },
     {
       id: 'timeframe',
       type: 'strategy',
+      deletable: false,
       position: getBlockPosition('timeframe', 2),
       data: { ...createBlockData(timeframeBlock, '02'), timeframes: [] },
     },
     {
       id: 'indicators',
       type: 'strategy',
+      deletable: false,
       position: getBlockPosition('indicators', 3),
       data: { ...createBlockData(indicatorsBlock, '03'), indicators: [] },
     },
     {
       id: 'strategy',
       type: 'strategy',
+      deletable: false,
       position: getBlockPosition('strategy', 4),
       data: { ...createBlockData(strategyBlock, '04'), code: '' },
     },
@@ -128,7 +133,10 @@ export const useStrategyStore = defineStore('strategy', () => {
 
   function canAddBlock(block: BlockDefinition) {
     const instances = nodes.value.filter((node) => node.data.blockId === block.blockId).length
-    return instances < (block.maxInstances ?? Number.POSITIVE_INFINITY)
+    const maxInstances = requiredBlockIds.includes(block.blockId)
+      ? 1
+      : (block.maxInstances ?? Number.POSITIVE_INFINITY)
+    return instances < maxInstances
   }
 
   function addBlock(block: BlockDefinition, datasetId = '') {
@@ -169,6 +177,9 @@ export const useStrategyStore = defineStore('strategy', () => {
   }
 
   function removeBlock(nodeId: string) {
+    const node = nodes.value.find((candidate) => candidate.id === nodeId)
+    if (node && requiredBlockIds.includes(node.data.blockId)) return
+
     nodes.value = nodes.value.filter((node) => node.id !== nodeId)
     edges.value = edges.value.filter(
       (edge) => edge.source !== nodeId && edge.target !== nodeId,

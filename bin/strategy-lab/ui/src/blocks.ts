@@ -49,6 +49,8 @@ export type BlockDefinition = Omit<StrategyData, 'value' | 'indicators'> & {
   maxInstances?: number
 }
 
+export const requiredBlockIds: string[] = ['dataset', 'timeframe', 'indicators', 'strategy']
+
 export const blockLibrary: BlockDefinition[] = [
   {
     blockId: 'dataset',
