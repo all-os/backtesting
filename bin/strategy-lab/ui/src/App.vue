@@ -268,13 +268,6 @@ function canAddBlock(block: BlockDefinition) {
         <button class="subtle-icon-button" type="button" aria-label="Collapse sidebar">‹</button>
       </div>
 
-      <label class="search-field">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>
-        <input type="search" placeholder="Find a block..." />
-        <kbd>/</kbd>
-      </label>
-
-      <div class="section-label"><span>BLOCK LIBRARY</span><button type="button" aria-label="Add block">+</button></div>
       <div class="block-list">
         <section v-for="group in blockGroups" :key="group.category">
           <p class="group-label">{{ group.category }}</p>
@@ -541,16 +534,10 @@ function canAddBlock(block: BlockDefinition) {
 .block-sidebar, .inspector { display: flex; min-height: 0; flex-direction: column; background: var(--workspace-background); }
 .block-sidebar { border-right: 1px solid var(--border-subtle); }
 .sidebar-heading, .inspector-heading { display: flex; align-items: center; justify-content: space-between; padding: 21px 17px 16px; }
+.sidebar-heading { border-bottom: 1px solid var(--border-subtle); }
 .eyebrow { margin: 0 0 6px; color: var(--ui-text-dimmed); font-size: 9px; font-weight: 700; letter-spacing: 1.25px; }
 h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-small, 0.84rem); font-weight: 600; letter-spacing: -.15px; }
 .subtle-icon-button { display: grid; width: 25px; height: 25px; place-items: center; border: 1px solid #2e3237; border-radius: 5px; background: transparent; color: #858a90; font-size: 16px; cursor: pointer; }
-.search-field { display: flex; align-items: center; gap: 8px; height: 34px; margin: 0 14px 20px; padding: 0 9px; border: 1px solid #303338; border-radius: 6px; background: #17191c; color: #858a90; }
-.search-field svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.5; }
-.search-field input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--ui-text); font: inherit; font-size: 11px; }
-.search-field input::placeholder { color: #777b82; }
-kbd { display: grid; width: 17px; height: 18px; place-items: center; border: 1px solid #363a40; border-radius: 3px; color: #777b82; font: 10px inherit; }
-.section-label { display: flex; align-items: center; justify-content: space-between; padding: 0 16px 9px; color: #858990; font-size: 9px; font-weight: 700; letter-spacing: 1.1px; }
-.section-label button { border: 0; background: transparent; color: #93979d; font-size: 17px; line-height: 1; cursor: pointer; }
 .block-list { min-height: 0; overflow-y: auto; padding: 0 8px; }
 .group-label { margin: 17px 8px 7px; color: #70747a; font-size: 9px; font-weight: 700; letter-spacing: 1px; }
 .library-block { display: flex; width: 100%; align-items: center; gap: 9px; padding: 8px 7px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ui-text); text-align: left; cursor: pointer; }
