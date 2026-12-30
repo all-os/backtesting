@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Handle, Position, type Node, type NodeProps, useVueFlow } from '@xyflow/vue'
+import { Handle, Position, type Node, type NodeProps } from '@xyflow/vue'
 import type { ContextMenuItem, DropdownMenuItem } from '@nuxt/ui'
 import {
   blockLibrary,
   timeframeOptions,
-  type IndicatorEntry,
   type StrategyData,
 } from '../blocks'
+import { useDatasetsStore } from '../stores/datasets'
+import { useStrategyStore } from '../stores/strategy'
 
 type StrategyNode = Node<StrategyData, 'strategy'>
 
 const props = defineProps<NodeProps<StrategyNode>>()
-const { deleteElements } = useVueFlow()
+const strategyStore = useStrategyStore()
+const datasetsStore = useDatasetsStore()
 const indicatorChoices = blockLibrary.filter((block) => block.category === 'INDICATORS')
 const selectedIndicatorId = ref('')
 const selectedTimeframe = ref('')
@@ -21,42 +23,43 @@ const timeframes = computed(() => props.data.timeframes ?? [])
 const availableTimeframes = computed(() =>
   timeframeOptions.filter((timeframe) => !timeframes.value.includes(timeframe)),
 )
-
-let nextIndicatorId = 1
+const datasetMetadata = computed(() => {
+  const datasetId = props.data.datasetId
+  return datasetId ? datasetsStore.datasetMetadata[datasetId] : undefined
+})
+const nodeTitle = computed(() =>
+  props.data.blockId === 'dataset'
+    ? (datasetMetadata.value?.symbol ?? props.data.datasetId ?? props.data.title)
+    : props.data.title,
+)
+const nodeSubtitle = computed(() =>
+  datasetMetadata.value
+    ? `${datasetMetadata.value.granularity} · ${datasetMetadata.value.source}`
+    : props.data.subtitle,
+)
 
 function deleteBlock() {
-  void deleteElements({ nodes: [{ id: props.id }] })
+  strategyStore.removeBlock(props.id)
 }
 
 function addIndicator() {
-  const choice = indicatorChoices.find((block) => block.blockId === selectedIndicatorId.value)
-  if (!choice) return
-
-  const indicator: IndicatorEntry = {
-    id: `${props.id}-indicator-${nextIndicatorId++}`,
-    blockId: choice.blockId,
-    title: choice.title,
-    subtitle: choice.subtitle,
-    tag: choice.tag,
+  if (strategyStore.addIndicator(props.id, selectedIndicatorId.value)) {
+    selectedIndicatorId.value = ''
   }
-
-  props.data.indicators = [...indicators.value, indicator]
-  selectedIndicatorId.value = ''
 }
 
 function removeIndicator(indicatorId: string) {
-  props.data.indicators = indicators.value.filter((indicator) => indicator.id !== indicatorId)
+  strategyStore.removeIndicator(props.id, indicatorId)
 }
 
 function addTimeframe() {
-  if (!selectedTimeframe.value || timeframes.value.includes(selectedTimeframe.value)) return
-
-  props.data.timeframes = [...timeframes.value, selectedTimeframe.value]
-  selectedTimeframe.value = ''
+  if (strategyStore.addTimeframe(props.id, selectedTimeframe.value)) {
+    selectedTimeframe.value = ''
+  }
 }
 
 function removeTimeframe(timeframe: string) {
-  props.data.timeframes = timeframes.value.filter((activeTimeframe) => activeTimeframe !== timeframe)
+  strategyStore.removeTimeframe(props.id, timeframe)
 }
 
 const contextMenuItems: ContextMenuItem[][] = [
@@ -100,8 +103,8 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
           <template v-else>{{ data.icon }}</template>
         </span>
         <div class="node-copy">
-          <strong>{{ data.title }}</strong>
-          <small>{{ data.subtitle }}</small>
+          <strong>{{ nodeTitle }}</strong>
+          <small>{{ nodeSubtitle }}</small>
         </div>
       </div>
       <div v-if="data.blockId === 'indicators'" class="indicator-container nodrag nopan">

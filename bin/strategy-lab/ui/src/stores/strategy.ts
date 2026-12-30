@@ -1,0 +1,188 @@
+import { computed, shallowRef, ref } from 'vue'
+import { defineStore } from 'pinia'
+import type { Edge, Node } from '@xyflow/vue'
+import {
+  blockLibrary,
+  timeframeOptions,
+  type BlockDefinition,
+  type IndicatorEntry,
+  type StrategyData,
+} from '../blocks'
+
+type StrategyFlowNode = Node<StrategyData, 'strategy'>
+
+function getRequiredBlock(blockId: string): BlockDefinition {
+  const block = blockLibrary.find((candidate) => candidate.blockId === blockId)
+  if (!block) throw new Error(`Block definition '${blockId}' is missing`)
+  return block
+}
+
+function createBlockData(block: BlockDefinition, value: string): StrategyData {
+  return {
+    blockId: block.blockId,
+    eyebrow: block.eyebrow,
+    title: block.title,
+    subtitle: block.subtitle,
+    icon: block.icon,
+    tag: block.tag,
+    value,
+    acceptsInput: block.acceptsInput,
+  }
+}
+
+function createInitialNodes(): StrategyFlowNode[] {
+  const datasetBlock = getRequiredBlock('dataset')
+  const timeframeBlock = getRequiredBlock('timeframe')
+  const indicatorsBlock = getRequiredBlock('indicators')
+
+  return [
+    {
+      id: 'price',
+      type: 'strategy',
+      position: { x: 80, y: 145 },
+      data: createBlockData(datasetBlock, '01'),
+    },
+    {
+      id: 'timeframe',
+      type: 'strategy',
+      position: { x: 370, y: 145 },
+      data: { ...createBlockData(timeframeBlock, '02'), timeframes: [] },
+    },
+    {
+      id: 'indicators',
+      type: 'strategy',
+      position: { x: 660, y: 145 },
+      data: { ...createBlockData(indicatorsBlock, '03'), indicators: [] },
+    },
+  ]
+}
+
+export const useStrategyStore = defineStore('strategy', () => {
+  const nodes = shallowRef<StrategyFlowNode[]>(createInitialNodes())
+  const edges = shallowRef<Edge[]>([])
+  const strategyName = ref('Untitled strategy')
+  const initialCapital = ref(10_000)
+  let nextNodeId = 4
+  let nextIndicatorId = 1
+
+  const selectedNode = computed(() => nodes.value.find((node) => node.selected))
+  const nodeCount = computed(() => String(nodes.value.length).padStart(2, '0'))
+
+  function canAddBlock(block: BlockDefinition) {
+    const instances = nodes.value.filter((node) => node.data.blockId === block.blockId).length
+    return instances < (block.maxInstances ?? Number.POSITIVE_INFINITY)
+  }
+
+  function addBlock(block: BlockDefinition, datasetId = '') {
+    if (!canAddBlock(block)) return
+
+    const index = nextNodeId++
+    const data = createBlockData(block, String(index).padStart(2, '0'))
+    if (block.blockId === 'dataset') data.datasetId = datasetId
+
+    nodes.value = [
+      ...nodes.value,
+      {
+        id: `block-${index}`,
+        type: 'strategy',
+        position: {
+          x: 370 + ((index - 2) % 3) * 290,
+          y: 145 + Math.floor((index - 2) / 3) * 180,
+        },
+        data,
+      },
+    ]
+  }
+
+  function updateNodeData(nodeId: string, update: Partial<StrategyData>) {
+    if (!nodes.value.some((node) => node.id === nodeId)) return
+    nodes.value = nodes.value.map((node) =>
+      node.id === nodeId ? { ...node, data: { ...node.data, ...update } } : node,
+    )
+  }
+
+  function setDataset(nodeId: string, datasetId: string) {
+    updateNodeData(nodeId, { datasetId })
+  }
+
+  function removeBlock(nodeId: string) {
+    nodes.value = nodes.value.filter((node) => node.id !== nodeId)
+    edges.value = edges.value.filter(
+      (edge) => edge.source !== nodeId && edge.target !== nodeId,
+    )
+  }
+
+  function addIndicator(nodeId: string, blockId: string) {
+    const choice = blockLibrary.find(
+      (block) => block.blockId === blockId && block.category === 'INDICATORS',
+    )
+    const node = nodes.value.find(
+      (candidate) => candidate.id === nodeId && candidate.data.blockId === 'indicators',
+    )
+    if (!choice || !node) return false
+
+    const indicator: IndicatorEntry = {
+      id: `${nodeId}-indicator-${nextIndicatorId++}`,
+      blockId: choice.blockId,
+      title: choice.title,
+      subtitle: choice.subtitle,
+      tag: choice.tag,
+    }
+    updateNodeData(nodeId, { indicators: [...(node.data.indicators ?? []), indicator] })
+    return true
+  }
+
+  function removeIndicator(nodeId: string, indicatorId: string) {
+    const node = nodes.value.find((candidate) => candidate.id === nodeId)
+    if (!node) return
+    updateNodeData(nodeId, {
+      indicators: (node.data.indicators ?? []).filter((indicator) => indicator.id !== indicatorId),
+    })
+  }
+
+  function addTimeframe(nodeId: string, timeframe: string) {
+    if (!timeframeOptions.some((option) => option === timeframe)) return false
+
+    const node = nodes.value.find(
+      (candidate) => candidate.id === nodeId && candidate.data.blockId === 'timeframe',
+    )
+    if (!node) return false
+
+    const timeframes = node.data.timeframes ?? []
+    if (timeframes.includes(timeframe)) return false
+    updateNodeData(nodeId, { timeframes: [...timeframes, timeframe] })
+    return true
+  }
+
+  function removeTimeframe(nodeId: string, timeframe: string) {
+    const node = nodes.value.find((candidate) => candidate.id === nodeId)
+    if (!node) return
+    updateNodeData(nodeId, {
+      timeframes: (node.data.timeframes ?? []).filter(
+        (activeTimeframe) => activeTimeframe !== timeframe,
+      ),
+    })
+  }
+
+  function setInitialCapital(value: number) {
+    if (Number.isFinite(value) && value >= 0) initialCapital.value = value
+  }
+
+  return {
+    nodes,
+    edges,
+    strategyName,
+    initialCapital,
+    selectedNode,
+    nodeCount,
+    canAddBlock,
+    addBlock,
+    setDataset,
+    removeBlock,
+    addIndicator,
+    removeIndicator,
+    addTimeframe,
+    removeTimeframe,
+    setInitialCapital,
+  }
+})

@@ -1,31 +1,23 @@
 <script setup lang="ts">
 import { computed, markRaw, onMounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
 import {
   Background,
   Controls,
   MiniMap,
   VueFlow,
-  type Edge,
   type Node,
   type VueFlowInstance,
 } from '@xyflow/vue'
 import { blockLibrary, type BlockDefinition, type StrategyData } from './blocks'
 import StrategyNode from './components/StrategyNode.vue'
+import { useDatasetsStore } from './stores/datasets'
+import { useStrategyStore } from './stores/strategy'
 
 type StrategyFlowNode = Node<StrategyData, 'strategy'>
 
-function getRequiredBlock(blockId: string): BlockDefinition {
-  const block = blockLibrary.find((candidate) => candidate.blockId === blockId)
-  if (!block) throw new Error(`Block definition '${blockId}' is missing`)
-  return block
-}
-
-const datasetBlock = getRequiredBlock('dataset')
-const timeframeBlock = getRequiredBlock('timeframe')
-const indicatorsBlock = getRequiredBlock('indicators')
-
 const blockGroups = computed(() => {
-  const groups = new Map<string, BlockDefinition[]>()
+  const groups = new Map<string, typeof blockLibrary>()
   for (const block of blockLibrary) {
     const group = groups.get(block.category) ?? []
     group.push(block)
@@ -34,144 +26,66 @@ const blockGroups = computed(() => {
   return Array.from(groups, ([category, blocks]) => ({ category, blocks }))
 })
 
-function createBlockData(block: BlockDefinition, value: string): StrategyData {
-  return {
-    blockId: block.blockId,
-    eyebrow: block.eyebrow,
-    title: block.title,
-    subtitle: block.subtitle,
-    icon: block.icon,
-    tag: block.tag,
-    value,
-    acceptsInput: block.acceptsInput,
-  }
-}
-
-const nodes = ref<StrategyFlowNode[]>([
-  {
-    id: 'price',
-    type: 'strategy',
-    position: { x: 80, y: 145 },
-    data: createBlockData(datasetBlock, '01'),
-  },
-  {
-    id: 'timeframe',
-    type: 'strategy',
-    position: { x: 370, y: 145 },
-    data: { ...createBlockData(timeframeBlock, '02'), timeframes: [] },
-  },
-  {
-    id: 'indicators',
-    type: 'strategy',
-    position: { x: 660, y: 145 },
-    data: { ...createBlockData(indicatorsBlock, '03'), indicators: [] },
-  },
-])
-
-const edges = ref<Edge[]>([])
-
+const strategyStore = useStrategyStore()
+const datasetsStore = useDatasetsStore()
+const {
+  nodes,
+  edges,
+  selectedNode,
+  nodeCount,
+  strategyName,
+  initialCapital,
+} = storeToRefs(strategyStore)
+const {
+  datasets,
+  datasetMetadata,
+  isLoading: datasetsLoading,
+  error: datasetError,
+} = storeToRefs(datasetsStore)
 const nodeTypes = { strategy: markRaw(StrategyNode) }
-const selectedNode = computed(() => nodes.value.find((node) => node.selected))
-const nodeCount = computed(() => String(nodes.value.length).padStart(2, '0'))
-const datasets = ref<string[]>([])
-const datasetMetadata = ref<Record<string, DatasetMetadata>>({})
-const selectedDataset = ref('')
-const datasetsLoading = ref(true)
-const datasetError = ref('')
 const isBlockSidebarOpen = ref(true)
 const isStrategySettingsOpen = ref(false)
 const strategySettingsDialog = ref<HTMLDialogElement | null>(null)
-let nextNodeId = 4
+const selectedNodeTitle = computed(() => {
+  const node = selectedNode.value
+  if (!node) return ''
 
-type DatasetMetadata = {
-  name: string
-  symbol: string
-  granularity: string
-  source: string
-}
+  const datasetId = node.data.datasetId
+  const metadata = datasetId ? datasetMetadata.value[datasetId] : undefined
+  return node.data.blockId === 'dataset'
+    ? (metadata?.symbol ?? datasetId ?? node.data.title)
+    : node.data.title
+})
+const selectedNodeSubtitle = computed(() => {
+  const node = selectedNode.value
+  if (!node) return ''
 
-type DatasetCatalog = {
-  datasets: string[]
-  metadata: Record<string, DatasetMetadata>
-}
-
-async function loadDatasets() {
-  datasetsLoading.value = true
-  datasetError.value = ''
-
-  try {
-    const response = await fetch('/api/strategy-lab/engine/datasets')
-    if (!response.ok) throw new Error(`Dataset API returned ${response.status}`)
-
-    const catalog = (await response.json()) as DatasetCatalog
-    if (
-      !Array.isArray(catalog.datasets) ||
-      !catalog.datasets.every((dataset) => typeof dataset === 'string') ||
-      !catalog.metadata ||
-      typeof catalog.metadata !== 'object' ||
-      Array.isArray(catalog.metadata) ||
-      !Object.entries(catalog.metadata).every(
-        ([dataset, metadata]) =>
-          metadata !== null &&
-          typeof metadata === 'object' &&
-          metadata.name === dataset &&
-          typeof metadata.symbol === 'string' &&
-          metadata.symbol.trim().length > 0 &&
-          typeof metadata.granularity === 'string' &&
-          metadata.granularity.trim().length > 0 &&
-          typeof metadata.source === 'string' &&
-          metadata.source.trim().length > 0,
-      )
-    ) {
-      throw new Error('Dataset API returned an invalid catalog')
-    }
-
-    datasets.value = catalog.datasets
-    datasetMetadata.value = catalog.metadata
-    selectedDataset.value = catalog.datasets[0] ?? ''
-  } catch (error) {
-    datasetError.value = error instanceof Error ? error.message : 'Unable to load datasets'
-  } finally {
-    datasetsLoading.value = false
-  }
-}
-
-function getDatasetBlockContent() {
-  const dataset = selectedDataset.value
-  if (dataset) {
-    const metadata = datasetMetadata.value[dataset]
-    return {
-      title: metadata?.symbol ?? dataset,
-      subtitle: metadata ? `${metadata.granularity} · ${metadata.source}` : datasetBlock.subtitle,
-    }
-  }
-
-  if (datasetsLoading.value) {
-    return { title: 'Loading datasets…', subtitle: 'Loading available market data' }
-  }
-  if (datasetError.value) {
-    return { title: 'Dataset unavailable', subtitle: 'Unable to load the dataset catalog' }
-  }
-  return { title: 'No datasets available', subtitle: 'No market data to select' }
-}
-
-function syncDatasetBlocks() {
-  const content = getDatasetBlockContent()
-  nodes.value = nodes.value.map((node) =>
-    node.data.blockId === datasetBlock.blockId
-      ? { ...node, data: { ...node.data, ...content } }
-      : node,
-  )
-}
-
-watch(
-  [selectedDataset, datasetMetadata, datasetsLoading, datasetError],
-  syncDatasetBlocks,
-  { immediate: true },
+  const datasetId = node.data.datasetId
+  const metadata = datasetId ? datasetMetadata.value[datasetId] : undefined
+  return metadata
+    ? `${metadata.granularity} · ${metadata.source}`
+    : node.data.subtitle
+})
+const formattedInitialCapital = computed(() =>
+  initialCapital.value.toLocaleString('en-US'),
 )
 
+async function initializeDatasets() {
+  await datasetsStore.loadDatasets()
+
+  const datasetNode = strategyStore.nodes.find((node) => node.data.blockId === 'dataset')
+  if (!datasetNode) return
+
+  const currentDataset = datasetNode.data.datasetId
+  const nextDataset = currentDataset && datasetsStore.datasets.includes(currentDataset)
+    ? currentDataset
+    : (datasetsStore.datasets[0] ?? '')
+
+  if (nextDataset !== currentDataset) strategyStore.setDataset(datasetNode.id, nextDataset)
+}
+
 onMounted(() => {
-  void loadDatasets()
+  void initializeDatasets()
 })
 
 watch(isStrategySettingsOpen, (isOpen) => {
@@ -186,36 +100,33 @@ function closeStrategySettings() {
   isStrategySettingsOpen.value = false
 }
 
-function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
-  void flow.fitView()
+function updateSelectedDataset(event: Event) {
+  const node = selectedNode.value
+  if (!node) return
+
+  strategyStore.setDataset(node.id, (event.target as HTMLSelectElement).value)
 }
 
 function addBlock(block: BlockDefinition) {
-  if (!canAddBlock(block)) return
-
-  const index = nextNodeId++
-  const datasetContent =
-    block.blockId === datasetBlock.blockId ? getDatasetBlockContent() : undefined
-  nodes.value = [
-    ...nodes.value,
-    {
-      id: `block-${index}`,
-      type: 'strategy',
-      position: {
-        x: 370 + ((index - 2) % 3) * 290,
-        y: 145 + Math.floor((index - 2) / 3) * 180,
-      },
-      data: {
-        ...createBlockData(block, String(index).padStart(2, '0')),
-        ...datasetContent,
-      },
-    },
-  ]
+  const datasetId = block.blockId === 'dataset' ? (datasets.value[0] ?? '') : ''
+  strategyStore.addBlock(block, datasetId)
 }
 
-function canAddBlock(block: BlockDefinition) {
-  const instances = nodes.value.filter((node) => node.data.blockId === block.blockId).length
-  return instances < (block.maxInstances ?? Number.POSITIVE_INFINITY)
+function updateInitialCapital(event: Event) {
+  const input = event.target as HTMLInputElement
+  const rawValue = input.value.replaceAll(',', '').trim()
+  const value = Number(rawValue)
+
+  if (!rawValue || !Number.isFinite(value) || value < 0) {
+    input.value = formattedInitialCapital.value
+    return
+  }
+
+  strategyStore.setInitialCapital(value)
+}
+
+function fitLoadedLayout(flow: VueFlowInstance<StrategyFlowNode>) {
+  void flow.fitView()
 }
 </script>
 
@@ -231,7 +142,7 @@ function canAddBlock(block: BlockDefinition) {
       <div class="breadcrumb">
         <span>Workspace</span>
         <span class="breadcrumb-slash">/</span>
-        <strong>Untitled strategy</strong>
+        <strong>{{ strategyName }}</strong>
         <button
           class="strategy-settings-button"
           type="button"
@@ -297,7 +208,7 @@ function canAddBlock(block: BlockDefinition) {
             :key="block.blockId"
             class="library-block"
             type="button"
-            :disabled="!canAddBlock(block)"
+            :disabled="!strategyStore.canAddBlock(block)"
             @click="addBlock(block)"
           >
             <span class="block-icon" :class="block.iconClass">
@@ -397,20 +308,21 @@ function canAddBlock(block: BlockDefinition) {
             </svg>
             <template v-else>{{ selectedNode.data.icon }}</template>
           </span>
-          <div><small>{{ selectedNode.data.eyebrow }}</small><strong>{{ selectedNode.data.title }}</strong></div>
+          <div><small>{{ selectedNode.data.eyebrow }}</small><strong>{{ selectedNodeTitle }}</strong></div>
         </div>
         <div class="settings-section">
           <label class="field-label" for="block-name">Block name</label>
-          <input id="block-name" class="text-input" :value="selectedNode.data.title" readonly />
+          <input id="block-name" class="text-input" :value="selectedNodeTitle" readonly />
           <label class="field-label field-label-spaced" for="block-description">Description</label>
-          <textarea id="block-description" class="text-input text-area" :value="selectedNode.data.subtitle" readonly></textarea>
+          <textarea id="block-description" class="text-input text-area" :value="selectedNodeSubtitle" readonly></textarea>
           <template v-if="selectedNode.data.tag === 'DATASET'">
             <label class="field-label field-label-spaced" for="dataset">Dataset</label>
             <select
               id="dataset"
-              v-model="selectedDataset"
+              :value="selectedNode.data.datasetId ?? ''"
               class="select-input"
               :disabled="datasetsLoading || datasets.length === 0"
+              @change="updateSelectedDataset"
             >
               <option v-for="dataset in datasets" :key="dataset" :value="dataset">{{ dataset }}</option>
             </select>
@@ -455,14 +367,14 @@ function canAddBlock(block: BlockDefinition) {
       </div>
       <div class="strategy-summary">
         <div class="summary-icon">⌘</div>
-        <div><strong>New strategy</strong><small>Not connected to a backtest</small></div>
+        <div><strong>{{ strategyName }}</strong><small>Not connected to a backtest</small></div>
       </div>
       <div class="settings-section">
         <label class="field-label" for="strategy-name">Strategy name</label>
-        <input id="strategy-name" class="text-input" value="Untitled strategy" />
+        <input id="strategy-name" v-model="strategyName" class="text-input" />
 
         <label class="field-label field-label-spaced" for="capital">Initial capital</label>
-        <div class="input-with-suffix"><span class="currency-prefix">$</span><input id="capital" value="10,000" /><span class="currency-suffix">USD</span></div>
+        <div class="input-with-suffix"><span class="currency-prefix">$</span><input id="capital" :value="formattedInitialCapital" inputmode="decimal" @change="updateInitialCapital" /><span class="currency-suffix">USD</span></div>
       </div>
     </dialog>
   </div>

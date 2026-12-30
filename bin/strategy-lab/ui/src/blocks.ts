@@ -7,6 +7,7 @@ export type StrategyData = {
   tag: string
   value: string
   acceptsInput: boolean
+  datasetId?: string
   indicators?: IndicatorEntry[]
   timeframes?: string[]
 }
