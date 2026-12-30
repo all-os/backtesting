@@ -1,7 +1,7 @@
 use sqlx::{Connection, Executor, PgConnection, postgres::PgConnectOptions};
 
 const DATABASE_NAME: &str = "backtest";
-const DATA_SCHEMA_NAME: &str = "indicator_lab";
+const SCHEMA_NAME: &str = "indicator_lab";
 const LEGACY_SCHEMA_NAME: &str = "indicators";
 const APPLICATION_ROLE: &str = "indicators_app";
 
@@ -98,26 +98,8 @@ pub async fn provision() -> Result<(), Box<dyn std::error::Error>> {
     .await
     .map_err(|_| "timed out connecting to the backtest database")?
     .map_err(|error| format!("could not connect to the backtest database: {error}"))?;
-    let data_schema_sql: String =
-        sqlx::query_scalar("SELECT format('CREATE SCHEMA IF NOT EXISTS %I', $1)")
-            .bind(DATA_SCHEMA_NAME)
-            .fetch_one(&mut target_connection)
-            .await?;
-    target_connection.execute(data_schema_sql.as_str()).await?;
-
-    let data_schema_grant_sql: String =
-        sqlx::query_scalar("SELECT format('GRANT USAGE, CREATE ON SCHEMA %I TO %I', $1, $2)")
-            .bind(DATA_SCHEMA_NAME)
-            .bind(APPLICATION_ROLE)
-            .fetch_one(&mut target_connection)
-            .await?;
-    target_connection
-        .execute(data_schema_grant_sql.as_str())
-        .await?;
-
-    target_connection
-        .execute("GRANT USAGE ON SCHEMA public TO indicators_app")
-        .await?;
+    ensure_indicator_lab_schema(&mut target_connection).await?;
+    grant_migration_history_access(&mut target_connection).await?;
 
     move_migration_history(&mut target_connection).await?;
     ensure_migration_history_table(&mut target_connection).await?;
@@ -132,14 +114,50 @@ pub async fn provision() -> Result<(), Box<dyn std::error::Error>> {
     )
     .bind(APPLICATION_ROLE)
     .bind(DATABASE_NAME)
-    .bind(DATA_SCHEMA_NAME)
+    .bind(SCHEMA_NAME)
     .fetch_one(&mut target_connection)
     .await?;
     target_connection.execute(search_path_sql.as_str()).await?;
 
     eprintln!(
-        "[indicators-service] data schema {DATA_SCHEMA_NAME} and application role {APPLICATION_ROLE} are provisioned in database {DATABASE_NAME}; SQLx migration history is stored in public"
+        "[indicators-service] data schema {SCHEMA_NAME} and application role {APPLICATION_ROLE} are provisioned in database {DATABASE_NAME}; SQLx migration history is stored in public"
     );
+    Ok(())
+}
+
+async fn ensure_indicator_lab_schema(
+    connection: &mut PgConnection,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let create_schema_sql: String =
+        sqlx::query_scalar("SELECT format('CREATE SCHEMA IF NOT EXISTS %I', $1)")
+            .bind(SCHEMA_NAME)
+            .fetch_one(&mut *connection)
+            .await?;
+    connection.execute(create_schema_sql.as_str()).await?;
+
+    // This schema is shared with the Indicator Lab user service, so grant
+    // access without changing its owner.
+    let grant_sql: String =
+        sqlx::query_scalar("SELECT format('GRANT USAGE, CREATE ON SCHEMA %I TO %I', $1, $2)")
+            .bind(SCHEMA_NAME)
+            .bind(APPLICATION_ROLE)
+            .fetch_one(&mut *connection)
+            .await?;
+    connection.execute(grant_sql.as_str()).await?;
+    Ok(())
+}
+
+async fn grant_migration_history_access(
+    connection: &mut PgConnection,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // SQLx stores this service's migration history in public so it cannot
+    // collide with the user service's history in indicator_lab.
+    let grant_sql: String =
+        sqlx::query_scalar("SELECT format('GRANT USAGE, CREATE ON SCHEMA public TO %I', $1)")
+            .bind(APPLICATION_ROLE)
+            .fetch_one(&mut *connection)
+            .await?;
+    connection.execute(grant_sql.as_str()).await?;
     Ok(())
 }
 

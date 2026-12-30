@@ -36,10 +36,12 @@ The service applies its versioned migrations on startup, moving an existing
 existing migration checksums, startup creates `indicators` temporarily for the
 legacy migration and removes it afterward when empty. SQLx migration history is
 kept in `public`, separate from the user service's history in `indicator_lab`;
-existing indicators history is moved there during bootstrap. If both catalog
-tables exist, bootstrap merges rows only when it can do so without losing or
-ambiguously collapsing data. `INDICATORS_DATABASE_URL` can override the default
-app connection.
+existing indicators history is moved there during bootstrap. The app role has
+`CREATE` on `public` so SQLx can maintain its migration-history table there; the
+catalog itself remains in `indicator_lab`. If both catalog tables exist,
+bootstrap merges rows only when it can do so without losing or ambiguously
+collapsing data. `INDICATORS_DATABASE_URL` can override the default app
+connection.
 `INDICATORS_COMPILER_URL` configures the compiler endpoint; it defaults to
 `http://127.0.0.1:4174/api/compile`.
 
