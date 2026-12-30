@@ -32,5 +32,12 @@ export default defineConfig({
     port: 5174,
     strictPort: true,
     allowedHosts: ['strategy.localhost'],
+    proxy: {
+      // Keep direct :5174 development requests on the dev gateway API routes.
+      '/api': {
+        target: 'http://strategy.localhost',
+        changeOrigin: true,
+      },
+    },
   },
 })
