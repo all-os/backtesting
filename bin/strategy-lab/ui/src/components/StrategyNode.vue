@@ -100,6 +100,10 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
             <path d="M3 5v14a9 3 0 0 0 18 0V5" />
             <path d="M3 12a9 3 0 0 0 18 0" />
           </svg>
+          <svg v-else-if="data.icon === '◷'" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3 2" />
+          </svg>
           <template v-else>{{ data.icon }}</template>
         </span>
         <div class="node-copy">
@@ -181,7 +185,12 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
         </div>
         <div v-if="timeframes.length" class="timeframe-list">
           <div v-for="timeframe in timeframes" :key="timeframe" class="timeframe-row">
-            <span class="timeframe-row-icon">◷</span>
+            <span class="timeframe-row-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3 2" />
+              </svg>
+            </span>
             <strong>{{ timeframe }}</strong>
             <button
               class="indicator-remove nodrag nopan"
@@ -250,7 +259,7 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .node-type { color: #858a91; font-size: 8px; font-weight: 700; letter-spacing: .9px; }
 .node-number { color: #62676e; font-size: 8px; font-variant-numeric: tabular-nums; }
 .node-main { display: flex; align-items: center; gap: 10px; padding-bottom: 11px; }
-.node-icon { display: grid; width: 34px; height: 34px; flex: 0 0 auto; place-items: center; border: 1px solid #41454b; border-radius: 6px; background: #25282c; color: #d2d5d9; font-size: 18px; }
+.node-icon { display: flex; width: 34px; height: 34px; flex: 0 0 auto; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid #41454b; border-radius: 6px; background: #25282c; color: #d2d5d9; font-size: 18px; line-height: 1; text-align: center; }
 .node-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 .node-copy { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
 .node-copy strong { overflow: hidden; color: #e0e2e5; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
@@ -275,7 +284,8 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .indicator-remove:hover { background: #34373c; color: #e0e2e5; }
 .timeframe-list { display: flex; flex-direction: column; gap: 5px; }
 .timeframe-row { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px; border: 1px solid #30343a; border-radius: 5px; background: #202226; }
-.timeframe-row-icon { display: grid; width: 20px; height: 20px; flex: 0 0 auto; place-items: center; border: 1px solid #41454b; border-radius: 4px; color: #c4c7cb; font-size: 12px; }
+.timeframe-row-icon { display: flex; width: 20px; height: 20px; flex: 0 0 auto; align-self: center; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid #41454b; border-radius: 4px; color: #c4c7cb; font-size: 12px; line-height: 1; text-align: center; }
+.timeframe-row-icon svg { display: block; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
 .timeframe-row strong { flex: 1; color: #d7d9dc; font-size: 9px; font-weight: 560; }
 .indicator-empty { margin: 0 0 8px; color: #777b82; font-size: 8px; line-height: 1.45; }
 .indicator-add { display: flex; gap: 5px; margin-top: 8px; }
