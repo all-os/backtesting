@@ -348,7 +348,7 @@ function fitView() {
   --fib-13: 13px;
   --fib-21: 21px;
   --fib-34: 34px;
-  --fib-55: 55px;
+  --fib-55: 44px;
   --layout-rail: 55px;
   --layout-panel: 233px;
   --layout-canvas-min: 377px;
