@@ -1,0 +1,8 @@
+@import "tailwindcss";
+@import "@nuxt/ui";
+@import "../../../../shared/theme/typography.css";
+@import "./theme.css";
+
+:root {
+  --panel-header-height: 40px;
+}

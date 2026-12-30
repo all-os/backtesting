@@ -1,0 +1,573 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Indicator Agent · Timeline</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #0c0e12;
+        color: #e8ebf1;
+        font-synthesis: none;
+        --panel: #12151b;
+        --border: #262b34;
+        --muted: #858d9b;
+      }
+
+      * { box-sizing: border-box; }
+      body { margin: 0; min-width: 720px; background: #0c0e12; }
+      button { font: inherit; }
+      .shell {  margin: auto; padding: 1rem 1rem 1rem; }
+      .topbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; }
+      .eyebrow { color: #93a0b3; font: 600 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .14em; text-transform: uppercase; }
+      h1 { margin: 8px 0 7px; font-size: clamp(24px, 3vw, 34px); font-weight: 620; letter-spacing: -.04em; }
+      .session-id { color: var(--muted); font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .connection { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 999px; padding: 8px 12px; color: #aab2c0; font-size: 12px; }
+      .summary { display: grid; grid-template-columns: repeat(4, minmax(120px, 1fr)); gap: 1px; margin: 1.5rem 0; background: var(--border); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; }
+      .metric { padding: 1rem; background: var(--panel); min-height: 5.5rem; }
+      .metric-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .09em; }
+      .metric-value { margin-top: 8px; font-size: 17px; font-weight: 570; font-variant-numeric: tabular-nums; }
+      .toolbar { display: flex; align-items: center; justify-content: space-between; margin: 0 0 1rem; }
+      .section-title { font-size: 13px; font-weight: 600; }
+      .toolbar-right { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; }
+      .fit-button { border: 1px solid var(--border); color: #c6ccd6; background: var(--panel); border-radius: 7px; padding: .65rem 1rem; cursor: pointer; }
+      .fit-button:hover { border-color: #485261; background: #1a1e26; }
+      .workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; align-items: start; }
+      .timeline-card, .detail-card { border: 1px solid var(--border); border-radius: 11px; background: var(--panel); overflow: hidden; }
+      .timeline-scroll { overflow: auto; max-height: min(72vh, 820px); scrollbar-color: #424a57 #15181e; }
+      .timeline-inner { min-width: 100%; width: max-content; }
+      .axis-row, .lane-row { display: grid; grid-template-columns: 220px var(--plot-width); }
+      .axis-row { position: sticky; top: 0; z-index: 4; height: 3.5rem; background: #15181e; border-bottom: 1px solid var(--border); }
+      .axis-label { position: sticky; left: 0; z-index: 5; display: flex; align-items: center; padding: 0 1rem; color: var(--muted); font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; background: #15181e; border-right: 1px solid var(--border); }
+      .axis-plot { position: relative; height: 100%; }
+      .tick { position: absolute; top: 0; height: 100%; border-left: 1px solid #252a33; color: #7f8794; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 7px 0 0 6px; }
+      .lane-row { min-height: 4rem; border-top: 1px solid #1e2229; }
+      .lane-label { position: sticky; left: 0; z-index: 2; display: flex; align-items: center; gap: .75rem; padding: 0 1rem; color: #c0c6d0; background: #12151b; border-right: 1px solid var(--border); font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
+      .lane-label::before { content: ""; width: 5px; height: 5px; flex: 0 0 5px; border-radius: 2px; background: #687486; }
+      .lane-plot { position: relative; min-height: 4rem; background-image: linear-gradient(to right, #20242c 1px, transparent 1px); background-size: var(--tick-width) 100%; }
+      .bar { position: absolute; height: 1rem; min-width: 4px; padding: 0 .5rem; overflow: hidden; border: 1px solid transparent; border-radius: 4px; color: #07120f; font: 600 9px/14px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; cursor: pointer; transition: filter .12s, transform .12s; }
+      .bar:hover { filter: brightness(1.2); transform: scaleY(1.15); z-index: 3; }
+      .bar.neutral { background: #788599; color: #0d1118; }
+      .bar.marker { width: 9px !important; height: 9px; min-width: 9px; padding: 0; border-radius: 2px; transform: translateX(-4px) rotate(45deg); }
+      .bar.marker:hover { transform: translateX(-4px) rotate(45deg) scale(1.2); }
+      .empty { padding: 3rem 1rem; text-align: center; color: var(--muted); font-size: 13px; }
+      .detail-card { position: fixed; z-index: 20; right: 1rem; bottom: 1rem; display: flex; flex-direction: column; width: min(440px, calc(100vw - 2rem)); max-height: min(76vh, 720px); box-shadow: 0 18px 56px #0009, 0 0 0 1px #ffffff08; }
+      .detail-card[hidden] { display: none; }
+      .detail-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem; border-bottom: 1px solid var(--border); font-size: 13px; font-weight: 600; }
+      .detail-close { display: grid; place-items: center; width: 2rem; height: 2rem; padding: 0; border: 1px solid var(--border); border-radius: 6px; color: #aab2c0; background: #1a1e26; cursor: pointer; }
+      .detail-close:hover { color: #fff; border-color: #485261; }
+      .detail-body { overflow: auto; padding: 1rem; color: #b7bfcc; font-size: 13px; line-height: 1.6; }
+      .detail-placeholder { color: #727b8a; }
+      .detail-item { margin-bottom: 1rem; }
+      .detail-key { display: block; margin-bottom: 4px; color: #7e8897; font: 10px ui-monospace, SFMono-Regular, Menlo, monospace; text-transform: uppercase; letter-spacing: .08em; }
+      .detail-value { overflow-wrap: anywhere; white-space: pre-wrap; }
+      pre.detail-value { max-height: 260px; overflow: auto; padding: 9px; margin: 5px 0 0; background: #0d1015; border: 1px solid var(--border); border-radius: 6px; font: 10px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .footer { margin-top: 1rem; color: #68717f; font-size: 10px; }
+      @media (max-width: 1050px) {
+        .workspace { grid-template-columns: 1fr; }
+        .summary { grid-template-columns: repeat(2, 1fr); }
+      }
+      @media (max-width: 760px) {
+        body { min-width: 360px; }
+        .shell { padding: 1rem; }
+        .topbar { align-items: flex-start; }
+        .connection { padding: .6rem .75rem; }
+        .summary { gap: 1px; }
+        .metric { padding: 1rem; }
+        .axis-row, .lane-row { grid-template-columns: 170px var(--plot-width); }
+        .lane-label { padding: 0 .75rem; font-size: 10px; }
+        .toolbar { align-items: flex-start; gap: 1rem; flex-direction: column; }
+        .toolbar-right { flex-wrap: wrap; }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar">
+        <div>
+          <div class="eyebrow">Indicator Agent / Observability</div>
+          <h1>Session timeline</h1>
+          <div class="session-id" id="session-id">Loading saved session…</div>
+        </div>
+        <div class="connection">Local view</div>
+      </header>
+
+      <section class="summary" aria-label="Session summary">
+        <div class="metric"><div class="metric-label">Status</div><div class="metric-value" id="status">Loading</div></div>
+        <div class="metric"><div class="metric-label">Elapsed time</div><div class="metric-value" id="elapsed">—</div></div>
+        <div class="metric"><div class="metric-label">Events</div><div class="metric-value" id="event-count">0</div></div>
+        <div class="metric"><div class="metric-label">Recorded stages</div><div class="metric-value" id="stage-count">0</div></div>
+      </section>
+
+      <div class="toolbar">
+        <div class="section-title">Event timeline</div>
+        <div class="toolbar-right"><span id="axis-duration">Relative scale</span><button class="fit-button" id="session-file-button" type="button">Open session.json</button><input id="session-file" type="file" accept=".json,application/json" hidden /><button class="fit-button" id="fit-button" type="button">Fit</button></div>
+      </div>
+
+      <section class="workspace">
+        <div class="timeline-card">
+          <div class="timeline-scroll" id="timeline-scroll">
+            <div class="timeline-inner" id="timeline">
+              <div class="empty">Loading saved session events…</div>
+            </div>
+          </div>
+        </div>
+        <aside class="detail-card" id="detail-card" aria-label="Event details" hidden>
+          <div class="detail-head">
+            <span>Event details</span>
+            <button class="detail-close" id="detail-close" type="button" aria-label="Close details">×</button>
+          </div>
+          <div class="detail-body" id="details" aria-live="polite"><div class="detail-placeholder">Select a span or marker to inspect its data.</div></div>
+        </aside>
+      </section>
+      <div class="footer" id="footer">This timeline shows data saved when the session ended.</div>
+    </main>
+
+    <script id="session-snapshot" type="application/json"></script>
+    <script>
+      (() => {
+        const timelineScroll = document.getElementById("timeline-scroll");
+        const details = document.getElementById("details");
+        const detailCard = document.getElementById("detail-card");
+        const sessionFile = document.getElementById("session-file");
+        const envelopeFields = new Set(["sequence", "timestamp_unix_ms", "stage", "event"]);
+        const state = {
+          session: null,
+          events: [],
+          startedAt: null,
+          finishedAt: null,
+          status: null,
+          sessionId: null,
+          selected: null
+        };
+        const html = (tag, className, text) => {
+          const element = document.createElement(tag);
+          if (className) element.className = className;
+          if (text !== undefined) element.textContent = text;
+          return element;
+        };
+
+        const isObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+        const firstValue = (object, keys) => {
+          for (const key of keys) {
+            if (object?.[key] !== undefined && object[key] !== null && object[key] !== "") return [key, object[key]];
+          }
+          return [null, null];
+        };
+
+        function label(value, fallback) {
+          if (value === undefined || value === null || value === "") return fallback;
+          if (typeof value === "string") return value;
+          if (typeof value === "object") return JSON.stringify(value);
+          return String(value);
+        }
+
+        function timestampValue(value, field = "") {
+          if (typeof value === "number" && Number.isFinite(value)) {
+            return field.endsWith("_ms") || Math.abs(value) >= 100_000_000_000 ? value : value * 1000;
+          }
+          if (typeof value !== "string" || value.trim() === "") return null;
+          const numeric = Number(value);
+          if (Number.isFinite(numeric)) {
+            return field.endsWith("_ms") || Math.abs(numeric) >= 100_000_000_000 ? numeric : numeric * 1000;
+          }
+          const parsed = Date.parse(value);
+          return Number.isFinite(parsed) ? parsed : null;
+        }
+
+        function firstTimestamp(object, keys) {
+          const [key, value] = firstValue(object, keys);
+          return key === null ? null : timestampValue(value, key);
+        }
+
+        function durationValue(value, field = "") {
+          if (typeof value === "number" && Number.isFinite(value)) {
+            return field.includes("seconds") ? value * 1000 : Math.max(0, value);
+          }
+          if (typeof value !== "string" || value.trim() === "") return null;
+          const match = value.trim().match(/^([0-9]+(?:\.[0-9]+)?)\s*(ms|milliseconds?|s|seconds?|m|minutes?)?$/i);
+          if (!match) return null;
+          const amount = Number(match[1]);
+          const unit = (match[2] ?? "").toLowerCase();
+          if (unit.startsWith("s") || field.includes("seconds")) return amount * 1000;
+          if (unit === "m" || unit.startsWith("minute")) return amount * 60_000;
+          return Math.max(0, amount);
+        }
+
+        function firstDuration(object) {
+          for (const key of ["elapsed_ms", "duration_ms", "elapsed_seconds", "duration_seconds", "elapsed", "duration"]) {
+            if (object?.[key] === undefined || object[key] === null) continue;
+            const duration = durationValue(object[key], key);
+            if (duration !== null) return duration;
+          }
+          return null;
+        }
+
+        function eventRecords(session) {
+          if (Array.isArray(session)) return session;
+          const containers = [session, session?.session, session?.data].filter(isObject);
+          for (const container of containers) {
+            for (const key of ["events", "logs", "records", "entries"]) {
+              const candidate = container[key];
+              if (Array.isArray(candidate)) return candidate;
+              if (isObject(candidate)) {
+                return Object.entries(candidate).map(([name, value]) =>
+                  isObject(value) ? { event: name, ...value } : { event: name, value }
+                );
+              }
+            }
+          }
+          if (isObject(session) && ["event", "type", "action", "message", "name"].some(key => session[key] != null)) {
+            return [session];
+          }
+          if (isObject(session)) return [{ stage: "session", event: "session data", data: session }];
+          return session == null ? [] : [{ stage: "session", event: "session data", value: session }];
+        }
+
+        function normalizeSession(input) {
+          if (input === null || input === undefined) throw new Error("The JSON file is empty.");
+          const session = input;
+          const metadata = isObject(session)
+            ? { ...session, ...(isObject(session.session) ? session.session : {}) }
+            : {};
+          const records = eventRecords(session);
+          const rawEvents = records.map((value, index) => {
+            const outer = isObject(value) ? value : { value };
+            const raw = isObject(outer.data) ? { ...outer.data, ...outer } : outer;
+            const [sequenceKey, sequenceValue] = firstValue(raw, ["sequence", "index", "order"]);
+            const sequence = Number(sequenceValue);
+            const [, eventValue] = firstValue(raw, ["event", "type", "action", "name", "message"]);
+            const [, stageValue] = firstValue(raw, ["stage", "source", "logger", "agent", "subsystem", "category"]);
+            const ordinaryTimestamp = firstTimestamp(raw, [
+              "timestamp_unix_ms", "timestamp_ms", "timestamp", "time", "ts", "at"
+            ]);
+            const explicitStart = firstTimestamp(raw, [
+              "start_unix_ms", "started_at_unix_ms", "start_time", "started_at", "start"
+            ]);
+            const explicitEnd = firstTimestamp(raw, [
+              "end_unix_ms", "finished_at_unix_ms", "end_time", "finished_at", "end"
+            ]);
+            const explicitDuration = firstDuration(raw);
+            const duration = explicitDuration ??
+              (explicitStart !== null && explicitEnd !== null ? Math.max(0, explicitEnd - explicitStart) : null);
+            const timestamp = explicitEnd ?? ordinaryTimestamp ??
+              (explicitStart !== null && duration !== null ? explicitStart + duration : explicitStart);
+            const phase = label(raw.phase, "").toLowerCase();
+            const spanId = raw.span_id == null ? null : label(raw.span_id, "");
+            return {
+              id: index,
+              sequence: sequenceKey !== null && Number.isFinite(sequence) ? sequence : index,
+              stage: label(stageValue, "Events"),
+              name: label(eventValue, isObject(value) ? "Event" : label(value, "Event")),
+              timestamp,
+              startMs: explicitStart ?? (timestamp !== null && duration !== null ? timestamp - duration : timestamp),
+              endMs: explicitEnd ?? timestamp,
+              duration,
+              phase,
+              spanId,
+              raw
+            };
+          });
+
+          const declaredStart = firstTimestamp(metadata, [
+            "started_at_unix_ms", "start_unix_ms", "started_at", "start_time"
+          ]);
+          const earliestEvent = rawEvents.reduce((earliest, event) => {
+            const value = event.startMs ?? event.timestamp;
+            return value === null ? earliest : earliest === null ? value : Math.min(earliest, value);
+          }, null);
+          const startedAt = declaredStart ?? earliestEvent ?? Date.now();
+          for (let index = 0; index < rawEvents.length; index++) {
+            const event = rawEvents[index];
+            if (event.timestamp === null) event.timestamp = startedAt + index;
+            if (event.startMs === null) {
+              event.startMs = event.duration === null ? event.timestamp : event.timestamp - event.duration;
+            }
+            if (event.endMs === null) event.endMs = event.timestamp;
+          }
+          const finishedAt = firstTimestamp(metadata, [
+            "finished_at_unix_ms", "end_unix_ms", "finished_at", "end_time"
+          ]);
+          const [idKey, idValue] = firstValue(metadata, ["session_id", "id", "uuid"]);
+          const [statusKey, statusValue] = firstValue(metadata, ["status", "state"]);
+          return {
+            session,
+            events: rawEvents,
+            startedAt,
+            finishedAt,
+            sessionId: idKey === null ? null : label(idValue, null),
+            status: statusKey === null ? null : label(statusValue, null)
+          };
+        }
+
+        function makeSpans() {
+          const events = [...state.events].sort((a, b) => a.sequence - b.sequence || a.id - b.id);
+          const open = new Map();
+          const spans = [];
+          const addEvent = event => {
+            const startMs = event.startMs ?? event.timestamp;
+            const endMs = event.endMs ?? event.timestamp;
+            const duration = event.duration ?? Math.max(0, endMs - startMs);
+            spans.push({
+              id: event.id,
+              stage: event.stage,
+              startMs,
+              endMs: Math.max(startMs, endMs),
+              duration,
+              event,
+              startEvent: null,
+              endEvent: null,
+              marker: duration === null || duration <= 0
+            });
+          };
+
+          for (const event of events) {
+            if (event.spanId !== null && event.phase === "start") {
+              const queue = open.get(event.spanId) ?? [];
+              queue.push(event);
+              open.set(event.spanId, queue);
+              continue;
+            }
+            if (event.spanId !== null && event.phase === "end") {
+              const queue = open.get(event.spanId);
+              const startEvent = queue?.shift();
+              if (startEvent) {
+                const startMs = startEvent.timestamp;
+                const endMs = event.timestamp;
+                spans.push({
+                  id: event.id,
+                  stage: event.stage || startEvent.stage,
+                  startMs: Math.min(startMs, endMs),
+                  endMs: Math.max(startMs, endMs),
+                  duration: Math.abs(endMs - startMs),
+                  event,
+                  startEvent,
+                  endEvent: event,
+                  marker: endMs === startMs
+                });
+                continue;
+              }
+            }
+            addEvent(event);
+          }
+
+          for (const queue of open.values()) {
+            for (const event of queue) {
+              const endMs = Math.max(state.finishedAt ?? event.timestamp, event.timestamp + 1);
+              spans.push({
+                id: event.id,
+                stage: event.stage,
+                startMs: event.timestamp,
+                endMs,
+                duration: endMs - event.timestamp,
+                event,
+                startEvent: event,
+                endEvent: null,
+                marker: false
+              });
+            }
+          }
+          return spans;
+        }
+
+        function formatTimestamp(value) {
+          if (!Number.isFinite(value)) return "—";
+          return new Date(value).toLocaleString();
+        }
+
+        function valueText(value) {
+          if (typeof value === "string") return value;
+          if (value === undefined) return "";
+          const serialized = JSON.stringify(value, null, 2);
+          return serialized === undefined ? String(value) : serialized;
+        }
+
+        function showDetails(span) {
+          state.selected = span;
+          detailCard.hidden = false;
+          details.replaceChildren();
+          const values = [
+            ["Stage", span.stage],
+            ["Event", span.event.name],
+            ["Start", formatTimestamp(span.startMs)],
+            ["End", formatTimestamp(span.endMs)],
+            ["Duration", span.marker ? "Point event" : formatDuration(Math.max(0, span.endMs - span.startMs))]
+          ];
+          for (const [key, value] of values) {
+            const item = html("div", "detail-item");
+            item.append(html("span", "detail-key", key));
+            const content = html("div", "detail-value", value);
+            item.append(content);
+            details.append(item);
+          }
+
+          const appendFields = (title, event) => {
+            if (!event) return;
+            const fields = Object.entries(event.raw).filter(([key]) => !envelopeFields.has(key));
+            if (!fields.length) return;
+            details.append(html("div", "detail-item", title));
+            for (const [key, value] of fields) {
+              const item = html("div", "detail-item");
+              item.append(html("span", "detail-key", key));
+              const text = valueText(value);
+              const content = html(text.length > 420 ? "pre" : "div", "detail-value", text);
+              item.append(content);
+              details.append(item);
+            }
+          };
+          if (span.startEvent) appendFields("Start event data", span.startEvent);
+          if (span.endEvent) appendFields("End event data", span.endEvent);
+          if (!span.startEvent && !span.endEvent) appendFields("Event data", span.event);
+        }
+
+        function formatDuration(ms) {
+          if (ms < 1000) return `${Math.round(ms)} ms`;
+          const seconds = ms / 1000;
+          if (seconds < 60) return `${seconds.toFixed(1)} s`;
+          const minutes = Math.floor(seconds / 60);
+          return `${minutes} min ${(seconds % 60).toFixed(0)} s`;
+        }
+
+        function render() {
+          if (!state.session) return;
+          const spans = makeSpans();
+          const earliestSpan = spans.reduce((value, span) => Math.min(value, span.startMs), state.startedAt);
+          const latestSpan = spans.reduce((value, span) => Math.max(value, span.endMs), state.finishedAt ?? state.startedAt);
+          const startMs = Math.min(state.startedAt, earliestSpan);
+          const endMs = Math.max(state.finishedAt ?? latestSpan, latestSpan);
+          const elapsedMs = Math.max(0, endMs - startMs);
+          const elapsedSeconds = Math.max(1, elapsedMs / 1000);
+          const tickSeconds = elapsedSeconds < 45 ? 5 : elapsedSeconds < 150 ? 10 : 30;
+          const totalTicks = Math.ceil(elapsedSeconds / tickSeconds);
+          const chartDurationMs = totalTicks * tickSeconds * 1000;
+          const plotWidth = Math.max(960, totalTicks * 92 + 110);
+          const tickWidth = plotWidth / totalTicks;
+
+          document.documentElement.style.setProperty("--plot-width", `${plotWidth}px`);
+          document.documentElement.style.setProperty("--tick-width", `${tickWidth}px`);
+          document.getElementById("session-id").textContent = state.sessionId
+            ? `session ${state.sessionId}`
+            : "Session without an ID";
+          document.getElementById("status").textContent = state.status ?? (state.finishedAt ? "Completed" : "No status");
+          document.getElementById("elapsed").textContent = formatDuration(elapsedMs);
+          document.getElementById("event-count").textContent = String(state.events.length);
+          document.getElementById("axis-duration").textContent = `${formatDuration(elapsedMs)} total`;
+
+          document.getElementById("stage-count").textContent = String(new Set(spans.map(span => span.stage)).size);
+          if (!spans.length) {
+            document.getElementById("timeline").replaceChildren(html("div", "empty", "This session contains no events."));
+            return;
+          }
+
+          const lanes = new Map();
+          for (const span of spans) {
+            if (!lanes.has(span.stage)) lanes.set(span.stage, []);
+            lanes.get(span.stage).push(span);
+          }
+
+          const root = document.createElement("div");
+          root.className = "timeline-inner";
+          const axis = html("div", "axis-row");
+          axis.append(html("div", "axis-label", "SOURCE"));
+          const axisPlot = html("div", "axis-plot");
+          for (let i = 0; i <= totalTicks; i++) {
+            const tick = html("div", "tick", `${i * tickSeconds}s`);
+            tick.style.left = `${(i / totalTicks) * 100}%`;
+            axisPlot.append(tick);
+          }
+          axis.append(axisPlot);
+          root.append(axis);
+
+          for (const [stage, laneSpans] of lanes) {
+            const row = html("div", "lane-row");
+            row.append(html("div", "lane-label", stage));
+            const plot = html("div", "lane-plot");
+            const sorted = laneSpans.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+            const trackEnds = [];
+            for (const span of sorted) {
+              const leftMs = Math.max(0, span.startMs - startMs);
+              const widthMs = Math.max(span.marker ? 0 : 1, span.endMs - span.startMs);
+              const left = Math.min(99.5, (leftMs / chartDurationMs) * 100);
+              const width = span.marker ? 0 : Math.max(0.35, (widthMs / chartDurationMs) * 100);
+              let track = trackEnds.findIndex(end => end <= span.startMs);
+              if (track < 0) track = trackEnds.length;
+              trackEnds[track] = span.endMs;
+              const bar = html("button", `bar neutral ${span.marker ? "marker" : ""}`, span.marker ? "" : span.event.name.replaceAll("_", " "));
+              bar.type = "button";
+              bar.title = `${span.stage} · ${span.event.name}`;
+              bar.style.left = `${left}%`;
+              bar.style.width = span.marker ? "9px" : `${Math.min(width, 100 - left)}%`;
+              bar.style.top = `${7 + track * 18}px`;
+              bar.addEventListener("click", () => showDetails(span));
+              plot.append(bar);
+            }
+            plot.style.height = `${Math.max(64, 12 + trackEnds.length * 18)}px`;
+            row.append(plot);
+            root.append(row);
+          }
+          document.getElementById("timeline").replaceWith(root);
+          root.id = "timeline";
+        }
+
+        const embeddedSnapshot = document.getElementById("session-snapshot").textContent.trim();
+        const hasEmbeddedSnapshot = embeddedSnapshot.length > 0;
+        function loadSession(session, sourceName) {
+          const normalized = normalizeSession(session);
+          state.selected = null;
+          detailCard.hidden = true;
+          details.replaceChildren(
+            html("div", "detail-placeholder", "Select a span or marker to inspect its data.")
+          );
+          state.session = normalized.session;
+          state.events = normalized.events;
+          state.startedAt = normalized.startedAt;
+          state.finishedAt = normalized.finishedAt;
+          state.status = normalized.status;
+          state.sessionId = normalized.sessionId;
+          document.getElementById("footer").textContent =
+            sourceName === "session.json"
+               ? "Viewing the session JSON data."
+               : `Viewing ${sourceName} locally.`;
+          render();
+        }
+
+        document.getElementById("fit-button").addEventListener("click", () => {
+          timelineScroll.scrollTo({ left: 0, behavior: "smooth" });
+        });
+
+        document.getElementById("detail-close").addEventListener("click", () => {
+          detailCard.hidden = true;
+        });
+        document.addEventListener("keydown", event => {
+          if (event.key === "Escape" && !detailCard.hidden) detailCard.hidden = true;
+        });
+
+        document.getElementById("session-file-button").addEventListener("click", () => sessionFile.click());
+        sessionFile.addEventListener("change", async () => {
+          const file = sessionFile.files?.[0];
+          if (!file) return;
+          try {
+            loadSession(JSON.parse(await file.text()), file.name);
+          } catch (error) {
+            document.getElementById("footer").textContent = error.message;
+          }
+        });
+
+        if (hasEmbeddedSnapshot) {
+          try {
+            loadSession(JSON.parse(embeddedSnapshot), "session.json");
+          } catch (error) {
+            document.getElementById("footer").textContent = error.message;
+          }
+        } else {
+          document.getElementById("session-id").textContent = "No session loaded";
+          document.getElementById("status").textContent = "Not loaded";
+          document.getElementById("timeline").replaceChildren(html("div", "empty", "Select a session JSON file to view its events."));
+        }
+      })();
+    </script>
+  </body>
+</html>

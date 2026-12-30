@@ -1,0 +1,9 @@
+/target/
+/generated_indicators/
+/sessions/
+/data/knowledge.lancedb/
+/data/implementation_memory.lancedb/
+example
+node_modules
+.ignore
+.secret

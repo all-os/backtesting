@@ -1,0 +1,25 @@
+{
+  "name": "indicator-lab-compiler",
+  "version": "1.0.0",
+  "description": "TypeScript contract compiler for Indicator Lab.",
+  "scripts": {
+    "prestart": "npm --prefix ../../shared/open-charts run build",
+    "pretest": "npm --prefix ../../shared/open-charts run build",
+    "start": "tsx server.ts",
+    "test": "node --import tsx --test core/compiler.test.ts",
+    "type-check": "tsc --noEmit"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "dependencies": {
+    "open-charts": "file:../../shared/open-charts",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11"
+  }
+}

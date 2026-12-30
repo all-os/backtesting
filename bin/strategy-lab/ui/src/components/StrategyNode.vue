@@ -1,0 +1,563 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { Handle, Position, type Node, type NodeProps } from '@xyflow/vue'
+import {
+  timeframeOptions,
+  type StrategyData,
+} from '../blocks'
+import { lucideIcons } from '../icons'
+import { getPublishedIndicators, type PublishedIndicator } from '../services/indicators'
+import { useDatasetsStore } from '../stores/datasets'
+import { useStrategyStore } from '../stores/strategy'
+
+type StrategyNode = Node<StrategyData, 'strategy'>
+
+const props = defineProps<NodeProps<StrategyNode>>()
+const strategyStore = useStrategyStore()
+const datasetsStore = useDatasetsStore()
+const selectedTimeframe = ref('')
+const isIndicatorCatalogOpen = ref(false)
+const isStrategyEditorOpen = ref(false)
+const isCatalogLoading = ref(false)
+const catalogError = ref('')
+const catalogSearch = ref('')
+const selectedCatalogIndicatorId = ref('')
+const targetTimeframe = ref('')
+const indicatorCatalog = ref<PublishedIndicator[]>([])
+const indicators = computed(() => props.data.indicators ?? [])
+const timeframes = computed(() => props.data.timeframes ?? [])
+const selectedTimeframes = computed(() => {
+  const timeframeNode = strategyStore.nodes.find((node) => node.data.blockId === 'timeframe')
+  return timeframeNode?.data.timeframes ?? []
+})
+const indicatorGroups = computed(() =>
+  selectedTimeframes.value.map((timeframe) => ({
+    timeframe,
+    indicators: indicators.value.filter((indicator) => indicator.timeframe === timeframe),
+  })),
+)
+const activeIndicatorCount = computed(() =>
+  indicatorGroups.value.reduce((count, group) => count + group.indicators.length, 0),
+)
+const filteredCatalog = computed(() => {
+  const query = catalogSearch.value.trim().toLocaleLowerCase()
+  if (!query) return indicatorCatalog.value
+
+  return indicatorCatalog.value.filter((indicator) =>
+    `${indicator.name} ${indicator.description}`.toLocaleLowerCase().includes(query),
+  )
+})
+const availableTimeframes = computed(() =>
+  timeframeOptions.filter((timeframe) => !timeframes.value.includes(timeframe)),
+)
+const datasetMetadata = computed(() => {
+  const datasetId = props.data.datasetId
+  return datasetId ? datasetsStore.datasetMetadata[datasetId] : undefined
+})
+const strategyCode = computed(() => props.data.code ?? '')
+const strategyCodeLineCount = computed(() =>
+  strategyCode.value ? strategyCode.value.split(/\r\n|\r|\n/).length : 0,
+)
+const nodeTitle = computed(() =>
+  props.data.blockId === 'dataset'
+    ? (datasetMetadata.value?.symbol ?? props.data.datasetId ?? props.data.title)
+    : props.data.title,
+)
+const nodeSubtitle = computed(() =>
+  datasetMetadata.value
+    ? `${datasetMetadata.value.granularity} · ${datasetMetadata.value.source}`
+    : props.data.subtitle,
+)
+
+function openIndicatorCatalog(timeframe: string) {
+  targetTimeframe.value = timeframe
+  selectedCatalogIndicatorId.value = ''
+  catalogSearch.value = ''
+  catalogError.value = ''
+  isIndicatorCatalogOpen.value = true
+  void loadIndicatorCatalog()
+}
+
+async function loadIndicatorCatalog() {
+  if (isCatalogLoading.value) return
+
+  isCatalogLoading.value = true
+  catalogError.value = ''
+  try {
+    indicatorCatalog.value = await getPublishedIndicators()
+  } catch (error) {
+    catalogError.value = error instanceof Error
+      ? error.message
+      : 'Unable to load the published indicator catalog.'
+  } finally {
+    isCatalogLoading.value = false
+  }
+}
+
+function addSelectedIndicator() {
+  const selectedIndicator = indicatorCatalog.value.find(
+    (indicator) => indicator.id === selectedCatalogIndicatorId.value,
+  )
+  if (!selectedIndicator) return
+
+  if (
+    strategyStore.addIndicator(
+      props.id,
+      selectedCatalogIndicatorId.value,
+      selectedIndicator,
+      targetTimeframe.value,
+    )
+  ) {
+    isIndicatorCatalogOpen.value = false
+    selectedCatalogIndicatorId.value = ''
+  }
+}
+
+function removeIndicator(indicatorId: string) {
+  strategyStore.removeIndicator(props.id, indicatorId)
+}
+
+function addTimeframe() {
+  if (strategyStore.addTimeframe(props.id, selectedTimeframe.value)) {
+    selectedTimeframe.value = ''
+  }
+}
+
+function removeTimeframe(timeframe: string) {
+  strategyStore.removeTimeframe(props.id, timeframe)
+}
+
+function updateStrategyCode(event: Event) {
+  const target = event.target
+  if (!(target instanceof HTMLTextAreaElement)) return
+  strategyStore.setStrategyCode(props.id, target.value)
+}
+
+function handleStrategyCodeKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Tab') return
+  const target = event.target
+  if (!(target instanceof HTMLTextAreaElement)) return
+
+  event.preventDefault()
+  const indent = '  '
+  const start = target.selectionStart
+  const end = target.selectionEnd
+  strategyStore.setStrategyCode(
+    props.id,
+    `${target.value.slice(0, start)}${indent}${target.value.slice(end)}`,
+  )
+  requestAnimationFrame(() => {
+    target.setSelectionRange(start + indent.length, start + indent.length)
+  })
+}
+
+</script>
+
+<template>
+  <div
+    class="strategy-node"
+    :class="{
+      'is-selected': selected,
+      'strategy-node--indicators': data.blockId === 'indicators',
+      'strategy-node--code': data.blockId === 'strategy',
+    }"
+  >
+      <Handle v-if="data.acceptsInput" type="target" :position="Position.Left" />
+      <div class="node-topline">
+        <span class="node-type">{{ data.eyebrow }}</span>
+        <span class="node-number">{{ data.value }}</span>
+      </div>
+      <div class="node-main">
+        <span class="node-icon">
+          <component :is="lucideIcons[data.icon]" :size="18" aria-hidden="true" />
+        </span>
+        <div class="node-copy">
+          <strong>{{ nodeTitle }}</strong>
+          <small>{{ nodeSubtitle }}</small>
+        </div>
+      </div>
+      <div
+        v-if="data.blockId === 'indicators'"
+        class="indicator-container nodrag nopan"
+        @wheel.stop
+      >
+        <div class="indicator-container-heading">
+          <span>ACTIVE INDICATORS</span>
+          <span>{{ activeIndicatorCount }}</span>
+        </div>
+        <div v-if="indicatorGroups.length" class="indicator-timeframe-list">
+          <section
+            v-for="group in indicatorGroups"
+            :key="group.timeframe"
+            class="indicator-timeframe-group"
+          >
+            <div class="indicator-timeframe-heading">
+              <span class="indicator-timeframe-label">{{ group.timeframe }}</span>
+              <span class="indicator-timeframe-count">
+                {{ group.indicators.length }} {{ group.indicators.length === 1 ? 'indicator' : 'indicators' }}
+              </span>
+            </div>
+            <div v-if="group.indicators.length" class="indicator-list">
+              <div v-for="indicator in group.indicators" :key="indicator.id" class="indicator-row">
+                <span class="indicator-row-icon"><component :is="lucideIcons.activity" :size="13" aria-hidden="true" /></span>
+                <span class="indicator-row-copy">
+                  <strong>{{ indicator.title }}</strong>
+                  <small>{{ indicator.tag }}</small>
+                </span>
+                <UButton
+                  class="indicator-remove nodrag nopan"
+                  type="button"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  :aria-label="`Remove ${indicator.title} from ${group.timeframe}`"
+                  @pointerdown.stop
+                  @click.stop="removeIndicator(indicator.id)"
+                ><component :is="lucideIcons.x" :size="13" aria-hidden="true" /></UButton>
+              </div>
+            </div>
+            <p v-else class="indicator-empty">No indicators assigned yet.</p>
+            <UButton
+              class="indicator-catalog-trigger nodrag nopan"
+              type="button"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              :aria-label="`Browse indicator catalog for ${group.timeframe}`"
+              @pointerdown.stop
+              @click.stop="openIndicatorCatalog(group.timeframe)"
+            >
+              <component :is="lucideIcons.plus" :size="15" aria-hidden="true" />
+            </UButton>
+          </section>
+        </div>
+        <p v-else class="indicator-empty">
+          Select timeframes in the Timeframes block to add indicators.
+        </p>
+      </div>
+      <UModal
+        v-if="data.blockId === 'indicators'"
+        v-model:open="isIndicatorCatalogOpen"
+        title="Indicator catalog"
+        :description="`Choose a published indicator to add to ${targetTimeframe}.`"
+        :ui="{ content: 'indicator-catalog-modal sm:max-w-2xl' }"
+      >
+        <template #body>
+          <div class="indicator-catalog-body">
+            <UInput
+              v-model="catalogSearch"
+              class="indicator-catalog-search"
+              color="neutral"
+              placeholder="Search published indicators"
+              aria-label="Search published indicators"
+            />
+            <p v-if="isCatalogLoading" class="indicator-catalog-message" role="status">
+              Loading published indicators…
+            </p>
+            <div v-else-if="catalogError" class="indicator-catalog-error" role="alert">
+              <span>{{ catalogError }}</span>
+              <UButton
+                type="button"
+                size="xs"
+                color="neutral"
+                variant="outline"
+                @click="void loadIndicatorCatalog()"
+              >
+                Retry
+              </UButton>
+            </div>
+            <div v-else-if="filteredCatalog.length" class="indicator-catalog-list">
+              <UButton
+                v-for="indicator in filteredCatalog"
+                :key="indicator.id"
+                class="indicator-catalog-item"
+                :class="{ 'is-selected': selectedCatalogIndicatorId === indicator.id }"
+                type="button"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                :aria-pressed="selectedCatalogIndicatorId === indicator.id"
+                @click="selectedCatalogIndicatorId = indicator.id"
+              >
+                <span class="indicator-catalog-item-copy">
+                  <span class="indicator-catalog-item-title">{{ indicator.name }}</span>
+                  <span class="indicator-catalog-item-description">
+                    {{ indicator.description || 'No description provided.' }}
+                  </span>
+                </span>
+                <span class="indicator-catalog-item-version">
+                  v{{ indicator.contractSchemaVersion }}
+                </span>
+                <span class="indicator-catalog-item-check" aria-hidden="true">
+                  <component v-if="selectedCatalogIndicatorId === indicator.id" :is="lucideIcons.check" :size="12" aria-hidden="true" />
+                </span>
+              </UButton>
+            </div>
+            <p v-else class="indicator-catalog-message">
+              {{ indicatorCatalog.length ? 'No published indicators match your search.' : 'No indicators have been published yet.' }}
+            </p>
+          </div>
+        </template>
+        <template #footer>
+          <div class="indicator-catalog-footer">
+            <span v-if="selectedCatalogIndicatorId" class="indicator-catalog-selection">
+              Selected ID: {{ selectedCatalogIndicatorId }}
+            </span>
+            <span v-else class="indicator-catalog-selection">Select an indicator to continue.</span>
+            <div class="indicator-catalog-actions">
+              <UButton
+                color="neutral"
+                variant="outline"
+                @click="isIndicatorCatalogOpen = false"
+              >
+                Cancel
+              </UButton>
+              <UButton
+                color="neutral"
+                :disabled="!selectedCatalogIndicatorId || isCatalogLoading"
+                @click="addSelectedIndicator"
+              >
+                Add indicator
+              </UButton>
+            </div>
+          </div>
+        </template>
+      </UModal>
+      <div v-if="data.blockId === 'timeframe'" class="timeframe-container nodrag nopan">
+        <div class="indicator-add">
+          <select
+            v-model="selectedTimeframe"
+            class="indicator-select nodrag nopan"
+            aria-label="Select a timeframe to add"
+            @pointerdown.stop
+            @click.stop
+          >
+            <option value="">Choose a timeframe</option>
+            <option v-for="timeframe in availableTimeframes" :key="timeframe" :value="timeframe">
+              {{ timeframe }}
+            </option>
+          </select>
+          <UButton
+            class="indicator-add-button nodrag nopan"
+            type="button"
+            color="neutral"
+            variant="ghost"
+            size="xs"
+            :disabled="!selectedTimeframe"
+            aria-label="Add timeframe"
+            @pointerdown.stop
+            @click.stop="addTimeframe"
+          ><component :is="lucideIcons.plus" :size="14" aria-hidden="true" /></UButton>
+        </div>
+        <div class="timeframe-heading">
+          <span>Active timeframes</span>
+          <span class="timeframe-count">{{ timeframes.length }}</span>
+        </div>
+        <div v-if="timeframes.length" class="timeframe-list">
+          <div v-for="timeframe in timeframes" :key="timeframe" class="timeframe-row">
+            <span class="timeframe-row-icon" aria-hidden="true">
+              <component :is="lucideIcons.clock" :size="12" aria-hidden="true" />
+            </span>
+            <strong>{{ timeframe }}</strong>
+            <UButton
+              class="indicator-remove nodrag nopan"
+              type="button"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              :aria-label="`Remove ${timeframe} timeframe`"
+              @pointerdown.stop
+              @click.stop="removeTimeframe(timeframe)"
+            ><component :is="lucideIcons.x" :size="13" aria-hidden="true" /></UButton>
+          </div>
+        </div>
+        <p v-else class="indicator-empty">No timeframes added yet.</p>
+      </div>
+      <div v-if="data.blockId === 'strategy'" class="strategy-code-container nodrag nopan">
+        <div class="strategy-code-heading">
+          <span>STRATEGY CODE</span>
+          <span>{{ strategyCodeLineCount }} {{ strategyCodeLineCount === 1 ? 'line' : 'lines' }}</span>
+        </div>
+        <p class="strategy-code-summary">
+          {{ strategyCodeLineCount ? 'Code is ready to edit.' : 'No code added yet.' }}
+        </p>
+        <UButton
+          class="strategy-code-trigger nodrag nopan"
+          block
+          color="neutral"
+          variant="outline"
+          icon="i-lucide-code-xml"
+          @pointerdown.stop
+          @click.stop="isStrategyEditorOpen = true"
+        >
+          Open code editor
+        </UButton>
+      </div>
+      <UModal
+        v-if="data.blockId === 'strategy'"
+        v-model:open="isStrategyEditorOpen"
+        title="Strategy code"
+        description="Write and manage the code for this strategy."
+        :ui="{ content: 'strategy-code-modal sm:max-w-4xl' }"
+      >
+        <template #body>
+          <div class="strategy-code-modal-body">
+            <div class="strategy-code-heading">
+              <label :for="`strategy-code-editor-${id}`">STRATEGY CODE</label>
+              <span>{{ strategyCodeLineCount }} {{ strategyCodeLineCount === 1 ? 'line' : 'lines' }}</span>
+            </div>
+            <textarea
+              :id="`strategy-code-editor-${id}`"
+              class="strategy-code-editor"
+              :value="strategyCode"
+              aria-label="Strategy code"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="// Write your strategy code here"
+              @keydown="handleStrategyCodeKeydown"
+              @input="updateStrategyCode"
+            ></textarea>
+          </div>
+        </template>
+        <template #footer>
+          <div class="strategy-code-modal-actions">
+            <UButton color="neutral" variant="outline" @click="isStrategyEditorOpen = false">
+              Close
+            </UButton>
+          </div>
+        </template>
+      </UModal>
+      <div class="node-bottom">
+        <span class="node-status"></span>
+        <span>{{ data.tag }}</span>
+      </div>
+      <Handle v-if="data.blockId !== 'strategy'" type="source" :position="Position.Right" />
+  </div>
+</template>
+
+<style scoped>
+.strategy-node {
+  width: 280px;
+  padding: 15px 15px 12px;
+  border: 1px solid #393d43;
+  border-radius: 8px;
+  background: #191b1e;
+  color: #d7d9dc;
+  box-shadow: 0 8px 24px #0005;
+  font-family: "InterVariable", Inter, ui-sans-serif, system-ui, sans-serif;
+  font-optical-sizing: auto;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.strategy-node--indicators { width: 440px; }
+.strategy-node--code { width: 440px; }
+
+.strategy-node:hover {
+  border-color: #555a62;
+  box-shadow: 0 10px 28px #0007;
+}
+
+.strategy-node.is-selected {
+  border-color: #a0a4aa;
+  box-shadow: 0 0 0 2px #c6c9ce1a, 0 9px 28px #0007;
+}
+
+.node-topline, .node-bottom { display: flex; align-items: center; }
+.node-topline { justify-content: space-between; margin-bottom: 12px; }
+.node-type { color: #858a91; font-size: 8px; font-weight: 700; letter-spacing: .9px; }
+.node-number { color: #62676e; font-size: 8px; font-variant-numeric: tabular-nums; }
+.node-main { display: flex; align-items: center; gap: 12px; padding-bottom: 13px; }
+.node-icon { display: flex; width: 38px; height: 38px; flex: 0 0 auto; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid #41454b; border-radius: 6px; background: #25282c; color: #d2d5d9; font-size: 18px; line-height: 1; text-align: center; }
+.node-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
+.node-copy { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.node-copy strong { overflow: hidden; color: #e0e2e5; font-size: 11px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.node-copy small { overflow: hidden; color: #90949a; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.node-bottom { gap: 6px; padding-top: 8px; border-top: 1px solid #2e3136; color: #95999f; font-size: 8px; letter-spacing: .55px; }
+.node-status { width: 5px; height: 5px; border-radius: 50%; background: #b3b7bd; }
+.indicator-container { max-height: 480px; padding: 9px 0 8px; overflow-y: auto; border-top: 1px solid #2e3136; scrollbar-color: #3c4046 #191b1e; scrollbar-width: thin; }
+.timeframe-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }
+.strategy-code-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }
+.strategy-code-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; color: #858a91; font-size: 7px; font-weight: 700; letter-spacing: .75px; }
+.strategy-code-heading span { color: #777c83; font-size: 8px; font-weight: 500; letter-spacing: 0; }
+.strategy-code-summary { margin: 0 0 8px; color: #858a91; font-size: 9px; }
+.strategy-code-trigger { font-size: 9px; }
+.strategy-code-modal-body { display: flex; flex-direction: column; gap: 8px; }
+.strategy-code-editor { display: block; width: 100%; min-height: min(58vh, 480px); padding: 12px; border: 1px solid #30343a; border-radius: 5px; outline: 0; background: #111315; color: #d7d9dc; font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; font-size: 12px; line-height: 1.65; resize: vertical; tab-size: 2; }
+.strategy-code-editor::placeholder { color: #686d74; }
+.strategy-code-editor:focus { border-color: #676d75; box-shadow: 0 0 0 1px #676d7533; }
+.strategy-code-modal-actions { display: flex; width: 100%; justify-content: flex-end; }
+
+:deep(.strategy-code-modal) {
+  border: 1px solid #393d43;
+  background: #191b1e;
+  color: #d7d9dc;
+  font-family: "InterVariable", Inter, ui-sans-serif, system-ui, sans-serif;
+}
+.indicator-container-heading { display: flex; justify-content: space-between; margin-bottom: 7px; color: #858a91; font-size: 7px; font-weight: 700; letter-spacing: .75px; }
+.indicator-container-heading span:last-child { color: #b9bdc2; font-variant-numeric: tabular-nums; }
+.indicator-timeframe-list { display: flex; flex-direction: column; gap: 8px; }
+.indicator-timeframe-group { padding: 7px; border: 1px solid #30343a; border-radius: 6px; background: #1d1f22; }
+.indicator-timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.indicator-timeframe-label { padding: 3px 6px; border: 1px solid #41454b; border-radius: 4px; background: #292c30; color: #e0e2e5; font-size: 9px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.indicator-timeframe-count { color: #858a91; font-size: 8px; }
+.indicator-catalog-trigger { display: grid; width: 100%; height: 28px; min-height: 28px; margin-top: 8px; padding: 0; place-items: center; border: 1px dashed #3d4148; border-radius: 5px; background: #1a1c1f; color: #aeb2b8; line-height: 1; cursor: pointer; transition: border-color .15s ease, background .15s ease, color .15s ease; }
+.indicator-catalog-trigger:hover { border-color: #666c74; background: #25282c; color: #f0f1f2; }
+.indicator-catalog-trigger:focus-visible { outline: 2px solid #a0a3a8; outline-offset: 2px; }
+.timeframe-heading { display: flex; align-items: center; justify-content: space-between; margin: 10px 0 7px; color: #b9bdc2; font-size: 9px; font-weight: 600; }
+.timeframe-count { min-width: 18px; padding: 2px 5px; border: 1px solid #34383e; border-radius: 999px; background: #202226; color: #d7d9dc; font-size: 8px; line-height: 1; text-align: center; font-variant-numeric: tabular-nums; }
+.indicator-list { display: flex; flex-direction: column; gap: 5px; }
+.indicator-row { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px; border: 1px solid #30343a; border-radius: 5px; background: #202226; }
+.indicator-row-icon { display: grid; width: 20px; height: 20px; flex: 0 0 auto; place-items: center; border: 1px solid #41454b; border-radius: 4px; color: #c4c7cb; }
+.indicator-row-icon svg { width: 13px; height: 13px; }
+.indicator-row-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
+.indicator-row-copy strong { overflow: hidden; color: #d7d9dc; font-size: 9px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+.indicator-row-copy small { color: #858a91; font-size: 7px; letter-spacing: .4px; }
+.indicator-remove { display: grid; width: 19px; height: 19px; min-height: 19px; flex: 0 0 auto; place-items: center; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #858a91; cursor: pointer; }
+.indicator-remove:hover { background: #34373c; color: #e0e2e5; }
+.timeframe-list { display: flex; flex-direction: column; gap: 5px; }
+.timeframe-row { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px; border: 1px solid #30343a; border-radius: 5px; background: #202226; }
+.timeframe-row-icon { display: flex; width: 20px; height: 20px; flex: 0 0 auto; align-self: center; align-items: center; justify-content: center; box-sizing: border-box; border: 1px solid #41454b; border-radius: 4px; color: #c4c7cb; font-size: 12px; line-height: 1; text-align: center; }
+.timeframe-row-icon svg { display: block; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
+.timeframe-row strong { flex: 1; color: #d7d9dc; font-size: 9px; font-weight: 560; }
+.indicator-empty { margin: 0 0 8px; color: #777b82; font-size: 8px; line-height: 1.45; }
+.indicator-add { display: flex; gap: 5px; margin-top: 8px; }
+.indicator-select { min-width: 0; height: 25px; flex: 1; padding: 0 5px; border: 1px solid #34383e; border-radius: 4px; background: #17191c; color: #bfc2c7; font: inherit; font-size: 8px; }
+.indicator-select option { background: #17191c; color: #d7d9dc; }
+.indicator-add-button { display: grid; width: 25px; height: 25px; min-height: 25px; flex: 0 0 auto; place-items: center; padding: 0; border: 1px solid #42464d; border-radius: 4px; background: #292c30; color: #d7d9dc; cursor: pointer; }
+.indicator-add-button:hover:not(:disabled) { background: #383c42; }
+.indicator-add-button:disabled { opacity: .45; cursor: not-allowed; }
+.indicator-catalog-body { display: flex; flex-direction: column; gap: 12px; }
+.indicator-catalog-search { width: 100%; }
+.indicator-catalog-list { display: flex; max-height: min(52vh, 480px); flex-direction: column; gap: 7px; overflow-y: auto; padding: 1px 3px 1px 1px; }
+.indicator-catalog-item { display: flex; width: 100%; align-items: center; gap: 12px; padding: 11px 12px; border: 1px solid #34383e; border-radius: 6px; background: #1a1c1f; color: #d7d9dc; text-align: left; cursor: pointer; }
+.indicator-catalog-item:hover { border-color: #555a62; background: #202226; }
+.indicator-catalog-item.is-selected { border-color: #9298a0; background: #25282c; box-shadow: inset 0 0 0 1px #9298a033; }
+.indicator-catalog-item-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 4px; }
+.indicator-catalog-item-title { color: #e4e6e8; font-size: 11px; font-weight: 600; }
+.indicator-catalog-item-description { color: #90949a; font-size: 9px; line-height: 1.45; }
+.indicator-catalog-item-version { flex: 0 0 auto; padding: 3px 6px; border: 1px solid #41454b; border-radius: 4px; color: #bfc2c7; font-size: 8px; }
+.indicator-catalog-item-check { display: grid; width: 17px; height: 17px; flex: 0 0 auto; place-items: center; border: 1px solid #4a4e54; border-radius: 50%; color: #e2e4e7; font-size: 10px; }
+.indicator-catalog-item.is-selected .indicator-catalog-item-check { border-color: #9da2a9; background: #555a61; }
+.indicator-catalog-message { margin: 0; color: #858a91; font-size: 10px; line-height: 1.5; }
+.indicator-catalog-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #c58f8f; font-size: 10px; }
+.indicator-catalog-footer { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 12px; }
+.indicator-catalog-selection { overflow: hidden; color: #858a91; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.indicator-catalog-actions { display: flex; flex: 0 0 auto; gap: 7px; }
+
+:deep(.indicator-catalog-modal) {
+  border: 1px solid #393d43;
+  background: #191b1e;
+  color: #d7d9dc;
+  font-family: "InterVariable", Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+:deep(.vue-flow__handle) {
+  width: 8px;
+  height: 8px;
+  border: 2px solid #aeb2b8;
+  background: #191b1e;
+}
+
+:deep(.vue-flow__handle:hover) { background: #d7d9dc; }
+</style>

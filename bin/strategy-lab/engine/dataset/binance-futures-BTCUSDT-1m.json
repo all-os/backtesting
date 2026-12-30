@@ -1,0 +1,6 @@
+{
+  "name": "binance-futures-BTCUSDT-1m",
+  "symbol": "BTCUSDT",
+  "granularity": "1m",
+  "source": "Binance Futures"
+}

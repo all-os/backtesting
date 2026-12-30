@@ -1,0 +1,43 @@
+# Colores
+
+| Token | Valor |
+| --- | --- |
+| `--app-background` | `#0c0d0f` |
+| `--workspace-background` | `#111315` |
+| `--surface-raised` | `#191b1e` |
+| `--surface-overlay` | `#202226` |
+| `--border-subtle` | `#2c2f34` |
+| `--text-primary` | `#e6e7e9` |
+| `--text-muted` | `#a0a3a8` |
+| `--accent` | `#c6c9ce` |
+| `--ui-color-neutral-50` | `#f5f5f5` |
+| `--ui-color-neutral-100` | `#e5e5e5` |
+| `--ui-color-neutral-200` | `#d4d4d4` |
+| `--ui-color-neutral-300` | `#c2c2c2` |
+| `--ui-color-neutral-400` | `#a3a3a3` |
+| `--ui-color-neutral-500` | `#737373` |
+| `--ui-color-neutral-600` | `#525252` |
+| `--ui-color-neutral-700` | `#404040` |
+| `--ui-color-neutral-800` | `#2b2b2b` |
+| `--ui-color-neutral-900` | `#1b1b1b` |
+| `--ui-color-neutral-950` | `#101010` |
+| `--ui-text-dimmed` | `#777b82` |
+| `--ui-text-toned` | `#c0c2c6` |
+| `--ui-text` | `#d7d9dc` |
+| `--ui-text-highlighted` | `#f2f3f4` |
+| `--ui-text-inverted` | `#111315` |
+| `--ui-border-muted` | `#23262a` |
+| `--ui-border-accented` | `#3a3e44` |
+| `--ui-border-inverted` | `#d7d9dc` |
+
+| Alias | Referencia |
+| --- | --- |
+| `--ui-primary` | `--ui-color-neutral-300` |
+| `--ui-bg` | `--app-background` |
+| `--ui-bg-muted` | `--workspace-background` |
+| `--ui-bg-elevated` | `--surface-raised` |
+| `--ui-bg-accented` | `--surface-overlay` |
+| `--ui-bg-inverted` | `--text-primary` |
+| `--ui-text-muted` | `--text-muted` |
+| `--ui-border` | `--border-subtle` |
+| `--status-success` | `var(--ui-success)` |
