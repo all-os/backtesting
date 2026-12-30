@@ -7,9 +7,18 @@ export type StrategyData = {
   tag: string
   value: string
   acceptsInput: boolean
+  indicators?: IndicatorEntry[]
 }
 
-export type BlockDefinition = Omit<StrategyData, 'value'> & {
+export type IndicatorEntry = {
+  id: string
+  blockId: string
+  title: string
+  subtitle: string
+  tag: string
+}
+
+export type BlockDefinition = Omit<StrategyData, 'value' | 'indicators'> & {
   category: string
   librarySubtitle: string
   iconClass: string
@@ -31,6 +40,20 @@ export const blockLibrary: BlockDefinition[] = [
     acceptsInput: false,
     maxInstances: 1,
     description: 'Load candle data for a selected market and timeframe.',
+  },
+  {
+    blockId: 'indicators',
+    category: 'CONTAINERS',
+    eyebrow: 'CONTAINER',
+    title: 'Indicators',
+    subtitle: 'Indicator container',
+    librarySubtitle: 'Indicator container',
+    icon: '∿',
+    iconClass: 'indicator-icon',
+    tag: 'INDICATORS',
+    acceptsInput: true,
+    maxInstances: 1,
+    description: 'Collect and manage the indicators used by this strategy.',
   },
   {
     blockId: 'moving-average',

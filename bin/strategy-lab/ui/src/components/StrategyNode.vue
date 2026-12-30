@@ -1,15 +1,41 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import { Handle, Position, type Node, type NodeProps, useVueFlow } from '@xyflow/vue'
 import type { ContextMenuItem, DropdownMenuItem } from '@nuxt/ui'
-import type { StrategyData } from '../blocks'
+import { blockLibrary, type IndicatorEntry, type StrategyData } from '../blocks'
 
 type StrategyNode = Node<StrategyData, 'strategy'>
 
 const props = defineProps<NodeProps<StrategyNode>>()
 const { deleteElements } = useVueFlow()
+const indicatorChoices = blockLibrary.filter((block) => block.category === 'INDICATORS')
+const selectedIndicatorId = ref('')
+const indicators = computed(() => props.data.indicators ?? [])
+
+let nextIndicatorId = 1
 
 function deleteBlock() {
   void deleteElements({ nodes: [{ id: props.id }] })
+}
+
+function addIndicator() {
+  const choice = indicatorChoices.find((block) => block.blockId === selectedIndicatorId.value)
+  if (!choice) return
+
+  const indicator: IndicatorEntry = {
+    id: `${props.id}-indicator-${nextIndicatorId++}`,
+    blockId: choice.blockId,
+    title: choice.title,
+    subtitle: choice.subtitle,
+    tag: choice.tag,
+  }
+
+  props.data.indicators = [...indicators.value, indicator]
+  selectedIndicatorId.value = ''
+}
+
+function removeIndicator(indicatorId: string) {
+  props.data.indicators = indicators.value.filter((indicator) => indicator.id !== indicatorId)
 }
 
 const contextMenuItems: ContextMenuItem[][] = [
@@ -55,6 +81,51 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
         <div class="node-copy">
           <strong>{{ data.title }}</strong>
           <small>{{ data.subtitle }}</small>
+        </div>
+      </div>
+      <div v-if="data.blockId === 'indicators'" class="indicator-container nodrag nopan">
+        <div class="indicator-container-heading">
+          <span>ACTIVE INDICATORS</span>
+          <span>{{ indicators.length }}</span>
+        </div>
+        <div v-if="indicators.length" class="indicator-list">
+          <div v-for="indicator in indicators" :key="indicator.id" class="indicator-row">
+            <span class="indicator-row-icon">∿</span>
+            <span class="indicator-row-copy">
+              <strong>{{ indicator.title }}</strong>
+              <small>{{ indicator.tag }}</small>
+            </span>
+            <button
+              class="indicator-remove nodrag nopan"
+              type="button"
+              :aria-label="`Remove ${indicator.title}`"
+              @pointerdown.stop
+              @click.stop="removeIndicator(indicator.id)"
+            >×</button>
+          </div>
+        </div>
+        <p v-else class="indicator-empty">No indicators added yet.</p>
+        <div class="indicator-add">
+          <select
+            v-model="selectedIndicatorId"
+            class="indicator-select nodrag nopan"
+            aria-label="Select an indicator to add"
+            @pointerdown.stop
+            @click.stop
+          >
+            <option value="">Choose an indicator</option>
+            <option v-for="choice in indicatorChoices" :key="choice.blockId" :value="choice.blockId">
+              {{ choice.title }}
+            </option>
+          </select>
+          <button
+            class="indicator-add-button nodrag nopan"
+            type="button"
+            :disabled="!selectedIndicatorId"
+            aria-label="Add indicator"
+            @pointerdown.stop
+            @click.stop="addIndicator"
+          >+</button>
         </div>
       </div>
       <div class="node-bottom">
@@ -122,6 +193,24 @@ const dropdownMenuItems: DropdownMenuItem[][] = [
 .node-status { width: 5px; height: 5px; border-radius: 50%; background: #b3b7bd; }
 .node-more { width: 22px; min-height: 20px; margin-left: auto; justify-content: center; padding: 0; color: #73777e; letter-spacing: 1px; }
 .node-more:hover { color: #d7d9dc; }
+.indicator-container { padding: 9px 0 8px; border-top: 1px solid #2e3136; }
+.indicator-container-heading { display: flex; justify-content: space-between; margin-bottom: 7px; color: #858a91; font-size: 7px; font-weight: 700; letter-spacing: .75px; }
+.indicator-container-heading span:last-child { color: #b9bdc2; font-variant-numeric: tabular-nums; }
+.indicator-list { display: flex; flex-direction: column; gap: 5px; }
+.indicator-row { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 6px; border: 1px solid #30343a; border-radius: 5px; background: #202226; }
+.indicator-row-icon { display: grid; width: 20px; height: 20px; flex: 0 0 auto; place-items: center; border: 1px solid #41454b; border-radius: 4px; color: #c4c7cb; font-size: 12px; }
+.indicator-row-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
+.indicator-row-copy strong { overflow: hidden; color: #d7d9dc; font-size: 9px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+.indicator-row-copy small { color: #858a91; font-size: 7px; letter-spacing: .4px; }
+.indicator-remove { display: grid; width: 19px; height: 19px; flex: 0 0 auto; place-items: center; border: 0; border-radius: 4px; background: transparent; color: #858a91; font-size: 15px; cursor: pointer; }
+.indicator-remove:hover { background: #34373c; color: #e0e2e5; }
+.indicator-empty { margin: 0 0 8px; color: #777b82; font-size: 8px; line-height: 1.45; }
+.indicator-add { display: flex; gap: 5px; margin-top: 8px; }
+.indicator-select { min-width: 0; height: 25px; flex: 1; padding: 0 5px; border: 1px solid #34383e; border-radius: 4px; background: #17191c; color: #bfc2c7; font: inherit; font-size: 8px; }
+.indicator-select option { background: #17191c; color: #d7d9dc; }
+.indicator-add-button { display: grid; width: 25px; height: 25px; flex: 0 0 auto; place-items: center; border: 1px solid #42464d; border-radius: 4px; background: #292c30; color: #d7d9dc; font-size: 15px; cursor: pointer; }
+.indicator-add-button:hover:not(:disabled) { background: #383c42; }
+.indicator-add-button:disabled { opacity: .45; cursor: not-allowed; }
 
 :deep(.vue-flow__handle) {
   width: 8px;
