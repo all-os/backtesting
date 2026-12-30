@@ -176,7 +176,6 @@ function fitView() {
 
       <div class="topbar-actions">
         <span class="saved-state"><span class="saved-dot"></span> All changes saved</span>
-        <UButton class="icon-button keyboard-button" type="button" color="neutral" variant="ghost" size="xs" aria-label="Keyboard shortcuts"><component :is="lucideIcons.keyboard" :size="12" aria-hidden="true" /> K</UButton>
         <UButton class="run-button" type="button" color="neutral" variant="solid" size="xs"><component :is="lucideIcons.play" :size="11" aria-hidden="true" /> Run backtest</UButton>
       </div>
     </header>
@@ -431,7 +430,7 @@ function fitView() {
   --ui-border-muted: #23262a;
   --ui-border-accented: #3a3e44;
   display: grid;
-  grid-template-rows: 62px minmax(0, 1fr);
+  grid-template-rows: 52px minmax(0, 1fr);
   grid-template-columns: 58px 248px minmax(380px, 1fr) 276px;
   width: 100%;
   height: 100%;
@@ -477,8 +476,7 @@ function fitView() {
 .topbar-actions { display: flex; align-items: center; gap: 13px; margin-left: auto; }
 .saved-state { display: flex; align-items: center; gap: 7px; color: #888d93; font-size: 11px; white-space: nowrap; }
 .saved-dot, .status-light { width: 6px; height: 6px; border-radius: 50%; background: #8e969c; }
-.icon-button, .run-button { border: 0; cursor: pointer; font-family: inherit; }
-.keyboard-button { display: flex; align-items: center; gap: 5px; padding: 5px 8px; border: 1px solid #303338; border-radius: 5px; background: transparent; color: #979ba1; font-size: 10px; }
+.run-button { border: 0; cursor: pointer; font-family: inherit; }
 .run-button { display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 6px; background: #d5d7da; color: #161719; font-size: var(--text-chart-legend, 0.72rem); line-height: var(--text-chart-legend--line-height, 1.4); font-weight: 680; }
 .run-button:hover { background: #f0f1f2; }
 
@@ -605,8 +603,8 @@ h1, h2 { margin: 0; color: var(--ui-text-highlighted); font-size: var(--text-sma
 }
 
 @media (max-width: 650px) {
-  .strategy-app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 56px minmax(0, 1fr); }
-  .activity-rail, .block-sidebar, .topbar-divider, .breadcrumb > span, .keyboard-button { display: none; }
+  .strategy-app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 48px minmax(0, 1fr); }
+  .activity-rail, .block-sidebar, .topbar-divider, .breadcrumb > span { display: none; }
   .sidebar-reopen { display: none; }
   .topbar { padding: 0 12px; }
   .brand { width: auto; }
