@@ -10,9 +10,8 @@ async function createFixture() {
   const root = await mkdtemp(join(tmpdir(), "strategy-lab-datasets-"));
   temporaryDirectories.push(root);
   const datasetDir = join(root, "dataset");
-  const configFile = join(root, "config.json");
   await mkdir(datasetDir);
-  return { root, datasetDir, configFile };
+  return { root, datasetDir };
 }
 
 afterEach(async () => {
@@ -20,56 +19,78 @@ afterEach(async () => {
 });
 
 describe("discoverDatasets", () => {
-  test("lists parquet files and includes the configured selection", async () => {
-    const { datasetDir, configFile } = await createFixture();
+  test("lists parquet files and reads matching metadata sidecars", async () => {
+    const { datasetDir } = await createFixture();
     await writeFile(join(datasetDir, "z-dataset.parquet"), "");
     await writeFile(join(datasetDir, "a-dataset.PARQUET"), "");
     await writeFile(join(datasetDir, "ignore.csv"), "");
     await mkdir(join(datasetDir, "folder.parquet"));
-    await writeFile(configFile, JSON.stringify({ dataset: "configured-dataset" }));
+    await writeFile(
+      join(datasetDir, "a-dataset.json"),
+      JSON.stringify({ name: "a-dataset", granularity: "1m", source: "Test Exchange" }),
+    );
+    await writeFile(
+      join(datasetDir, "orphan.json"),
+      JSON.stringify({ name: "orphan", granularity: "1m", source: "Test Exchange" }),
+    );
 
-    await expect(discoverDatasets(datasetDir, configFile)).resolves.toEqual({
-      datasets: ["a-dataset", "configured-dataset", "z-dataset"],
-      selected: "configured-dataset",
+    await expect(discoverDatasets(datasetDir)).resolves.toEqual({
+      datasets: ["a-dataset", "z-dataset"],
+      metadata: {
+        "a-dataset": {
+          name: "a-dataset",
+          granularity: "1m",
+          source: "Test Exchange",
+        },
+      },
     });
   });
 
-  test("uses the configured dataset when the dataset directory does not exist", async () => {
-    const { root, configFile } = await createFixture();
+  test("returns empty data when the dataset directory does not exist", async () => {
+    const { root } = await createFixture();
     await rm(join(root, "dataset"), { recursive: true });
-    await writeFile(configFile, JSON.stringify({ dataset: "binance-futures-BTCUSDT-1m" }));
 
-    await expect(discoverDatasets(join(root, "dataset"), configFile)).resolves.toEqual({
-      datasets: ["binance-futures-BTCUSDT-1m"],
-      selected: "binance-futures-BTCUSDT-1m",
-    });
-  });
-
-  test("ignores an invalid configured dataset identifier", async () => {
-    const { datasetDir, configFile } = await createFixture();
-    await writeFile(configFile, JSON.stringify({ dataset: "../outside.parquet" }));
-
-    await expect(discoverDatasets(datasetDir, configFile)).resolves.toEqual({
+    await expect(discoverDatasets(join(root, "dataset"))).resolves.toEqual({
       datasets: [],
-      selected: null,
+      metadata: {},
     });
   });
 
   test("serves the dataset catalog over the local API", async () => {
-    const { datasetDir, configFile } = await createFixture();
+    const { datasetDir } = await createFixture();
     await writeFile(join(datasetDir, "market-data.parquet"), "");
-    await writeFile(configFile, JSON.stringify({ dataset: "market-data" }));
-    const server = createApiServer({ port: 0, datasetDir, configFile });
+    await writeFile(
+      join(datasetDir, "market-data.json"),
+      JSON.stringify({ name: "market-data", granularity: "1m", source: "Test Exchange" }),
+    );
+    const server = createApiServer({ port: 0, datasetDir });
 
     try {
       const response = await fetch(`http://127.0.0.1:${server.port}/api/datasets`);
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({
         datasets: ["market-data"],
-        selected: "market-data",
+        metadata: {
+          "market-data": {
+            name: "market-data",
+            granularity: "1m",
+            source: "Test Exchange",
+          },
+        },
       });
     } finally {
       server.stop(true);
     }
+  });
+
+  test("rejects malformed metadata sidecars", async () => {
+    const { datasetDir } = await createFixture();
+    await writeFile(join(datasetDir, "market-data.parquet"), "");
+    await writeFile(
+      join(datasetDir, "market-data.json"),
+      JSON.stringify({ name: "different-name", granularity: "1m", source: "Test Exchange" }),
+    );
+
+    await expect(discoverDatasets(datasetDir)).rejects.toThrow("Invalid dataset metadata");
   });
 });

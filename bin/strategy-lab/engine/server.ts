@@ -1,21 +1,25 @@
 import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
-import { extname, basename, resolve } from "node:path";
+import { extname, basename, join, resolve } from "node:path";
 
-const CONFIG_FILE = resolve(import.meta.dir, "config.json");
 const DATASET_DIR = resolve(import.meta.dir, "dataset");
 const DATASET_ID_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/;
 
+export type DatasetMetadata = {
+  name: string;
+  granularity: string;
+  source: string;
+};
+
 export type DatasetCatalog = {
   datasets: string[];
-  selected: string | null;
+  metadata: Record<string, DatasetMetadata>;
 };
 
 type ApiServerOptions = {
   hostname?: string;
   port?: number;
   datasetDir?: string;
-  configFile?: string;
 };
 
 function isMissingPath(error: unknown): boolean {
@@ -31,23 +35,19 @@ function isDatasetId(value: unknown): value is string {
   return typeof value === "string" && DATASET_ID_PATTERN.test(value);
 }
 
-async function readSelectedDataset(configFile: string): Promise<string | null> {
-  try {
-    const config: unknown = await Bun.file(configFile).json();
-    if (!config || typeof config !== "object" || Array.isArray(config)) return null;
-
-    const dataset = (config as Record<string, unknown>).dataset;
-    return isDatasetId(dataset) ? dataset : null;
-  } catch (error) {
-    if (isMissingPath(error)) return null;
-    throw error;
-  }
+function isDatasetMetadata(value: unknown, dataset: string): value is DatasetMetadata {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const metadata = value as Record<string, unknown>;
+  return (
+    metadata.name === dataset &&
+    typeof metadata.granularity === "string" &&
+    metadata.granularity.trim().length > 0 &&
+    typeof metadata.source === "string" &&
+    metadata.source.trim().length > 0
+  );
 }
 
-export async function discoverDatasets(
-  datasetDir = DATASET_DIR,
-  configFile = CONFIG_FILE,
-): Promise<DatasetCatalog> {
+export async function discoverDatasets(datasetDir = DATASET_DIR): Promise<DatasetCatalog> {
   let entries: Dirent[];
   try {
     entries = await readdir(datasetDir, { withFileTypes: true });
@@ -56,25 +56,35 @@ export async function discoverDatasets(
     entries = [];
   }
 
-  const datasets = new Set(
-    entries
-      .filter((entry) => entry.isFile() && extname(entry.name).toLowerCase() === ".parquet")
-      .map((entry) => basename(entry.name, extname(entry.name)))
-      .filter(isDatasetId),
-  );
+  const datasets = [
+    ...new Set(
+      entries
+        .filter((entry) => entry.isFile() && extname(entry.name).toLowerCase() === ".parquet")
+        .map((entry) => basename(entry.name, extname(entry.name)))
+        .filter(isDatasetId),
+    ),
+  ].sort((left, right) => left.localeCompare(right));
+  const sidecars = new Set(entries.filter((entry) => entry.isFile()).map((entry) => entry.name));
+  const metadata: Record<string, DatasetMetadata> = {};
 
-  const selected = await readSelectedDataset(configFile);
-  if (selected) datasets.add(selected);
+  for (const dataset of datasets) {
+    const sidecar = `${dataset}.json`;
+    if (!sidecars.has(sidecar)) continue;
 
-  return {
-    datasets: [...datasets].sort((left, right) => left.localeCompare(right)),
-    selected,
-  };
+    const value: unknown = await Bun.file(join(datasetDir, sidecar)).json();
+    if (!isDatasetMetadata(value, dataset)) {
+      throw new TypeError(
+        `Invalid dataset metadata '${sidecar}': expected name to match the dataset and non-empty granularity and source strings.`,
+      );
+    }
+    metadata[dataset] = value;
+  }
+
+  return { datasets, metadata };
 }
 
 export function createApiServer(options: ApiServerOptions = {}) {
   const datasetDir = options.datasetDir ?? DATASET_DIR;
-  const configFile = options.configFile ?? CONFIG_FILE;
 
   return Bun.serve({
     hostname: options.hostname ?? "127.0.0.1",
@@ -89,7 +99,7 @@ export function createApiServer(options: ApiServerOptions = {}) {
       }
 
       try {
-        return Response.json(await discoverDatasets(datasetDir, configFile), {
+        return Response.json(await discoverDatasets(datasetDir), {
           headers: { "Cache-Control": "no-store" },
         });
       } catch (error) {

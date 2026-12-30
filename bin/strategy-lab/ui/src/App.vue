@@ -96,9 +96,15 @@ const isStrategySettingsOpen = ref(false)
 const strategySettingsDialog = ref<HTMLDialogElement | null>(null)
 let nextNodeId = 2
 
+type DatasetMetadata = {
+  name: string
+  granularity: string
+  source: string
+}
+
 type DatasetCatalog = {
   datasets: string[]
-  selected: string | null
+  metadata: Record<string, DatasetMetadata>
 }
 
 async function loadDatasets() {
@@ -113,16 +119,25 @@ async function loadDatasets() {
     if (
       !Array.isArray(catalog.datasets) ||
       !catalog.datasets.every((dataset) => typeof dataset === 'string') ||
-      (catalog.selected !== null && typeof catalog.selected !== 'string')
+      !catalog.metadata ||
+      typeof catalog.metadata !== 'object' ||
+      Array.isArray(catalog.metadata) ||
+      !Object.entries(catalog.metadata).every(
+        ([dataset, metadata]) =>
+          metadata !== null &&
+          typeof metadata === 'object' &&
+          metadata.name === dataset &&
+          typeof metadata.granularity === 'string' &&
+          metadata.granularity.trim().length > 0 &&
+          typeof metadata.source === 'string' &&
+          metadata.source.trim().length > 0,
+      )
     ) {
       throw new Error('Dataset API returned an invalid catalog')
     }
 
     datasets.value = catalog.datasets
-    selectedDataset.value =
-      catalog.selected && catalog.datasets.includes(catalog.selected)
-        ? catalog.selected
-        : (catalog.datasets[0] ?? '')
+    selectedDataset.value = catalog.datasets[0] ?? ''
   } catch (error) {
     datasetError.value = error instanceof Error ? error.message : 'Unable to load datasets'
   } finally {
